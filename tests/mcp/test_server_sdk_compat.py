@@ -183,8 +183,8 @@ async def test_connect_skips_oauth_provider_when_headers_set():
     server._create_oauth_provider = AsyncMock()
 
     with (
-        patch("cecli.mcp.server.ClientSession") as MockSession,
-        patch("cecli.mcp.server.streamable_http_client") as mock_transport,
+        patch("mcp.ClientSession") as MockSession,
+        patch("mcp.client.streamable_http.streamable_http_client") as mock_transport,
         patch("cecli.mcp.server._get_http_client_module") as mock_get_module,
     ):
         mock_http_client = AsyncMock()
@@ -225,8 +225,8 @@ async def test_connect_creates_oauth_provider_when_no_headers():
     server._create_oauth_provider = AsyncMock(return_value=None)
 
     with (
-        patch("cecli.mcp.server.ClientSession") as MockSession,
-        patch("cecli.mcp.server.streamable_http_client") as mock_transport,
+        patch("mcp.ClientSession") as MockSession,
+        patch("mcp.client.streamable_http.streamable_http_client") as mock_transport,
         patch("cecli.mcp.server._get_http_client_module") as mock_get_module,
     ):
         mock_http_client = AsyncMock()
