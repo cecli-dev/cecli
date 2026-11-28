@@ -92,6 +92,15 @@ def test_non_chat_family_is_untouched():
     assert MistralProvider().normalize("responses", chunk, {}) is chunk
 
 
+def test_non_list_content_is_ignored():
+    chunk = CompletionChunk(text=None)
+
+    normalized = MistralProvider().normalize("chat", chunk, {})
+
+    assert normalized.text == ""
+    assert normalized.reasoning == ""
+
+
 def test_mistral_does_not_echo_reasoning_content():
     assert MistralProvider().echoes_reasoning_content is False
 

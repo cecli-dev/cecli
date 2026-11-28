@@ -2,15 +2,9 @@
 
 Mistral speaks OpenAI-compatible /v1/chat/completions with Bearer auth, but its
 request body is validated by a strict Pydantic schema that rejects fields the
-generic OpenAI-compatible wire tolerates. Assistant turns built by cecli carry
-``reasoning_content`` and ``provider_specific_fields`` on the message, a null
-``function_call`` left behind by the legacy wire, and ``provider_specific_fields``
-plus a null ``index`` on tool calls (a streaming artifact); Mistral rejects
-each of these with a 422 on the relevant ``messages[i]`` path.
-
-This adapter iterates over the message body before dispatch and strips those
-fields, leaving tool calls in the request wire shape (``id`` / ``type`` /
-``function``).
+generic OpenAI-compatible wire tolerates. This adapter opts into the base
+``strict_schema`` sanitizer (chat family only) and additionally drops
+``function_call``, which OpenAI's schema allows but Mistral rejects.
 
 On the response side Mistral streams ``content`` as a list of typed parts
 (``thinking`` / ``text``); :meth:`normalize` flattens those into the generic
@@ -19,36 +13,24 @@ On the response side Mistral streams ``content`` as a list of typed parts
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from ..types import CompletionChunk, CompletionResponse
 from .base import ProviderAdapter
 
 
 class MistralProvider(ProviderAdapter):
-    """Mistral: Bearer auth (default) + strict message-body sanitization."""
+    """Mistral: Bearer auth + strict OpenAI chat schema (chat family only)."""
 
     provider: str = "mistral"
 
-    #: Mistral rejects ``reasoning_content`` on assistant turns (see
-    #: :meth:`transform_messages`), so the chat payload must not inject it.
+    strict_schema: bool = True
+
+    #: Mistral rejects this even though OpenAI's chat schema allows it.
+    unsupported_message_fields: Tuple[str, ...] = ("function_call",)
+
+    #: The chat payload must not inject prior-turn ``reasoning_content``.
     echoes_reasoning_content: bool = False
-
-    def transform_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Strip fields Mistral's strict chat-completions schema rejects."""
-        changed = False
-        out: List[Dict[str, Any]] = []
-
-        for msg in messages:
-            cleaned = self._clean_message(msg)
-
-            if cleaned is not None:
-                out.append(cleaned)
-                changed = True
-            else:
-                out.append(msg)
-
-        return out if changed else messages
 
     def normalize(self, family: str, data: Any, resolved: Dict[str, Any]) -> Any:
         """Flatten Mistral's typed content parts into the generic shape.
@@ -70,42 +52,6 @@ class MistralProvider(ProviderAdapter):
             return self._normalize_response(data)
 
         return data
-
-    def _clean_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Return a sanitized copy of ``msg``, or ``None`` when unchanged."""
-        tool_calls = msg.get("tool_calls")
-        needs_tool_fix = any(
-            isinstance(tc, dict) and ("index" in tc or "provider_specific_fields" in tc)
-            for tc in tool_calls or []
-        )
-
-        if (
-            "reasoning_content" not in msg
-            and "provider_specific_fields" not in msg
-            and "function_call" not in msg
-            and not needs_tool_fix
-        ):
-            return None
-
-        cleaned = dict(msg)
-        cleaned.pop("reasoning_content", None)
-        cleaned.pop("provider_specific_fields", None)
-        cleaned.pop("function_call", None)
-
-        if tool_calls:
-            cleaned["tool_calls"] = [self._clean_tool_call(tc) for tc in tool_calls]
-
-        return cleaned
-
-    def _clean_tool_call(self, tc: Any) -> Any:
-        """Drop streaming-only fields from a tool call."""
-        if not isinstance(tc, dict):
-            return tc
-
-        cleaned = dict(tc)
-        cleaned.pop("index", None)
-        cleaned.pop("provider_specific_fields", None)
-        return cleaned
 
     def _normalize_chunk(self, chunk: CompletionChunk) -> CompletionChunk:
         """Flatten a streamed chunk's typed ``content`` parts."""

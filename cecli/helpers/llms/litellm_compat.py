@@ -529,6 +529,12 @@ def _translate_http_error(err: httpx.HTTPStatusError) -> _FacadeException:
             message=message, status_code=status, response=err.response
         )
 
+    if status == 400:
+        # litellm maps 400 to BadRequestError (non-retryable). Replaying an
+        # invalid body cannot succeed, so do not burn the retry budget on it
+        # (e.g. Groq's "property ... is unsupported" invalid_request_error).
+        return BadRequestError(message=message, status_code=status, response=err.response)
+
     if status in (401, 403):
         return AuthenticationError(message=message, status_code=status, response=err.response)
 
