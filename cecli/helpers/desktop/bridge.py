@@ -4710,6 +4710,7 @@ def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
     if result.returncode != 0:
         process.terminate()
 
+
 def _signal_process(process: asyncio.subprocess.Process, hard: bool = False) -> None:
     """Signal the child's process group on POSIX, or the child elsewhere."""
     if os.name == "posix":
