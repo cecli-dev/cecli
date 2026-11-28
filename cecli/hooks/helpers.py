@@ -193,7 +193,7 @@ class HookHelpers:
         return await agent_service.invoke(name, prompt, **kwargs)
 
     @staticmethod
-    async def system_one(
+    async def decisions(
         coder: Any,
         state: Any = None,
         questions: Optional[Dict[str, Any]] = None,
@@ -203,9 +203,9 @@ class HookHelpers:
         model: Optional[str] = None,
         last_n: int = 20,
     ) -> Dict[str, Any]:
-        """Ask a System One decision model about the conversation or a state.
+        """Ask a decision endpoint about the conversation or a state.
 
-        System One endpoints answer typed questions (``noul`` yes/no,
+        Decision endpoints answer typed questions (``predicate`` yes/no,
         ``choice`` and ``score``) in a single non-generative pass, so this
         returns structured verdicts rather than prose. Provide exactly one of
         ``questions``, ``decide``, ``judge`` or ``rate``.
@@ -215,12 +215,12 @@ class HookHelpers:
             state: Content to evaluate (str, object or array). When ``None``,
                 the last ``last_n`` conversation messages are used.
             questions: Map of question id to a question dict (see
-                ``cecli.helpers.system_one.noul`` / ``choice`` / ``score``).
+                ``cecli.helpers.decisions.predicate`` / ``choice`` / ``score``).
                 A bare string is treated as a yes/no question.
             decide: Option map (or ``{"choices": ..., "instructions": ...}``)
                 for a single Choice question.
             judge: Instructions (or ``{"instructions": ..., "criteria": ...}``)
-                for a single Noul question.
+                for a single Predicate question.
             rate: ``{"levels": [...], "instructions": ...}``, or a bare list of
                 levels, for one Score question.
             model: Endpoint model name override.
@@ -234,11 +234,11 @@ class HookHelpers:
 
         Raises:
             ValueError: If other than exactly one of the four forms is given.
-            Exception: Endpoint errors (``SystemOneError`` and transport
+            Exception: Endpoint errors (``DecisionsError`` and transport
                 failures) propagate; guard the call when the decision is only
                 advisory or the endpoint may be down.
         """
-        from cecli.helpers.system_one import integrations
+        from cecli.helpers.decisions import integrations
 
         if state is None:
             state = HookHelpers.get_messages(coder, last_n=last_n)

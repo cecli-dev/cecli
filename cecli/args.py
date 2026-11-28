@@ -63,7 +63,7 @@ DEEP_MERGE_JSON_FIELDS: frozenset[str] = frozenset(
         "security_config",
         "retries",
         "custom",
-        "system_one",
+        "decisions",
         "tui_config",
         "workflows",
     }
@@ -449,11 +449,13 @@ def get_parser(default_config_files, git_root):
         default=None,
     )
     group.add_argument(
+        "--decisions",
         "--system-one",
-        metavar="SYSTEM_ONE_JSON",
+        dest="decisions",
+        metavar="DECISIONS_JSON",
         help=(
-            "Specify the System One decision endpoint as a JSON/YAML string (e.g.,"
-            ' \'{"api_base": "http://127.0.0.1:8000", "api_key_env": ["SYSTEM_ONE_API_KEY"],'
+            "Specify the decision endpoint config as a JSON/YAML string (e.g.,"
+            ' \'{"api": "system_one", "api_base": "http://127.0.0.1:8000",'
             ' "model_name": "von-latest"}\')'
         ),
         default=None,

@@ -1,9 +1,10 @@
-"""HTTP transport for the System One evaluation endpoint.
+"""HTTP transport for decision endpoints.
 
-Sends ``POST {api_base}/v1/systemone`` requests, the wire format shared by
-System One decision servers: any endpoint implementing it works, so pointing
-:attr:`SystemOneConfig.api_base` at a locally served model (``von serve``) or a
-gateway is just a config change.
+Sends either ``POST {api_base}/v1/systemone`` (TypeSafe Jev format) or
+``POST {api_base}/v1/decisions`` (OpenAI Decisions format), selected by
+:attr:`DecisionsConfig.api`. Any endpoint implementing the chosen dialect works,
+so pointing :attr:`DecisionsConfig.api_base` at a locally served model, a
+gateway such as LiteLLM, or a hosted API is just a config change.
 
 Retries follow the documented guidance for ``429``/``529`` responses:
 exponential backoff, bounded by the config's ``max_retries``.
@@ -16,9 +17,9 @@ import logging
 import random
 from typing import Any, Dict, Mapping, Optional
 
-from cecli.helpers.system_one.config import SystemOneConfig, get_config
-from cecli.helpers.system_one.types import (
-    SystemOneResponse,
+from cecli.helpers.decisions.config import DecisionsConfig, get_config
+from cecli.helpers.decisions.types import (
+    DecisionsResponse,
     build_payload,
     parse_response,
 )
@@ -35,7 +36,7 @@ AUTH_STATUS = frozenset({401, 403})
 BACKOFF_BASE_SECONDS = 0.5
 
 
-class SystemOneError(RuntimeError):
+class DecisionsError(RuntimeError):
     """Raised when an evaluation request fails after retries."""
 
     def __init__(self, message: str, status_code: Optional[int] = None) -> None:
@@ -43,10 +44,10 @@ class SystemOneError(RuntimeError):
         self.status_code = status_code
 
 
-class SystemOneClient:
-    """Async client for one System One endpoint."""
+class DecisionsClient:
+    """Async client for one decision endpoint."""
 
-    def __init__(self, config: Optional[SystemOneConfig] = None) -> None:
+    def __init__(self, config: Optional[DecisionsConfig] = None) -> None:
         self.config = config or get_config()
 
     def questions_for(
@@ -61,6 +62,7 @@ class SystemOneClient:
             questions,
             model=model,
             default_model=self.config.model_name,
+            api=self.config.api,
         )
 
     async def evaluate(
@@ -68,12 +70,12 @@ class SystemOneClient:
         state: Any,
         questions: Mapping[str, Dict[str, Any]],
         model: Optional[str] = None,
-    ) -> SystemOneResponse:
+    ) -> DecisionsResponse:
         """Evaluate ``state`` against typed ``questions`` and parse the answer map."""
         payload = self.questions_for(state, questions, model=model)
         body = await self._post(payload)
 
-        return parse_response(body)
+        return parse_response(body, api=self.config.api)
 
     async def raw_evaluate(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
         """Send an already-built payload and return the decoded JSON body."""
@@ -97,7 +99,7 @@ class SystemOneClient:
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
                 last_status = None
-                logger.warning("System One request to %s failed: %s", url, last_error)
+                logger.warning("Decisions request to %s failed: %s", url, last_error)
                 continue
 
             if response.status_code < 400:
@@ -109,8 +111,8 @@ class SystemOneClient:
             if response.status_code not in RETRY_STATUS or attempt >= self.config.max_retries:
                 break
 
-        raise SystemOneError(
-            f"System One request to {url} failed ({last_status or 'transport error'}): "
+        raise DecisionsError(
+            f"Decisions request to {url} failed ({last_status or 'transport error'}): "
             f"{last_error}",
             status_code=last_status,
         )
@@ -120,17 +122,15 @@ def _decode_body(response: Any) -> Dict[str, Any]:
     try:
         body = response.json()
     except Exception as exc:
-        raise SystemOneError(f"System One response was not valid JSON: {exc}") from exc
+        raise DecisionsError(f"Decisions response was not valid JSON: {exc}") from exc
 
     if not isinstance(body, Mapping):
-        raise SystemOneError(
-            f"System One response must be a JSON object, got {type(body).__name__}"
-        )
+        raise DecisionsError(f"Decisions response must be a JSON object, got {type(body).__name__}")
 
     return dict(body)
 
 
-def _error_text(response: Any, config: Optional[SystemOneConfig] = None) -> str:
+def _error_text(response: Any, config: Optional[DecisionsConfig] = None) -> str:
     """Describe a failed response, naming unset key variables on auth errors.
 
     An endpoint that needs a bearer token answers 401/403 whether the variable
@@ -142,7 +142,7 @@ def _error_text(response: Any, config: Optional[SystemOneConfig] = None) -> str:
     except Exception:
         text = "<no response body>"
 
-    auth_error = getattr(response, "status_code", 0) in (401, 403)
+    auth_error = getattr(response, "status_code", 0) in AUTH_STATUS
 
     if config is not None and auth_error and not config.resolve_api_key():
         names = ", ".join(config.api_key_env) or "(none configured)"
@@ -152,10 +152,6 @@ def _error_text(response: Any, config: Optional[SystemOneConfig] = None) -> str:
         )
 
     return text
-    try:
-        return response.text[:500]
-    except Exception:
-        return "<no response body>"
 
 
 def _backoff_delay(retry_index: int) -> float:

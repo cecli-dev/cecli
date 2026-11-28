@@ -111,7 +111,7 @@ def test_all_yaml_to_json_args_deep_merge_with_config_file():
         "hooks",
         "workspaces",
         "model_providers",
-        "system_one",
+        "decisions",
         "server_config",
         "workflows",
         "scheduler",

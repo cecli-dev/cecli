@@ -129,8 +129,8 @@
           "path": "/config/subagents/"
         },
         {
-          "title": "System One",
-          "path": "/config/system-one/"
+          "title": "Decisions",
+          "path": "/config/decisions/"
         },
         {
           "title": "TUI",
