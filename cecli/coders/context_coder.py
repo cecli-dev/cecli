@@ -46,7 +46,7 @@ class ContextCoder(Coder):
         # mentioned_idents = self.get_ident_mentions(cur_msg_text)
         # if mentioned_idents:
 
-        return True
+        return False
 
     def check_for_file_mentions(self, content):
         pass
