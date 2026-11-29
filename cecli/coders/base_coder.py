@@ -3657,9 +3657,11 @@ class Coder(metaclass=UsageMeta):
         msg = response_dict["choices"][0]["message"]
 
         if self.partial_response_tool_calls:
-            msg["tool_calls"] = [_tool_call_to_dict(tc) for tc in self.partial_response_tool_calls]
+            msg["tool_calls"] = [
+                self._tool_call_to_dict(tc) for tc in self.partial_response_tool_calls
+            ]
         elif self.partial_response_function_call:
-            msg["function_call"] = _function_call_to_dict(self.partial_response_function_call)
+            msg["function_call"] = self._function_call_to_dict(self.partial_response_function_call)
 
         if "reasoning_content" not in msg:
             msg["reasoning_content"] = self.partial_response_reasoning_content
@@ -3966,7 +3968,7 @@ class Coder(metaclass=UsageMeta):
         if (
             not len(self.partial_response_content)
             and not len(self.partial_response_tool_calls)
-            and not _is_meaningful_reasoning(self.partial_response_reasoning_content)
+            and not self.is_meaningful_reasoning(self.partial_response_reasoning_content)
         ):
             self.empty_response = True
             return
@@ -4098,7 +4100,7 @@ class Coder(metaclass=UsageMeta):
 
                             text += reasoning_content
                             self.got_reasoning_content = True
-                            if _is_meaningful_reasoning(reasoning_content):
+                            if self.is_meaningful_reasoning(reasoning_content):
                                 received_content = True
 
                         self.token_profiler.on_token()
@@ -4186,7 +4188,7 @@ class Coder(metaclass=UsageMeta):
         if (
             not received_content
             and len(self.partial_response_tool_calls) == 0
-            and not _is_meaningful_reasoning(self.partial_response_reasoning_content)
+            and not self.is_meaningful_reasoning(self.partial_response_reasoning_content)
         ):
             self.empty_response = True
             return
@@ -4524,7 +4526,7 @@ class Coder(metaclass=UsageMeta):
             completion_tokens = (
                 nested.getter(usage, ["completion_tokens", "output_tokens", "eval_count"], 0) or 0
             )
-            cache_hit_tokens = _first_usage_tokens(
+            cache_hit_tokens = self._first_usage_tokens(
                 usage,
                 [
                     "prompt_cache_hit_tokens",
@@ -4650,7 +4652,7 @@ class Coder(metaclass=UsageMeta):
             completion_tokens = (
                 nested.getter(usage, ["completion_tokens", "output_tokens", "eval_count"], 0) or 0
             )
-            cache_hit_tokens = _first_usage_tokens(
+            cache_hit_tokens = self._first_usage_tokens(
                 usage,
                 [
                     "prompt_cache_hit_tokens",
@@ -5342,49 +5344,52 @@ class Coder(metaclass=UsageMeta):
             # Append the command to the prefix with a space
             return f"{command_prefix} {command}"
 
+    @staticmethod
+    def is_meaningful_reasoning(text):
+        """Return True if reasoning text contains at least one alphanumeric character.
 
-def _tool_call_to_dict(tc):
-    """Normalize a tool call (dict or litellm-shaped object) to a wire-format dict."""
-    if isinstance(tc, dict):
+        Some providers (e.g. moonshotai/kimi-k3) occasionally return completions
+        with empty ``content`` and a ``reasoning_content`` made entirely of
+        punctuation (e.g. ``"!!!!"``). Those responses are effectively empty, so
+        the empty-response detector only lets reasoning count as response
+        content when it holds at least one alphanumeric character.
+        """
+        return bool(text) and any(ch.isalnum() for ch in text)
+
+    @staticmethod
+    def _tool_call_to_dict(tc):
+        """Normalize a tool call (dict or litellm-shaped object) to a wire-format dict."""
+        if isinstance(tc, dict):
+            return tc
+
+        if hasattr(tc, "to_dict"):
+            return tc.to_dict()
+
         return tc
 
-    if hasattr(tc, "to_dict"):
-        return tc.to_dict()
+    @staticmethod
+    def _function_call_to_dict(function_call):
+        """Normalize a function call (dict or litellm-shaped Function) to a dict."""
+        if isinstance(function_call, dict):
+            return function_call
 
-    return tc
+        if hasattr(function_call, "to_dict"):
+            return function_call.to_dict()
 
-
-def _function_call_to_dict(function_call):
-    """Normalize a function call (dict or litellm-shaped Function) to a dict."""
-    if isinstance(function_call, dict):
         return function_call
-    if hasattr(function_call, "to_dict"):
-        return function_call.to_dict()
-    return function_call
 
+    @staticmethod
+    def _first_usage_tokens(usage: object, paths: list[str], default: int = 0) -> int:
+        """Return the first non-None token count among ``paths``.
 
-def _first_usage_tokens(usage: object, paths: list[str], default: int = 0) -> int:
-    """Return the first non-None token count among ``paths``.
+        ``nested.getter`` stops at the first attribute that exists even when its value
+        is None. Anthropic/copilot ``Usage`` always declares ``prompt_cache_hit_tokens``
+        (None) and populates ``cache_read_input_tokens``, so looking only at the first
+        field would report zero cache hits despite the server serving the cached prefix.
+        """
+        for path in paths:
+            value = nested.getter(usage, path, None)
+            if value is not None:
+                return value
 
-    ``nested.getter`` stops at the first attribute that exists even when its value
-    is None. Anthropic/copilot ``Usage`` always declares ``prompt_cache_hit_tokens``
-    (None) and populates ``cache_read_input_tokens``, so looking only at the first
-    field would report zero cache hits despite the server serving the cached prefix.
-    """
-    for path in paths:
-        value = nested.getter(usage, path, None)
-        if value is not None:
-            return value
-    return default
-
-
-def _is_meaningful_reasoning(text):
-    """Return True if reasoning text contains at least one alphanumeric character.
-
-    Some providers (e.g. moonshotai/kimi-k3) occasionally return completions
-    with empty ``content`` and a ``reasoning_content`` made entirely of
-    punctuation (e.g. ``"!!!!"``). Those responses are effectively empty, so
-    the empty-response detector only lets reasoning count as response
-    content when it holds at least one alphanumeric character.
-    """
-    return bool(text) and any(ch.isalnum() for ch in text)
+        return default

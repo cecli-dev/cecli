@@ -5,6 +5,8 @@ a callable, a ``.py`` file, inline Python, or a ``module:function`` reference.
 The runner calls it after the step finishes; its return value chooses the next
 queued action: ``True`` continues, ``False`` stops the run, and
 ``(step, prompt)`` jumps to another step with an optional replacement prompt.
+``HookHelpers`` is available to a hook as ``context.HookHelpers`` and as a
+module global in file and inline hooks.
 """
 
 from __future__ import annotations
@@ -47,6 +49,13 @@ class WorkflowRunContext:
     def available_steps(self) -> Dict[str, str]:
         """Original ``{name: prompt}`` definitions, never modified by jumps."""
         return dict(self.steps)
+
+    @property
+    def HookHelpers(self) -> Any:
+        """The ``HookHelpers`` class for tool, model and decision helpers."""
+        from cecli.hooks import HookHelpers
+
+        return HookHelpers
 
     def jump(self, step: str, prompt: Optional[str] = None) -> bool:
         """Queue *step* next, optionally replacing its prompt entirely."""
@@ -181,10 +190,23 @@ def _load_module(path: Path):
     from cecli.helpers.plugin_manager import load_module
 
     try:
-        return load_module(path)
+        module = load_module(path)
     except Exception:
         logger.warning("could not load workflow task hook %s", path, exc_info=True)
         return None
+
+    if module is not None:
+        _install_helper_namespace(module)
+
+    return module
+
+
+def _install_helper_namespace(module: Any) -> None:
+    """Expose ``HookHelpers`` to a loaded hook module without an import."""
+    from cecli.hooks import HookHelpers
+
+    if "HookHelpers" not in vars(module):
+        module.HookHelpers = HookHelpers
 
 
 def _looks_inline(text: str) -> bool:

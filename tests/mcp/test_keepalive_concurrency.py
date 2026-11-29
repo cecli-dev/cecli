@@ -123,7 +123,7 @@ class TestKeepaliveTaskLifecycle:
         mock_session = AsyncMock()
         mock_session.initialize = AsyncMock()
         mock_session_class = MagicMock(return_value=mock_session)
-        server._session_patch = patch("cecli.mcp.server.ClientSession", mock_session_class)
+        server._session_patch = patch("mcp.ClientSession", mock_session_class)
         server._session_patch.start()
 
         # Connect server

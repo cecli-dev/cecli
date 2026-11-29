@@ -1,10 +1,10 @@
 """Shorthand decision calls for cecli subsystems.
 
-The application api in :mod:`cecli.helpers.system_one.api` takes an explicit
-wire-format question map. Subsystems inside cecli - hooks today, likely tools
-and commands next - would rather ask in a smaller vocabulary: one of
-``questions``, ``decide``, ``judge`` or ``rate`` over a state. This module owns
-that translation so call sites stay one-liners instead of duplicating the
+The application api in :mod:`cecli.helpers.decisions.api` takes an explicit
+question map. Subsystems inside cecli - hooks today, likely tools and commands
+next - would rather ask in a smaller vocabulary: one of ``questions``,
+``decide``, ``judge`` or ``rate`` over a state. This module owns that
+translation so call sites stay one-liners instead of duplicating the
 normalization rules.
 
 Every entry point returns plain dicts (``response.to_dict()``), which is what
@@ -15,13 +15,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Union
 
-from cecli.helpers.system_one.api import (
+from cecli.helpers.decisions.api import (
     DECIDE_QUESTION_ID,
     JUDGE_QUESTION_ID,
     RATE_QUESTION_ID,
     ask,
 )
-from cecli.helpers.system_one.types import choice, noul, score
+from cecli.helpers.decisions.types import PREDICATE, choice, predicate, score
 
 #: Instructions used when a shorthand omits an explicit question.
 DEFAULT_DECIDE_INSTRUCTIONS = "Which option best describes the state?"
@@ -58,7 +58,7 @@ def build_questions(
     judge: Optional[Union[str, Mapping[str, Any]]] = None,
     rate: Optional[Union[List[Any], Mapping[str, Any]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Normalize the shorthand forms into one wire-format question map."""
+    """Normalize the shorthand forms into one canonical question map."""
     forms = (
         ("questions", questions),
         ("decide", decide),
@@ -87,7 +87,7 @@ def build_questions(
     if judge is not None:
         instructions, criteria = _judge_args(judge)
 
-        return {JUDGE_QUESTION_ID: noul(instructions, **criteria)}
+        return {JUDGE_QUESTION_ID: predicate(instructions, **criteria)}
 
     levels, instructions = _rate_args(rate)
 
@@ -95,12 +95,17 @@ def build_questions(
 
 
 def _coerce_question(question_id: Any, spec: Any) -> Dict[str, Any]:
-    """Expand a shorthand question value into a wire-format question dict."""
+    """Expand a shorthand question value into a canonical question dict."""
     if isinstance(spec, str):
-        return noul(spec)
+        return predicate(spec)
 
     if isinstance(spec, Mapping):
-        return dict(spec)
+        question = dict(spec)
+
+        if str(question.get("type") or "") == "noul":
+            question["type"] = PREDICATE
+
+        return question
 
     raise TypeError(
         f"Question {question_id!r} must be a dict or instructions string,"

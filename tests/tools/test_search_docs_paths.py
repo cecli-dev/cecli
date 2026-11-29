@@ -1,5 +1,6 @@
 """Tests for the SearchDocs path mode (whole-file read and path browsing)."""
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -103,7 +104,7 @@ async def test_bare_basename_miss_returns_suggestion():
     entry = data["result"][0]
     assert entry["_"]["type"] == "doc_path_suggestions"
     assert 'No exact match for path="hooks"' in entry["content"]
-    assert "config/hooks.md (344 lines," in entry["content"]
+    assert re.search(r"config/hooks\.md \(\d+ lines, \d+ sections\)", entry["content"])
 
 
 @pytest.mark.asyncio

@@ -185,7 +185,7 @@ class BridgeTest(unittest.TestCase):
         else:
             wrapper = Path(self.temp_dir.name) / "fake-cecli"
             wrapper.write_text(
-                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
+                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
                 f'{shlex.quote(str(FAKE_AGENT))} "$@"\n',
                 encoding="utf-8",
             )

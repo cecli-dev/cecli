@@ -95,7 +95,7 @@ Task fields:
 | `prompt` | — | Required. A list entry may also be a bare string, which is taken as the prompt. Slash commands (`/mcp load`, `/model`, …) work exactly as if typed |
 | `name` | `task-N` | Label used in run logs and status output |
 | `save_to` | none | On success, writes the run's final summary to a persistent per-run file under `~/.cecli/workflows/outputs/{workflow}/{run}/` (named after the key; the path is recorded in the run log) |
-| `post_run` | none | One async `post_run(coder, context)` hook: a callable, a `.py` file, inline Python (a whole `async def post_run(...)` or just its body), or a `module:function` reference. It can continue, stop, or jump to another step |
+| `post_run` | none | One async `post_run(coder, context)` hook: a callable, a `.py` file, inline Python (a whole `async def post_run(...)` or just its body), or a `module:function` reference. It can continue, stop, or jump to another step; `context.HookHelpers` adds tool calls, model calls and decision verdicts |
 
 Run-time placeholders are expanded in task prompts in addition to load-time env interpolation: `{date}` (today as `YYYY-MM-DD`), `{workflow}` (the workflow name) and `{run_id}` (the scheduler run id, empty for manual runs). Other braces are left verbatim. A complete annotated sample is in the repository at `examples/workflows/check-pipeline.yml` — copy it to `~/.cecli/workflows/` or pass it via `--workflows` to try it.
 
@@ -163,6 +163,7 @@ Every `post_run` hook receives a `WorkflowRunContext` describing the step that j
 | `error` | `str` / `None` | The error message when `status == "error"`, otherwise `None` |
 | `steps` | `dict[str, str]` | Immutable `{step name: original prompt}` map from the workflow definition |
 | `available_steps` | `dict[str, str]` | A fresh copy of `steps`, safe to inspect or mutate without affecting routing |
+| `HookHelpers` | `HookHelpers` | Tool calls, model/sub-agent calls and [decision](decisions.html) verdicts through the same helper class used by native hooks |
 | `directive` | any | The action set by `jump()`/`stop()`; normally you return the method result instead of reading this |
 
 Methods:
@@ -171,6 +172,8 @@ Methods:
 |--------|---------|---------|
 | `context.jump(step, prompt=None)` | `True` | Make *step* the next action, optionally replacing its prompt entirely |
 | `context.stop()` | `False` | Drop the rest of the queue and finish the run |
+
+`context.HookHelpers` is the same [HookHelpers](hooks.html#hooks-hook-helpers) class native hooks use. It is the bridge between an LLM step and the rest of cecli: read the artifact a step produced with `call_tool`, ask the decisions endpoint whether the step actually succeeded, or make a focused model call without queuing another step. It also exposes `get_messages`, `append_message`, `call` and `call_subagent`.
 
 `status` is only `"ok"` or `"error"` inside a hook: an externally cancelled run aborts before the hook runs, and the hooks of tasks that were never executed (because an earlier step stopped the run) never run at all. `workflow` and `task` are for read-only inspection; `coder` is the live worker, so a hook can inspect or adjust worker state before the next step.
 
@@ -261,6 +264,55 @@ tasks:
 ```
 
 Inline hooks are compiled into a cached temporary module, so module-level state (counters, retry attempts) persists for the life of the process — including between runs on a `persist: true` worker. Use `context`/`coder` attributes if you want state scoped to one run.
+
+### Tool calls and decisions
+
+`context.HookHelpers` turns a `post_run` hook from a router into a small controller: it can inspect the artifacts a step produced and decide where the workflow goes next. The two helpers that matter most here are `call_tool()` and `decisions()`.
+
+- `context.HookHelpers.call_tool(coder, server, name, params)` runs a tool on `"local"` or an MCP server and returns its normalized [ToolResult](agent-mode.html#agent-mode-how-agent-mode-works-tool-result-schema) dict.
+- `context.HookHelpers.decisions(coder, ...)` asks the [decisions](decisions.html) endpoint for a cheap structured verdict instead of spending a full model turn.
+
+The example below reads the report written by the test step, then uses a yes/no decision to choose between fixing and publishing:
+
+```python
+# .cecli/workflows/gate.py
+async def post_run(coder, context):
+    if context.status == "error":
+        return context.jump("fix-failures")
+
+    report = await context.HookHelpers.call_tool(
+        coder,
+        "local",
+        "ReadFile",
+        {"read": [{"file_path": "test-report.txt"}]},
+    )
+    text = report["result"][0]["content"]
+
+    verdict = await context.HookHelpers.decisions(
+        coder,
+        state=text,
+        judge="Does this test report show any test failures?",
+    )
+    if verdict["answers"]["judgment"]["predicate"] > 0.8:
+        return context.jump("fix-failures", "Fix the failures in test-report.txt.")
+
+    return True
+```
+
+The workflow stays declarative; the hook only adds the gate:
+
+```yaml
+tasks:
+  - name: run-tests
+    prompt: Run the test suite and write the full output to test-report.txt.
+    post_run: ".cecli/workflows/gate.py"
+  - name: fix-failures
+    prompt: Fix the reported failures.
+  - name: publish
+    prompt: Publish the release.
+```
+
+`call_tool` takes the server and tool name separately: `"local"` for built-in tools, or an MCP server name such as `"github"` plus the tool name. `params` is a dict matching that tool's schema. It runs the tool directly, without an approval prompt or a second pass through native `pre_tool` / `post_tool` hooks. `decisions` returns plain dicts; `judgment.predicate` is the probability that the answer is yes. Decisions errors propagate, so guard the call if the endpoint is optional. Both helpers are also available to native Python hooks — see [Hooks](hooks.html#hooks-hook-helpers).
 
 ## Isolated worktrees
 

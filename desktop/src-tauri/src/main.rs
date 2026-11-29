@@ -646,6 +646,8 @@ fn provision_runtime(
         .arg("3.12")
         // Require uv's own CPython so the runtime survives a system Python change.
         .arg("--managed-python")
+        // --native-tls: the managed CPython download must trust the OS store too.
+        .arg("--native-tls")
         .arg("--no-progress")
         .arg(env_dir);
     prepare_uv(&mut venv, root);
@@ -671,6 +673,10 @@ fn provision_runtime(
 fn prepare_uv(command: &mut Command, root: &Path) {
     command
         .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
+        // Corporate TLS interception is only trusted via the platform store.
+        // UV_NATIVE_TLS is the pre-0.10 spelling of UV_SYSTEM_CERTS.
+        .env("UV_SYSTEM_CERTS", "1")
+        .env("UV_NATIVE_TLS", "1")
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH")
         .stdin(Stdio::null())

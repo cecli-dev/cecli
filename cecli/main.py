@@ -171,7 +171,7 @@ YAML_TO_JSON_ARG_KEYS = {
     "hooks": "hooks",
     "workspaces": "workspaces",
     "model_providers": "model-providers",
-    "system_one": "system-one",
+    "decisions": "decisions",
     "server_config": "server-config",
     "workflows": "workflows",
     "scheduler": "scheduler",
@@ -1218,16 +1218,23 @@ async def main_async(
         except json.JSONDecodeError as e:
             io.tool_error(f"Failed to parse --model-providers JSON: {e}")
 
-    if args.system_one:
-        from cecli.helpers import system_one
+    if args.decisions:
+        from cecli.helpers import decisions
 
         try:
-            system_one_config = json.loads(args.system_one)
+            decisions_config = json.loads(args.decisions)
         except json.JSONDecodeError as e:
-            io.tool_error(f"Failed to parse --system-one JSON: {e}")
+            io.tool_error(f"Failed to parse --decisions JSON: {e}")
         else:
-            if system_one.configure(system_one_config) and args.verbose:
-                io.tool_output(f"System One endpoint: {system_one.get_config().endpoint_url}")
+            try:
+                configured = decisions.configure(decisions_config)
+            except ValueError as e:
+                io.tool_error(f"Invalid --decisions config: {e}")
+            else:
+                if configured and args.verbose:
+                    io.tool_output(
+                        f"Decisions endpoint ({configured.api}): {configured.endpoint_url}"
+                    )
 
     if args.list_models:
         models.print_matching_models(io, args.list_models)

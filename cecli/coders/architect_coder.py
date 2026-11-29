@@ -15,7 +15,7 @@ class ArchitectCoder(AskCoder):
         content = self.partial_response_content
 
         if not content or not content.strip():
-            return
+            return True
 
         tweak_responses = getattr(self.args, "tweak_responses", False)
         confirmation = await self.io.confirm_ask(
@@ -25,7 +25,7 @@ class ArchitectCoder(AskCoder):
         )
 
         if not confirmation:
-            return
+            return True
 
         if confirmation == "tweak":
             if self.tui and self.tui():

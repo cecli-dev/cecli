@@ -395,6 +395,51 @@ agent-config:
 
 For complete documentation on creating and using skills, including skill directory structure, SKILL.md format, and best practices, see the [Skills documentation](https://github.com/cecli-dev/cecli/blob/main/cecli/website/docs/config/skills.md).
 
+### Tool Result Schema
+
+Every tool call returns a normalized `ToolResult`. It is a `dict` subclass, so key access and normal dict methods work, and the top-level keys are also available as attributes. The same shape is serialized as JSON when a tool response is returned to the model.
+
+```json
+{
+  "result": [
+    {
+      "content": "120|def main():",
+      "_": {"file_path": "/repo/app.py", "status": "current"}
+    }
+  ],
+  "errors": [],
+  "details": []
+}
+```
+
+- `result` — list of output records. Each record has:
+  - `content`: the primary output, usually a string. Some tools return structured content.
+  - `_`: tool-specific metadata such as `file_path`, line ranges, match counts or status. It is `{}` when the tool has no metadata.
+- `errors` — list of errors reported by the tool. A non-empty list does not always mean the call failed: a tool may report partial failures while still returning useful `result` content.
+- `details` — list of additional context, warnings or hints that are useful but not part of the primary output.
+
+Empty `result` means the tool produced no output. Tools that return multiple records, such as batch reads or searches, add one `result` item per record.
+
+From a hook (or any code using `HookHelpers`):
+
+```python
+output = await HookHelpers.call_tool(
+    coder, "local", "ReadFile", {"read": [{"file_path": "app.py"}]}
+)
+
+for item in output["result"]:
+    print(item["content"])
+    print(item.get("_", {}))
+
+for error in output["errors"]:
+    print(error)
+
+# Attribute access is equivalent to key access:
+first_content = output.result[0].content
+```
+
+The same `ToolResult` is returned by `Agent.get_tool(...).call(...)` inside the `Orchestrate` sandbox and by `HookHelpers.call_tool()` in [hooks](hooks.html#hooks-hook-helpers), so result-parsing code can be reused across both.
+
 ### Benefits
 - **Autonomous operation**: Reduces need for manual file management
 - **Context awareness**: Real-time project information improves decision making

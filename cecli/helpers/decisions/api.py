@@ -1,34 +1,36 @@
-"""Application-level API over the System One endpoint.
+"""Application-level API over decision endpoints.
 
-Mirrors the shape of the ``von`` SDK so a decision reads like a single call
-rather than a hand-built question map::
+A decision reads like a single call rather than a hand-built question map::
 
-    from cecli.helpers import system_one
+    from cecli.helpers import decisions
 
-    r = await system_one.decide(
+    r = await decisions.decide(
         state="Payment gateway timeouts on charge authorizations.",
         choices={"billing": "Payments and refunds", "infra": "Bugs and outages"},
         instructions="Which team owns this?",
     )
     r.choice, r.confidence, r.probabilities
 
-``decide`` wraps a Choice question, ``judge`` a Noul (yes/no) question and
-``rate`` a Score question; :func:`system_one` (alias :func:`ask`) covers the
+``decide`` wraps a Choice question, ``judge`` a Predicate (yes/no) question and
+``rate`` a Score question; :func:`evaluate` (alias :func:`ask`) covers the
 multi-question case where several questions share one pass over the state.
+
+The configured dialect (System One or OpenAI Decisions) is handled below the
+public surface, so the same calls work against either endpoint.
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
 
-from cecli.helpers.system_one.client import SystemOneClient
-from cecli.helpers.system_one.types import (
+from cecli.helpers.decisions.client import DecisionsClient
+from cecli.helpers.decisions.types import (
     ChoiceAnswer,
-    NoulAnswer,
+    DecisionsResponse,
+    PredicateAnswer,
     ScoreAnswer,
-    SystemOneResponse,
     choice,
-    noul,
+    predicate,
     score,
 )
 
@@ -42,23 +44,22 @@ async def ask(
     state: Any,
     questions: Mapping[str, Dict[str, Any]],
     model: Optional[str] = None,
-    client: Optional[SystemOneClient] = None,
-) -> SystemOneResponse:
+    client: Optional[DecisionsClient] = None,
+) -> DecisionsResponse:
     """Evaluate ``state`` against a map of typed questions (one request)."""
-    return await (client or SystemOneClient()).evaluate(state, questions, model=model)
+    return await (client or DecisionsClient()).evaluate(state, questions, model=model)
 
 
-async def system_one(
+async def evaluate(
     state: Any,
     questions: Mapping[str, Dict[str, Any]],
     model: Optional[str] = None,
-    client: Optional[SystemOneClient] = None,
-) -> SystemOneResponse:
+    client: Optional[DecisionsClient] = None,
+) -> DecisionsResponse:
     """Evaluate ``state`` against several questions in one request.
 
-    Name-for-name parity with the ``von`` SDK's ``system_one()``; :func:`ask`
-    is the same call under a name that reads better when the module itself is
-    already imported as ``system_one``.
+    Alias of :func:`ask`, named for readers who prefer the verb that matches
+    the endpoint's purpose.
     """
     return await ask(state, questions, model=model, client=client)
 
@@ -68,7 +69,7 @@ async def decide(
     choices: Union[Mapping[str, Any], Iterable[str]],
     instructions: str = "Which option best describes the state?",
     model: Optional[str] = None,
-    client: Optional[SystemOneClient] = None,
+    client: Optional[DecisionsClient] = None,
 ) -> ChoiceAnswer:
     """Pick one option from ``choices`` for ``state``.
 
@@ -90,8 +91,8 @@ async def judge(
     instructions: str = "Is the statement in the instructions true of the state?",
     criteria: Optional[Mapping[str, Any]] = None,
     model: Optional[str] = None,
-    client: Optional[SystemOneClient] = None,
-) -> NoulAnswer:
+    client: Optional[DecisionsClient] = None,
+) -> PredicateAnswer:
     """Answer a yes/no question about ``state`` as a probability of yes.
 
     ``criteria`` describes what yes and no mean (``{"true": ..., "false":
@@ -104,7 +105,7 @@ async def judge(
     response = await ask(
         state,
         {
-            JUDGE_QUESTION_ID: noul(
+            JUDGE_QUESTION_ID: predicate(
                 instructions, true=criteria.get("true"), false=criteria.get("false")
             )
         },
@@ -112,7 +113,7 @@ async def judge(
         client=client,
     )
 
-    return _unwrap_noul(response)
+    return _unwrap_predicate(response)
 
 
 async def rate(
@@ -120,7 +121,7 @@ async def rate(
     levels: List[Any],
     instructions: str = "Rate the state against the rubric levels.",
     model: Optional[str] = None,
-    client: Optional[SystemOneClient] = None,
+    client: Optional[DecisionsClient] = None,
 ) -> ScoreAnswer:
     """Rate ``state`` along an ordered rubric of ``levels``."""
     response = await ask(
@@ -150,7 +151,7 @@ def _true_false_criteria(criteria: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _unwrap_choice(response: SystemOneResponse) -> ChoiceAnswer:
+def _unwrap_choice(response: DecisionsResponse) -> ChoiceAnswer:
     answer = _single(response)
 
     if not isinstance(answer, ChoiceAnswer):
@@ -159,16 +160,16 @@ def _unwrap_choice(response: SystemOneResponse) -> ChoiceAnswer:
     return answer
 
 
-def _unwrap_noul(response: SystemOneResponse) -> NoulAnswer:
+def _unwrap_predicate(response: DecisionsResponse) -> PredicateAnswer:
     answer = _single(response)
 
-    if not isinstance(answer, NoulAnswer):
-        raise TypeError(f"Expected a noul answer, got {type(answer).__name__}")
+    if not isinstance(answer, PredicateAnswer):
+        raise TypeError(f"Expected a predicate answer, got {type(answer).__name__}")
 
     return answer
 
 
-def _unwrap_score(response: SystemOneResponse) -> ScoreAnswer:
+def _unwrap_score(response: DecisionsResponse) -> ScoreAnswer:
     answer = _single(response)
 
     if not isinstance(answer, ScoreAnswer):
@@ -177,10 +178,10 @@ def _unwrap_score(response: SystemOneResponse) -> ScoreAnswer:
     return answer
 
 
-def _single(response: SystemOneResponse) -> Any:
+def _single(response: DecisionsResponse) -> Any:
     answers = list(response.answers.values())
 
     if not answers:
-        raise ValueError("System One response carried no answers")
+        raise ValueError("Decisions response carried no answers")
 
     return answers[0]

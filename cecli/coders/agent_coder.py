@@ -1083,6 +1083,11 @@ class AgentCoder(Coder):
 
         Tool extraction and execution is now handled in BaseCoder.consolidate_chunks
         and BaseCoder.process_tool_calls respectively.
+
+        Returns:
+            True when the turn is complete and no further work is needed.
+            False when the turn is not complete; ``reflected_message`` has been
+            set so the caller starts another turn.
         """
         content = self.partial_response_content
         tool_calls_found = bool(self.partial_response_tool_calls)
@@ -1096,7 +1101,7 @@ class AgentCoder(Coder):
             if self.files_edited_by_tools:
                 _ = await self.auto_commit(self.files_edited_by_tools)
 
-            return False
+            return True
 
         # 2. Check for unfinished and recently finished background commands
         background_commands = BackgroundCommandManager.list_background_commands()
@@ -1118,6 +1123,7 @@ class AgentCoder(Coder):
             for cmd_key, cmd_info in background_commands.items()
             if not cmd_info.get("running", False)
             and cmd_info.get("end_time")
+            and cmd_info.get("consumed_at") is None
             and (current_time - cmd_info["end_time"]) < command_timeout * 4
         ]
 
@@ -1140,16 +1146,30 @@ class AgentCoder(Coder):
                 # stays inside the worker loop and re-prompts, matching the
                 # lint interrupt path above.
                 raise asyncio.CancelledError("Interrupted while waiting for background commands")
-            return True
+            return False
 
         # Check for recently finished commands that need reflection
         if recently_finished_commands and not self.agent_finished:
-            return True  # Retrigger reflection to process recently finished command outputs
+            self.reflected_message = True
+            return False
 
         # 3. If no content and no tools, we might be done or just empty response
         if (not content or not content.strip()) and not tool_calls_found:
+            if (
+                self.is_meaningful_reasoning(self.partial_response_reasoning_content)
+                and self.num_reflections < self.max_reflections
+            ):
+                self.reflected_message = wrap_context(
+                    "empty_response",
+                    "You produced reasoning but no visible reply and no tool calls."
+                    " Continue by replying to the user with your answer or calling the"
+                    " appropriate tool.",
+                )
+                return False
+
             if len(self.tool_usage_history) > self.tool_usage_retries:
                 self.tool_usage_history = []
+
             return True
 
         # 4. If we have called no tools (e.g. the first message)
@@ -1164,7 +1184,7 @@ class AgentCoder(Coder):
                         "yield_check",
                         "No tools called, did you mean to yield? If not, please continue with your task.",
                     )
-                    return True
+                    return False
 
         if tool_calls_found and self.num_reflections < self.max_reflections:
             self.tool_call_count = 0
@@ -1199,7 +1219,7 @@ class AgentCoder(Coder):
         self.tool_call_count = 0
         self.files_added_in_exploration = set()
         self.files_edited_by_tools = set()
-        return False
+        return True
 
     async def hot_reload(self):
         if self.hot_reload_enabled:

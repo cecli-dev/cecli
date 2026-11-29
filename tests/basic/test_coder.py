@@ -1510,7 +1510,7 @@ This command will print 'Hello, World!' to the console."""
             ):
                 result = await coder.reply_completed()
 
-                assert result is None
+                assert result is True
                 io.confirm_ask.assert_called_once_with(
                     "Edit the files?",
                     allow_tweak=False,

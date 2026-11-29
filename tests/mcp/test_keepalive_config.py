@@ -103,8 +103,8 @@ class TestKeepaliveConfigurationValidation:
         server._create_oauth_provider = AsyncMock()
 
         with (
-            patch("cecli.mcp.server.ClientSession") as MockSession,
-            patch("cecli.mcp.server.streamable_http_client") as mock_transport,
+            patch("mcp.ClientSession") as MockSession,
+            patch("mcp.client.streamable_http.streamable_http_client") as mock_transport,
             patch("cecli.mcp.server._get_http_client_module") as mock_get_http_module,
         ):
             # Setup mock HTTP client module to capture constructor args

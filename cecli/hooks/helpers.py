@@ -27,8 +27,8 @@ class HookHelpers:
     """Collection of static helper methods for Python hooks.
 
     All methods receive the ``coder`` instance as their first argument
-    so they can access conversation history, make model calls, and
-    invoke sub-agents on behalf of the agent running the hook.
+    so they can access conversation history, make model calls, call tools,
+    and invoke sub-agents on behalf of the agent running the hook.
     """
 
     @staticmethod
@@ -193,7 +193,48 @@ class HookHelpers:
         return await agent_service.invoke(name, prompt, **kwargs)
 
     @staticmethod
-    async def system_one(
+    async def call_tool(
+        coder: Any,
+        server: str,
+        name: str,
+        params: Dict[str, Any],
+    ) -> Any:
+        """Invoke a tool on a specific server.
+
+        ``server`` is ``"local"`` for built-in tools, otherwise the MCP server
+        name. ``name`` is the tool name within that server and ``params`` is a
+        dict shaped for that tool's schema.
+
+        The tool runs directly: no approval prompt is shown and the native
+        ``pre_tool`` / ``post_tool`` hooks are not repeated. Use this from a
+        hook that has already decided the tool call is safe.
+
+        Args:
+            coder: The coder instance (passed to hook's ``execute()``).
+            server: ``"local"`` for built-in tools, or an MCP server name.
+            name: The tool name within ``server``.
+            params: Tool arguments as a dict matching the tool's schema.
+
+        Returns:
+            A normalized result dict with ``result``, ``errors`` and
+            ``details`` keys (also readable as attributes).
+
+        Raises:
+            TypeError: If ``params`` is not a dict.
+            ValueError: If the server or tool is unknown or excluded for
+                *coder*.
+        """
+        from cecli.helpers.orchestration.agent_proxy import AgentProxy
+
+        if not isinstance(params, dict):
+            raise TypeError("params must be a dict")
+
+        tool_name = name if server.lower() == "local" else f"{server}--{name}"
+
+        return await AgentProxy(coder).get_tool(tool_name).call(**params)
+
+    @staticmethod
+    async def decisions(
         coder: Any,
         state: Any = None,
         questions: Optional[Dict[str, Any]] = None,
@@ -203,9 +244,9 @@ class HookHelpers:
         model: Optional[str] = None,
         last_n: int = 20,
     ) -> Dict[str, Any]:
-        """Ask a System One decision model about the conversation or a state.
+        """Ask a decision endpoint about the conversation or a state.
 
-        System One endpoints answer typed questions (``noul`` yes/no,
+        Decision endpoints answer typed questions (``predicate`` yes/no,
         ``choice`` and ``score``) in a single non-generative pass, so this
         returns structured verdicts rather than prose. Provide exactly one of
         ``questions``, ``decide``, ``judge`` or ``rate``.
@@ -215,12 +256,12 @@ class HookHelpers:
             state: Content to evaluate (str, object or array). When ``None``,
                 the last ``last_n`` conversation messages are used.
             questions: Map of question id to a question dict (see
-                ``cecli.helpers.system_one.noul`` / ``choice`` / ``score``).
+                ``cecli.helpers.decisions.predicate`` / ``choice`` / ``score``).
                 A bare string is treated as a yes/no question.
             decide: Option map (or ``{"choices": ..., "instructions": ...}``)
                 for a single Choice question.
             judge: Instructions (or ``{"instructions": ..., "criteria": ...}``)
-                for a single Noul question.
+                for a single Predicate question.
             rate: ``{"levels": [...], "instructions": ...}``, or a bare list of
                 levels, for one Score question.
             model: Endpoint model name override.
@@ -234,11 +275,11 @@ class HookHelpers:
 
         Raises:
             ValueError: If other than exactly one of the four forms is given.
-            Exception: Endpoint errors (``SystemOneError`` and transport
+            Exception: Endpoint errors (``DecisionsError`` and transport
                 failures) propagate; guard the call when the decision is only
                 advisory or the endpoint may be down.
         """
-        from cecli.helpers.system_one import integrations
+        from cecli.helpers.decisions import integrations
 
         if state is None:
             state = HookHelpers.get_messages(coder, last_n=last_n)
