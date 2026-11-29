@@ -27,8 +27,8 @@ class HookHelpers:
     """Collection of static helper methods for Python hooks.
 
     All methods receive the ``coder`` instance as their first argument
-    so they can access conversation history, make model calls, and
-    invoke sub-agents on behalf of the agent running the hook.
+    so they can access conversation history, make model calls, call tools,
+    and invoke sub-agents on behalf of the agent running the hook.
     """
 
     @staticmethod
@@ -191,6 +191,47 @@ class HookHelpers:
         agent_service = AgentService.get_instance(coder)
 
         return await agent_service.invoke(name, prompt, **kwargs)
+
+    @staticmethod
+    async def call_tool(
+        coder: Any,
+        server: str,
+        name: str,
+        params: Dict[str, Any],
+    ) -> Any:
+        """Invoke a tool on a specific server.
+
+        ``server`` is ``"local"`` for built-in tools, otherwise the MCP server
+        name. ``name`` is the tool name within that server and ``params`` is a
+        dict shaped for that tool's schema.
+
+        The tool runs directly: no approval prompt is shown and the native
+        ``pre_tool`` / ``post_tool`` hooks are not repeated. Use this from a
+        hook that has already decided the tool call is safe.
+
+        Args:
+            coder: The coder instance (passed to hook's ``execute()``).
+            server: ``"local"`` for built-in tools, or an MCP server name.
+            name: The tool name within ``server``.
+            params: Tool arguments as a dict matching the tool's schema.
+
+        Returns:
+            A normalized result dict with ``result``, ``errors`` and
+            ``details`` keys (also readable as attributes).
+
+        Raises:
+            TypeError: If ``params`` is not a dict.
+            ValueError: If the server or tool is unknown or excluded for
+                *coder*.
+        """
+        from cecli.helpers.orchestration.agent_proxy import AgentProxy
+
+        if not isinstance(params, dict):
+            raise TypeError("params must be a dict")
+
+        tool_name = name if server.lower() == "local" else f"{server}--{name}"
+
+        return await AgentProxy(coder).get_tool(tool_name).call(**params)
 
     @staticmethod
     async def decisions(

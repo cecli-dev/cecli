@@ -123,7 +123,9 @@ For Python file hooks, the `name` **must match the hook class name** defined in 
 
 ## Hook Helpers
 
-The ``HookHelpers`` class provides a higher-level API for writing Python hooks. All helpers are accessed through a single import — ``from cecli.hooks import HookHelpers`` — giving you convenient access to conversation history, model calls, sub-agent invocation, and instant [decision](decisions.md) verdicts from within any hook's ``execute()`` method.
+The ``HookHelpers`` class provides a higher-level API for writing Python hooks. All helpers are accessed through a single import — ``from cecli.hooks import HookHelpers`` — giving you convenient access to conversation history, model calls, tool execution, sub-agent invocation, and instant [decision](decisions.md) verdicts from within any hook's ``execute()`` method.
+
+Workflow `post_run` hooks get the same API through `context.HookHelpers` — see [Workflows](workflows.md) for using tool calls and decision verdicts to route between steps.
 
 ```python
 from cecli.hooks import BaseHook, HookHelpers
@@ -137,14 +139,19 @@ class MyHook(BaseHook):
         recent = HookHelpers.get_messages(coder, last_n=5)
 
         # Make an LLM call
-        reply = await HookHelpers.call(coder, prompt="Summarize the last message.")
+        reply = await HookHelpers.call(
+            coder,
+            prompt=f"Summarize the last messages: {recent}"
+        )
 
         # Append a message to the conversation
         HookHelpers.append_message(coder, {"role": "user", "content": reply})
 
         # Invoke a sub-agent
         summary = await HookHelpers.call_subagent(
-            coder, "reviewer", "Review these changes"
+            coder,
+            "reviewer",
+            f"Review these changes:\n{recent}\n\nSummary:\n{reply}"
         )
         return True
 ```
@@ -195,6 +202,62 @@ Invoke a registered sub-agent by name (async, blocking by default). Returns the 
 | ``name`` | The registered sub-agent name (e.g. ``"reviewer"``, ``"tester"``). |
 | ``prompt`` | The user message to send to the sub-agent. |
 | ``**kwargs`` | Extra arguments like ``blocking``, ``parent``, ``auto_reap``. |
+
+### call_tool(coder, server, name, params)
+
+Execute a tool on a specific server (async). Use this when a hook needs real work — reading a file, running a command, calling an MCP server — rather than another model turn.
+
+| Parameter | Description |
+|-----------|-------------|
+| ``coder`` | The coder instance passed to ``execute()``. |
+| ``server`` | ``"local"`` for built-in tools, or the MCP server name. |
+| ``name`` | The tool name within that server. |
+| ``params`` | A dict of tool arguments matching that tool's schema. |
+
+Returns a normalized [ToolResult](agent-mode.html#agent-mode-how-agent-mode-works-tool-result-schema) dict with ``result``, ``errors`` and ``details`` lists. Each ``result`` item contains ``content`` plus optional ``_`` metadata; values are also readable as attributes:
+
+```python
+comment = await HookHelpers.call_tool(
+    coder,
+    "github",
+    "add_issue_comment",
+    {
+        "owner": "my-org",
+        "repo": "my-project",
+        "issue_number": 42,
+        "body": "CI is green.",
+    },
+)
+print(comment["result"][0]["content"])   # or comment.result[0].content
+```
+
+The tool runs directly: no approval prompt is shown and native ``pre_tool`` / ``post_tool`` hooks are not run again. Unknown or excluded tools raise ``ValueError``, so guard the call when a tool is optional.
+
+#### Example: comment on a GitHub issue
+
+A ``post_tool`` hook can mirror the result of a deploy command into the tracked GitHub issue:
+
+```python
+class IssueComment(BaseHook):
+    type = HookType.POST_TOOL
+
+    async def execute(self, coder, metadata):
+        if metadata["tool_name"] != "Shell" or "deploy" not in metadata["arg_string"]:
+            return True
+
+        await HookHelpers.call_tool(
+            coder,
+            "github",
+            "add_issue_comment",
+            {
+                "owner": "my-org",
+                "repo": "my-project",
+                "issue_number": 42,
+                "body": f"Deploy finished:\n\n{metadata['output']}",
+            },
+        )
+        return True
+```
 
 ### decisions(coder, state=None, questions=None, decide=None, judge=None, rate=None, model=None, last_n=20)
 

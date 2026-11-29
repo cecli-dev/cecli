@@ -171,3 +171,37 @@ async def test_bare_method_name_is_not_resolved():
     context = _context("jump_to_fix")
 
     assert await run_task_hooks(context.coder, context) is None
+
+
+def test_context_exposes_hook_helpers():
+    from cecli.hooks import HookHelpers
+
+    context = _context(None)
+
+    assert context.HookHelpers is HookHelpers
+
+
+@pytest.mark.asyncio
+async def test_inline_hook_can_use_hook_helpers():
+    context = _context("""
+if context.HookHelpers is HookHelpers:
+    return context.jump("fix", "helpers available")
+
+return True
+""")
+
+    assert await run_task_hooks(context.coder, context) == ("fix", "helpers available")
+
+
+@pytest.mark.asyncio
+async def test_file_hook_can_use_hook_helpers(tmp_path):
+    hook_file = tmp_path / "helpers_hook.py"
+    hook_file.write_text(
+        "async def post_run(coder, context):\n"
+        "    assert context.HookHelpers is HookHelpers\n"
+        '    return context.jump("fix", "file helpers")\n',
+        encoding="utf-8",
+    )
+    context = _context(str(hook_file))
+
+    assert await run_task_hooks(context.coder, context) == ("fix", "file helpers")
