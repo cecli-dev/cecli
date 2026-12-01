@@ -424,3 +424,31 @@
   background: var(--accent-soft);
   color: var(--accent-a);
 }
+
+.diff-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.diff-count {
+  flex: 1;
+}
+
+.diff-more {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-a);
+  font: inherit;
+  font-size: 11.8px;
+  cursor: pointer;
+}
+
+.diff-more:hover {
+  text-decoration: underline;
+}

@@ -4,6 +4,7 @@
  * restricted to http(s) URLs.
  */
 
+import { IncrementalLines } from './incremental-lines.js';
 import { render_math_html } from './math.js';
 
 const INLINE_MATH_PATTERN = /(\$\$[^$\n]+\$\$|\$[^$\n]+\$|\\\([^\n]+?\\\))/g;
@@ -32,9 +33,19 @@ export function markdown_to_html(text) {
  * reuse the HTML of blocks whose source has already settled.
  */
 export function markdown_blocks(text) {
-  const lines = escape_html(text).split('\n');
+  return parse_blocks(escape_html(text).split('\n'));
+}
+
+/**
+ * Parse top-level blocks from escaped lines, starting at `start_line`.
+ *
+ * Blocks carry their line range and whether later content can no longer change them. A streaming
+ * renderer uses that metadata to resume parsing at the last unstable block instead of reparsing
+ * the whole reply on every token.
+ */
+function parse_blocks(lines, start_line = 0) {
   const blocks = [];
-  let index = 0;
+  let index = start_line;
 
   while (index < lines.length) {
     const line = lines[index];
@@ -49,10 +60,12 @@ export function markdown_blocks(text) {
     if (fence) {
       const { marker, language } = fence;
       const code = [];
+      let fence_closed = false;
       index += 1;
 
       while (index < lines.length) {
         if (is_fence_closer(lines[index], marker)) {
+          fence_closed = true;
           index += 1;
           break;
         }
@@ -60,6 +73,7 @@ export function markdown_blocks(text) {
         const partial = split_trailing_fence(lines[index], marker);
         if (partial !== null) {
           if (partial) code.push(partial);
+          fence_closed = true;
           index += 1;
           break;
         }
@@ -68,8 +82,16 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      if (!code.join('\n').trim()) continue;
-      push_block(blocks, lines, start, index, () => render_code_block_html(code.join('\n'), language));
+      const fence_source = code.join('\n');
+      push_block(
+        blocks,
+        lines,
+        start,
+        index,
+        () => (fence_source.trim() ? render_code_block_html(fence_source, language) : ''),
+        fence_closed,
+        'code',
+      );
       continue;
     }
 
@@ -91,13 +113,13 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      push_block(blocks, lines, start, index, () => render_math_block_html(math_lines.join('\n'), !closed));
+      push_block(blocks, lines, start, index, () => render_math_block_html(math_lines.join('\n'), !closed), closed, 'math');
       continue;
     }
 
     const single_line_math = single_line_display_math(line);
     if (single_line_math) {
-      push_block(blocks, lines, start, index + 1, () => render_math_block_html(single_line_math[1], false));
+      push_block(blocks, lines, start, index + 1, () => render_math_block_html(single_line_math[1], false), true, 'math');
       index += 1;
       continue;
     }
@@ -120,20 +142,20 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      push_block(blocks, lines, start, index, () => render_table_html(header_cells, alignments, body_rows));
+      push_block(blocks, lines, start, index, () => render_table_html(header_cells, alignments, body_rows), false, 'table');
       continue;
     }
 
     const heading = /^(#{1,3})\s+(.+)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      push_block(blocks, lines, start, index + 1, () => `<h${level}>${inline_to_html(heading[2])}</h${level}>`);
+      push_block(blocks, lines, start, index + 1, () => `<h${level}>${inline_to_html(heading[2])}</h${level}>`, true, 'heading');
       index += 1;
       continue;
     }
 
     if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      push_block(blocks, lines, start, index + 1, () => '<hr>');
+      push_block(blocks, lines, start, index + 1, () => '<hr>', true, 'hr');
       index += 1;
       continue;
     }
@@ -146,7 +168,7 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      push_block(blocks, lines, start, index, () => `<blockquote>${inline_to_html(quoted.join('\n')).replace(/\n/g, '<br>')}</blockquote>`);
+      push_block(blocks, lines, start, index, () => `<blockquote>${inline_to_html(quoted.join('\n')).replace(/\n/g, '<br>')}</blockquote>`, false, 'blockquote');
       continue;
     }
 
@@ -158,7 +180,7 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      push_block(blocks, lines, start, index, () => `<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`);
+      push_block(blocks, lines, start, index, () => `<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`, false, 'ul');
       continue;
     }
 
@@ -170,7 +192,7 @@ export function markdown_blocks(text) {
         index += 1;
       }
 
-      push_block(blocks, lines, start, index, () => `<ol>${items.map((item) => `<li>${item}</li>`).join('')}</ol>`);
+      push_block(blocks, lines, start, index, () => `<ol>${items.map((item) => `<li>${item}</li>`).join('')}</ol>`, false, 'ol');
       continue;
     }
 
@@ -181,7 +203,7 @@ export function markdown_blocks(text) {
     }
 
     if (paragraph.length) {
-      push_block(blocks, lines, start, index, () => `<p>${inline_to_html(paragraph.join('\n')).replace(/\n/g, '<br>')}</p>`);
+      push_block(blocks, lines, start, index, () => `<p>${inline_to_html(paragraph.join('\n')).replace(/\n/g, '<br>')}</p>`, false, 'paragraph');
     } else {
       index += 1;
     }
@@ -191,33 +213,174 @@ export function markdown_blocks(text) {
 }
 
 /**
- * Render growing markdown incrementally; blocks whose source is unchanged keep their HTML.
+ * Render growing markdown incrementally.
+ *
+ * Settled blocks and their escaped lines/HTML are reused while text is appended. The open trailing
+ * construct is re-rendered; an unclosed fence, math block, or table is itself that construct, so it
+ * is re-rendered in full until it settles. `compact()` then does one authoritative full parse.
  */
 export class MarkdownStreamRenderer {
   constructor() {
+    this._buffer = new IncrementalLines(escape_html);
     this._blocks = [];
+    this._resume_line = 0;
+    this._resume_count = 0;
+    this._text = '';
+    this._full_text = null;
   }
 
   render(text) {
-    const blocks = markdown_blocks(text).map((block, index) => {
-      const cached = this._blocks[index];
-      if (cached !== undefined && cached.source === block.source) return cached;
+    const value = text === undefined || text === null ? '' : String(text);
 
-      return { source: block.source, html: block.render() };
-    });
+    let full_parse = false;
 
-    this._blocks = blocks;
-    return blocks;
+    if (this._buffer === null) {
+      if (value === this._text) return this._blocks;
+
+      this._buffer = new IncrementalLines(escape_html);
+      this._blocks = [];
+      this._resume_line = 0;
+      this._resume_count = 0;
+      full_parse = true;
+    }
+
+    const change = this._buffer.update(value);
+
+    if (change === 'none') {
+      if (full_parse) this._full_text = value;
+
+      this._text = value;
+      return this._blocks;
+    }
+
+    if (change === 'reset') {
+      this._blocks = [];
+      this._resume_line = 0;
+      this._resume_count = 0;
+      full_parse = true;
+    }
+
+    const lines = this._buffer.lines;
+    const from_start = this._resume_line === 0;
+    const tail = parse_blocks(lines, this._resume_line);
+    const kept = this._blocks.slice(0, this._resume_count);
+    const base = kept.length;
+
+    for (let index = 0; index < tail.length; index += 1) {
+      const block = tail[index];
+      const cached = this._blocks[base + index];
+
+      if (cached !== undefined && cached.source === block.source) {
+        kept.push(cached);
+        continue;
+      }
+
+      kept.push(rendered_block(block));
+    }
+
+    this._blocks = kept;
+    this._resume_line = resume_line(lines, kept, value);
+    this._resume_count = count_before(kept, this._resume_line);
+    this._text = value;
+
+    if (full_parse || from_start) this._full_text = value;
+    return kept;
   }
 
   reset() {
+    this._buffer = new IncrementalLines(escape_html);
     this._blocks = [];
+    this._resume_line = 0;
+    this._resume_count = 0;
+    this._text = '';
+    this._full_text = null;
+  }
+
+  /**
+   * Finalize this text once streaming ends.
+   *
+   * Parses the whole buffer so a bad incremental resume can never stay mounted, and returns the
+   * authoritative blocks. The line buffer is dropped either way.
+   */
+  compact() {
+    if (this._buffer === null) return this._blocks;
+
+    const text = this._buffer.text;
+
+    this._text = text;
+    this._buffer = null;
+
+    if (this._full_text === text) return this._blocks;
+
+    this._blocks = markdown_blocks(text).map(rendered_block);
+    this._full_text = text;
+    this._resume_line = 0;
+    this._resume_count = 0;
+    return this._blocks;
   }
 }
 
-/** Record one parsed block with its escaped source for later cache checks. */
-function push_block(blocks, lines, start, end, render) {
-  blocks.push({ source: lines.slice(start, end).join('\n'), render });
+/** Materialize a parsed block with its rendered HTML. */
+function rendered_block(block) {
+  return {
+    source: block.source,
+    html: block.render(),
+    start_line: block.start_line,
+    end_line: block.end_line,
+    settled: block.settled,
+    kind: block.kind,
+  };
+}
+
+/**
+ * First line that may still change when more text arrives.
+ *
+ * While the last line is still being typed it can merge into the block directly above it: a bare
+ * "-" becomes a list item, "---" stops being a rule, and a pipe row can turn the line above it
+ * into a table header. Reparsing that neighbouring block covers all of those.
+ */
+function resume_line(lines, blocks, text) {
+  if (!blocks.length) return Math.max(0, lines.length - 1);
+
+  const last = blocks[blocks.length - 1];
+
+  if (text.endsWith('\n') && last.settled) return last.end_line;
+
+  const previous = blocks[blocks.length - 2];
+
+  if (!text.endsWith('\n') && previous && previous.end_line === last.start_line) {
+    return previous.start_line;
+  }
+
+  return last.start_line;
+}
+
+/** Number of leading blocks fully before `line`. */
+function count_before(blocks, line) {
+  let count = 0;
+
+  while (count < blocks.length && blocks[count].start_line < line) count += 1;
+
+  return count;
+}
+
+/**
+ * Record one parsed block.
+ *
+ * `terminated` means the block has an explicit end (a closing fence/math delimiter or a complete
+ * single-line construct). A block is also settled once a blank line already follows it, because
+ * appended text can then only start a new block. A trailing table with just one newline stays
+ * unsettled because another row can still be appended.
+ */
+function push_block(blocks, lines, start, end, render, terminated = false, kind = '') {
+  blocks.push({
+    source: lines.slice(start, end).join('\n'),
+    render,
+    start_line: start,
+    end_line: end,
+    settled: terminated || end < lines.length - 1,
+    kind,
+  });
 }
 
 /** True when the line at `index` begins a non-paragraph block. */

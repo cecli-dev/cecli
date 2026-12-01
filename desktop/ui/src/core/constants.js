@@ -5,6 +5,7 @@ export const RECONNECT_MAX_MS = 8000;
 export const MARKDOWN_THROTTLE_MS = 60;
 export const MARKDOWN_THROTTLE_MAX_MS = 250;
 export const MARKDOWN_RENDER_SCALE = 2;
+export const DIFF_RENDER_MAX_LINES = 400;
 export const SCROLL_LOCK_PX = 80;
 export const MAX_LOG_LINES = 200;
 export const TOAST_VISIBLE_MS = 4600;
