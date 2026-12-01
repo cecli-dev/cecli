@@ -417,6 +417,46 @@ class TestPromptInheritanceIntegration:
         assert "\n" in prompts["main_system"]  # Should have newlines
 
 
+def test_prompt_overlay_preserves_examples(tmp_path):
+    """A main_system-only override keeps the format's worked examples."""
+    custom_prompt = tmp_path / "custom.yml"
+    custom_prompt.write_text("_inherits: [base]\nmain_system: |\n  Custom system prompt.\n")
+
+    prompts = PromptRegistry.get_prompt_with_overlay("editblock", str(custom_prompt))
+    base_prompts = PromptRegistry.get_prompt("editblock")
+
+    assert prompts["main_system"] == "Custom system prompt.\n"
+    assert prompts["example_messages"] == base_prompts["example_messages"]
+    assert prompts["system_reminder"] == base_prompts["system_reminder"]
+
+
+def test_prompts_avoid_deliberation_language():
+    """Prompts describe the reply instead of asking the model to plan first."""
+    forbidden_phrases = (
+        "Think step-by-step",
+        "Think step\u2011by\u2011step",
+        "Think carefully",
+        "Plan your changes carefully",
+        "Plan carefully",
+        "Explain your plan first",
+        "Consider potential edge cases",
+        "Think about how to verify",
+        "When you are ready",
+        "Once you understand",
+        "Once you have a plan",
+        "best practices",
+        "existing conventions",
+        "reasonable assumptions",
+    )
+
+    for prompt_name in PromptRegistry.list_available_prompts():
+        prompts = PromptRegistry.get_prompt(prompt_name)
+        for key in ("main_system", "system_reminder"):
+            content = (prompts.get(key) or "").lower()
+            for phrase in forbidden_phrases:
+                assert phrase.lower() not in content, f"{prompt_name}.{key}: {phrase}"
+
+
 if __name__ == "__main__":
     # Run tests if executed directly
     pytest.main([__file__, "-v"])

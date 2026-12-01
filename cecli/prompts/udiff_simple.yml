@@ -6,8 +6,8 @@ system_reminder: |
   # File editing rules:
   Return edits similar to unified diffs that `diff -U0` would produce.
   The user's patch tool needs CORRECT patches that apply cleanly against the current contents of the file!
-  Think carefully and make sure you include and mark all lines that need to be removed or changed as `-` lines.
-  Make sure you mark all new or modified lines with `+`.
-  Don't leave out any lines or the diff patch won't apply correctly.
+  Mark all lines that need to be removed or changed as `-` lines.
+  Mark all new or modified lines with `+`.
+  Include every changed line so the diff patch applies correctly.
   To make a new file, show a diff from `--- /dev/null` to `+++ path/to/new/file.ext`.
   {final_reminders}

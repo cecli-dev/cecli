@@ -910,17 +910,20 @@ class Coder(metaclass=UsageMeta):
 
         self.file_diffs = nested.getter(self.args, "file_diffs", True)
 
-        if nested.getter(self.custom, "prompt_map.all", None):
-            prompts = PromptRegistry.get_prompt(nested.getter(self.custom, "prompt_map.all"))
-            prompt_obj = PromptObject(prompts)
-            Coder._prompt_cache[self.prompt_format] = prompt_obj
+        custom_all_prompt = nested.getter(self.custom, "prompt_map.all", None)
+        if custom_all_prompt:
+            for prompt_name in PromptRegistry.list_available_prompts():
+                prompts = PromptRegistry.get_prompt_with_overlay(prompt_name, custom_all_prompt)
+                Coder._prompt_cache[prompt_name] = PromptObject(prompts)
 
-        if nested.getter(self.custom, f"prompt_map.{self.prompt_format}", None):
-            prompts = PromptRegistry.get_prompt(
-                nested.getter(self.custom, f"prompt_map.{self.prompt_format}")
-            )
-            prompt_obj = PromptObject(prompts)
-            Coder._prompt_cache[self.prompt_format] = prompt_obj
+        custom_format_prompt = nested.getter(self.custom, f"prompt_map.{self.prompt_format}", None)
+
+        if custom_format_prompt:
+            prompts = PromptRegistry.get_prompt(self.prompt_format)
+            if custom_all_prompt:
+                prompts = PromptRegistry.merge_prompt_overlay(prompts, custom_all_prompt)
+            prompts = PromptRegistry.merge_prompt_overlay(prompts, custom_format_prompt)
+            Coder._prompt_cache[self.prompt_format] = PromptObject(prompts)
 
         # validate the functions jsonschema
         if self.functions:

@@ -186,6 +186,35 @@ class PromptRegistry:
         return merged_prompts
 
     @classmethod
+    def get_prompt_with_overlay(cls, prompt_name: str, overlay_name: str) -> Dict[str, Any]:
+        """
+        Get prompts for a prompt type with an overlay prompt merged on top.
+
+        Overlay keys win, but every key the overlay does not define (notably
+        example_messages) is retained from the base prompt. This keeps worked
+        examples when a user customizes only main_system.
+        """
+        return cls.merge_prompt_overlay(cls.get_prompt(prompt_name), overlay_name)
+
+    @classmethod
+    def merge_prompt_overlay(cls, prompts: Dict[str, Any], overlay_name: str) -> Dict[str, Any]:
+        """Merge an overlay prompt over an already resolved prompt dict."""
+        overlay = cls.get_prompt(overlay_name)
+
+        # Empty inherited defaults (e.g. base.yml's example_messages: []) are
+        # not intentional overrides. Keep only values the overlay sets itself
+        # or inherits from a non-empty parent.
+        overlay_file = overlay_name if overlay_name.endswith(".yml") else f"{overlay_name}.yml"
+        explicit_keys = set(cls._load_yaml_file(overlay_file))
+        overlay = {
+            key: value
+            for key, value in overlay.items()
+            if key in explicit_keys or value not in ("", [], {}, None)
+        }
+
+        return cls._merge_prompts(prompts, overlay)
+
+    @classmethod
     def reload_prompts(cls):
         """Clear cache and reload all prompts from disk."""
         cls._prompts_cache.clear()
