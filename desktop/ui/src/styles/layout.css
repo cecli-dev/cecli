@@ -157,8 +157,9 @@ cli-panel {
   pointer-events: none;
 }
 
-/* Modals mount inside the floating dock, so lift the dock above the
-   transcript dock while one is open; otherwise agent pills paint over it. */
+/* Popovers in the composer and control strip must paint above the transcript dock. */
+.chat-dock:has(composer-bar:hover),
+.chat-dock:has(control-strip:hover),
 .chat-dock:has(.modal-backdrop) {
   z-index: 8;
 }
