@@ -20,7 +20,12 @@ from cecli.helpers.agents.service import AgentService
 from cecli.helpers.agents.tree import AgentTree
 from cecli.helpers.background_commands import BackgroundCommandManager
 from cecli.helpers.browser import export_active_cdp_url
-from cecli.helpers.conversation import ConversationService, MessageTag, wrap_context
+from cecli.helpers.conversation import (
+    ConversationService,
+    MessageTag,
+    is_harness_message,
+    wrap_context,
+)
 from cecli.helpers.similarity import (
     cosine_similarity,
     create_bigram_vector,
@@ -667,7 +672,10 @@ class AgentCoder(Coder):
             if info:
                 config = AgentService.get_registry().get(info.name)
                 if config and config.prompt and config.prompt.strip():
-                    ConversationService.get_chunks(self).add_system_message(config.prompt)
+                    prompt = config.prompt
+                    if not is_harness_message(prompt):
+                        prompt = wrap_context("role_and_directives", prompt)
+                    ConversationService.get_chunks(self).add_system_message(prompt)
                     needs_system_prompts = False
 
         if needs_system_prompts:
@@ -1570,7 +1578,7 @@ class AgentCoder(Coder):
         return inp
 
     def wrap_user_input(self, inp):
-        if inp and not inp.startswith('<harness type="user_input">'):
+        if inp and not is_harness_message(inp, "user_input"):
             inp = wrap_context("user_input", inp)
 
         return inp

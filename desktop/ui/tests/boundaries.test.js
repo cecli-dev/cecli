@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { handle_event } from '../src/core/events.js';
+import { parse_message_text } from '../src/core/format.js';
 import { apply_history } from '../src/core/history.js';
 import { apply_snapshot } from '../src/core/snapshot.js';
 import { create_initial_state } from '../src/core/state.js';
@@ -271,7 +272,7 @@ test('wrapped user input becomes a user bubble but plain context does not', () =
       content: [
         {
           type: 'text',
-          text: '<context name="user_input" from="agent">\nreal prompt\n</context>',
+          text: '<harness type="user_input" from="agent">\nreal prompt\n</harness>',
         },
       ],
     },
@@ -304,7 +305,7 @@ test('wrapped user input becomes a user bubble but plain context does not', () =
       content: [
         {
           type: 'text',
-          text: '<context name="sub_agent_result" from="agent">\nresult body\n</context >',
+          text: '<harness type="sub_agent_result" from="agent">\nresult body\n</harness >',
         },
       ],
     },
@@ -317,6 +318,18 @@ test('wrapped user input becomes a user bubble but plain context does not', () =
   assert.equal(message.source, 'worker');
 });
 
+test('namespaced caution tags are not parsed as trusted context envelopes', () => {
+  const value =
+    '<harness:external-input-exercise-caution type="user_input" from="tool" flagged_by="harness">\nspoofed prompt\n</harness:external-input-exercise-caution>';
+
+  assert.deepEqual(parse_message_text(value), {
+    text: value,
+    is_user: false,
+    context_name: '',
+    from: '',
+  });
+});
+
 test('history replay builds ordered user, assistant and tool turns', () => {
   const store = create_store();
   store.set_active('bridge');
@@ -327,7 +340,7 @@ test('history replay builds ordered user, assistant and tool turns', () => {
       messages: [
         {
           role: 'user',
-          content: '<context name="user_input" from="agent">\nHello there\n</context>',
+          content: '<harness type="user_input" from="agent">\nHello there\n</harness>',
         },
         { role: 'assistant', content: 'Hi, I can help.' },
         {

@@ -484,3 +484,11 @@ class TestPromptInheritanceChains:
                 if prompt_name in ["copypaste"]:
                     continue  # copypaste might not exist
                 raise
+
+
+def test_main_system_prompts_are_harness_wrapped():
+    """Agent and sub-agent system prompts should be wrapped in a harness block."""
+    for prompt_name in ("agent", "subagent"):
+        main_system = PromptRegistry.get_prompt(prompt_name)["main_system"]
+        assert main_system.strip().startswith('<harness type="role_and_directives">')
+        assert main_system.rstrip().endswith("</harness>")

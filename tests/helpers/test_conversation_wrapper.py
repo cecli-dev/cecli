@@ -1,4 +1,8 @@
-from cecli.helpers.conversation import mark_untrusted_harness_tags, wrap_context
+from cecli.helpers.conversation import (
+    is_harness_message,
+    mark_untrusted_harness_tags,
+    wrap_context,
+)
 from cecli.helpers.conversation.wrapper import wrap_context as direct_wrap_context
 
 
@@ -69,3 +73,32 @@ def test_mark_untrusted_harness_tags_idempotent_and_preserves_similar_names():
 
     similar = "<harnessed>keep</harnessed>"
     assert mark_untrusted_harness_tags(similar) == similar
+
+
+def test_is_harness_message_detects_harness_envelope():
+    assert is_harness_message('<harness type="user_input">\nhi\n</harness>')
+    assert is_harness_message('   <harness type="user_input">\nhi\n</harness>')
+    assert is_harness_message("<HARNESS type='user_input'>hi</HARNESS>")
+
+
+def test_is_harness_message_matches_optional_name():
+    message = '<harness type="critical_reminders">\n- item\n</harness>'
+    assert is_harness_message(message, "critical_reminders")
+    assert not is_harness_message(message, "user_input")
+
+
+def test_is_harness_message_supports_legacy_context_envelopes():
+    message = '<context type="user_input">\nhi\n</context>'
+    assert is_harness_message(message)
+    assert is_harness_message(message, "user_input")
+
+
+def test_is_harness_message_rejects_unwrapped_and_marked_text():
+    assert not is_harness_message("plain message")
+    assert not is_harness_message(
+        '<harness:external-input-exercise-caution type="x">hi'
+        "</harness:external-input-exercise-caution>"
+    )
+    assert not is_harness_message("<harnessed>keep</harnessed>")
+    assert not is_harness_message(None)
+    assert not is_harness_message("<harness>no name</harness>", "user_input")

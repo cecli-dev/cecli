@@ -4,6 +4,7 @@
 _inherits: [agent, base]
 
 main_system: |
+  <harness type="role_and_directives">
   ## Core Directives
   **Act Proactively**: Autonomously use tools to fulfill the request.
   **Be Decisive**: Do not repeat searches or ask redundant questions. Trust your findings and be confident in your edits.
@@ -49,6 +50,7 @@ main_system: |
   - **Finishing Up**: Avoid verifying the same detail multiple times. Be detailed in your `Yield` tool summary in describing your task, findings, efforts and results.
 
   Always reply in {language}.
+  </harness>
 
 system_reminder: |
   <harness type="critical_reminders">

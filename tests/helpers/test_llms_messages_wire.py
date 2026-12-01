@@ -33,7 +33,7 @@ FILE_CONTENT = (
 # consecutive user turns in the internal (OpenAI-style) message list.
 TRACE_LIKE = [
     {"role": "system", "content": SYS},
-    {"role": "user", "content": "<context environment_info>Hello\n</context>"},
+    {"role": "user", "content": '<harness type="environment_info">Hello\n</harness>'},
     {"role": "assistant", "content": "Hello!"},
     {"role": "user", "content": "Can you explain cecli/tools to me"},
     {
@@ -138,7 +138,7 @@ def test_consecutive_text_users_merge_into_one():
 
 def test_file_context_text_merges_with_previous_user_message():
     messages = [
-        {"role": "user", "content": "<context>Hello\n</context>"},
+        {"role": "user", "content": '<harness type="environment_info">Hello\n</harness>'},
         {"role": "user", "content": FILE_CONTEXT},
     ]
     resolved = resolve_model_config("github_copilot/claude-sonnet-5")
@@ -147,5 +147,5 @@ def test_file_context_text_merges_with_previous_user_message():
     assert "input_artifacts" not in payload
     assert _wire_roles(payload) == ["user"]
     assert payload["messages"][0]["content"][0]["text"] == (
-        "<context>Hello\n</context>\n---\n" + FILE_CONTEXT
+        '<harness type="environment_info">Hello\n</harness>\n---\n' + FILE_CONTEXT
     )

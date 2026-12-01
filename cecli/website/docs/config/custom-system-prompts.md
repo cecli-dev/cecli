@@ -67,7 +67,7 @@ main_system: |
 1. **Inheritance**: Use `_inherits` to specify which base prompts to inherit from
 2. **Overrides**: Define specific prompt sections to override base prompts
 3. **Multiline Strings**: Use `|` for multiline prompt content
-4. **Context Blocks**: Organize prompts with named context sections
+4. **Harness Blocks**: Organize prompts with typed harness sections
 
 ### Example: Custom Agent Prompt
 

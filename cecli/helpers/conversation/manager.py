@@ -9,6 +9,7 @@ from cecli.helpers import nested
 
 from .base_message import BaseMessage
 from .tags import MessageTag, get_default_priority, get_default_timestamp_offset
+from .wrapper import is_harness_message
 
 
 class ConversationManager:
@@ -688,11 +689,9 @@ class ConversationManager:
             if tool_calls is not None and len(tool_calls) and not seen_context:
                 continue
 
-            if isinstance(content, str) and content.strip().startswith(("<harness", "<context")):
+            if isinstance(content, str) and is_harness_message(content):
                 seen_context = True
-                if not content.strip().startswith(
-                    ('<harness type="user_input">', '<context name="user_input" from="harness">')
-                ):
+                if not is_harness_message(content, "user_input"):
                     continue
                 else:
                     last_message_idx = i

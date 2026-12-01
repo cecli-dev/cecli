@@ -42,6 +42,7 @@ from cecli.helpers import command_parser, command_queue, coroutines, nested, res
 from cecli.helpers.conversation import (
     ConversationService,
     MessageTag,
+    is_harness_message,
     mark_untrusted_harness_tags,
     wrap_context,
 )
@@ -1991,7 +1992,7 @@ class Coder(metaclass=UsageMeta):
                     message = None
                 else:
                     message = self.reflected_message
-                    if message and not message.lstrip().startswith("<harness"):
+                    if message and not is_harness_message(message):
                         message = wrap_context("reflection", message)
             elif self.stop_on_empty:
                 await self.auto_save_session(force=True)

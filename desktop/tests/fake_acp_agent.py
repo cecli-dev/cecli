@@ -458,7 +458,7 @@ def handle_history(request_id: Any) -> None:
     messages = [
         {
             "role": "user",
-            "content": '<context name="user_input" from="harness">\nHello there\n</context>',
+            "content": '<harness type="user_input" from="harness">\nHello there\n</harness>',
         },
         {"role": "assistant", "content": "Hi, I can help."},
         {
