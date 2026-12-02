@@ -148,13 +148,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   line-height: 1;
   cursor: pointer;
   background: transparent;
-  border: 1px solid transparent;
   border-radius: 7px;
+  box-shadow: inset 0 0 0 1px transparent;
 }
 
 .browser-icon-btn:hover:not(:disabled) {
   background: var(--surface);
-  border-color: var(--border);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-icon-btn:active:not(:disabled) {
@@ -173,7 +173,7 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
 
 .browser-menu-trigger[aria-expanded='true'] {
   background: var(--surface);
-  border-color: var(--border);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-menu-trigger svg {
@@ -192,9 +192,8 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   min-width: 196px;
   padding: 4px;
   background: var(--surface);
-  border: 1px solid var(--border-strong);
   border-radius: 10px;
-  box-shadow: var(--shadow-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-strong);
 }
 
 .browser-menu-item {
@@ -289,14 +288,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   color: var(--text);
   font-size: 0.78rem;
   background: var(--surface);
-  border: 1px solid var(--border-strong);
   border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .browser-url:focus {
-  border-color: var(--accent-a);
   outline: none;
-  box-shadow: var(--shadow-focus-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-a), var(--shadow-focus-soft);
 }
 
 .browser-url:disabled {
@@ -317,8 +315,8 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font-weight: 600;
   cursor: pointer;
   background: var(--accent-gradient);
-  border: 1px solid transparent;
   border-radius: 8px;
+  box-shadow: inset 0 0 0 1px transparent;
 }
 
 .browser-go:hover:not(:disabled) {
@@ -384,13 +382,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   min-width: 72px;
   max-width: 170px;
   padding: 1px 4px 1px 9px;
-  border: 1px solid transparent;
   border-radius: 7px;
   color: var(--text-muted);
   font-family: inherit;
   font-size: 0.7rem;
   line-height: 16px;
   background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
 }
 
 .browser-tab-label {
@@ -455,10 +453,10 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
 }
 
 .browser-tab[data-active='true'] {
-  border-color: var(--border);
   color: var(--text);
   font-weight: 600;
   background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-tab:disabled {
@@ -473,7 +471,6 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid var(--border);
   border-radius: 50%;
   color: var(--text-dim);
   background: var(--surface);
@@ -481,12 +478,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font-size: 1rem;
   line-height: 1;
   cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-tab-new:hover:not(:disabled) {
-  border-color: var(--border-strong);
   color: var(--text);
   background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .browser-tab-new:disabled {
@@ -583,8 +581,8 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font-family: var(--font-mono);
   font-size: 0.7rem;
   background: var(--surface-muted);
-  border: 1px solid var(--border);
   border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-empty-actions {
@@ -603,13 +601,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font-weight: 600;
   cursor: pointer;
   background: var(--surface);
-  border: 1px solid var(--border-strong);
   border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .browser-btn:hover:not(:disabled) {
   color: var(--text);
-  border-color: var(--text-muted);
+  box-shadow: inset 0 0 0 1px var(--text-muted);
 }
 
 .browser-btn:disabled {
@@ -620,7 +618,7 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
 .browser-btn--primary {
   color: var(--on-accent);
   background: var(--accent-gradient);
-  border-color: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
 }
 
 .browser-btn--primary:hover:not(:disabled) {
@@ -797,13 +795,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font-size: 0.66rem;
   cursor: pointer;
   background: var(--surface);
-  border: 1px solid var(--border);
   border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .browser-download-open:hover {
   color: var(--text);
-  border-color: var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .browser-modal {
@@ -829,9 +827,8 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   color: var(--text);
   text-align: left;
   background: var(--surface);
-  border: 1px solid var(--border-strong);
   border-radius: 12px;
-  box-shadow: var(--shadow-dialog);
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-dialog);
 }
 
 .browser-dialog-title {
@@ -859,14 +856,13 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   font: inherit;
   font-size: 0.78rem;
   background: var(--surface-muted);
-  border: 1px solid var(--border-strong);
   border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .browser-dialog-input:focus {
-  border-color: var(--accent-a);
   outline: none;
-  box-shadow: var(--shadow-focus-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-a), var(--shadow-focus-soft);
 }
 
 .browser-dialog-actions {
@@ -907,8 +903,7 @@ browser-panel[data-collapsed] .browser-panel > :not(.browser-head) {
   text-overflow: ellipsis;
   white-space: nowrap;
   background: var(--surface);
-  border: 1px solid var(--border-strong);
   border-radius: 999px;
-  box-shadow: var(--shadow-float);
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-float);
   transform: translateX(-50%);
 }

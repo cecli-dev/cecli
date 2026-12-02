@@ -355,12 +355,12 @@ cli-background-view {
   right: 12px;
   bottom: 8px;
   padding: 3px 8px;
-  border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text-muted);
   font-size: 10px;
   cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .cli-stdin {
@@ -383,7 +383,6 @@ cli-background-view {
   min-height: 30px;
   max-height: 96px;
   padding: 5px 7px;
-  border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
@@ -391,6 +390,7 @@ cli-background-view {
   font-size: 11px;
   line-height: 1.35;
   resize: vertical;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .cli-stdin-input:disabled {
@@ -402,12 +402,12 @@ cli-background-view {
   flex: 0 0 auto;
   height: 28px;
   padding: 0 8px;
-  border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface-muted);
   color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .cli-stdin-send:disabled,
@@ -505,18 +505,18 @@ cli-background-view {
 }
 
 .cli-stdin-input {
-  border-color: var(--cli-border);
   border-radius: 4px;
   background: var(--cli-surface);
   color: var(--cli-text);
+  box-shadow: inset 0 0 0 1px var(--cli-border);
 }
 
 .cli-stdin-secret,
 .cli-stdin-send {
-  border-color: var(--cli-border);
   border-radius: 4px;
   background: var(--cli-input);
   color: var(--cli-muted);
+  box-shadow: inset 0 0 0 1px var(--cli-border);
 }
 
 .cli-stdin-meta,
@@ -529,9 +529,9 @@ cli-background-view {
 }
 
 .cli-jump {
-  border-color: var(--cli-border);
   background: var(--cli-input);
   color: var(--cli-muted);
+  box-shadow: inset 0 0 0 1px var(--cli-border);
 }
 
 .cli-log-line[data-level='error'] {
@@ -620,11 +620,11 @@ cli-background-view {
 .cli-stdin-actions .cli-stdin-send {
   height: 22px;
   padding: 0 8px;
-  border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface);
   color: var(--text-muted);
   font-size: 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .cli-stdin-actions .cli-stdin-send:hover:not(:disabled),
@@ -660,9 +660,9 @@ cli-background-view {
 
 .cli-stdin-actions .cli-stdin-secret,
 .cli-stdin-actions .cli-stdin-send {
-  border-color: var(--cli-border);
   background: var(--cli-input);
   color: var(--cli-muted);
+  box-shadow: inset 0 0 0 1px var(--cli-border);
 }
 
 .cli-stdin-actions .cli-stdin-send:hover:not(:disabled),

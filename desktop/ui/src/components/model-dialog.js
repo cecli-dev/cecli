@@ -1,5 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 
+import { attach_overlay } from '../core/overlay.js';
 import { session } from '../core/session.js';
 
 export class ModelDialog extends LitElement {
@@ -19,6 +20,11 @@ export class ModelDialog extends LitElement {
 
   createRenderRoot() {
     return this;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    attach_overlay(this);
   }
 
   willUpdate(changed) {

@@ -3,7 +3,8 @@
 .plan-card {
   margin: 9px 0 12px;
   overflow: hidden;
-  border: 1px solid var(--accent-line);
+  /* Rounded borders smear into X-shaped bands under WebKitGTK's d3d12 path; use a shadow edge. */
+  box-shadow: inset 0 0 0 1px var(--accent-line);
   border-radius: 16px;
   background: var(--accent-tint-subtle);
 }

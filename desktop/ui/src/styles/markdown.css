@@ -65,12 +65,12 @@
 
 .md code {
   padding: 1px 5px;
-  border: 1px solid var(--code-border);
   border-radius: 6px;
   color: var(--code-text);
   background: var(--code-bg);
   font-family: var(--font-mono);
   font-size: 0.88em;
+  box-shadow: inset 0 0 0 1px var(--code-border);
 }
 
 .md ul,
@@ -110,9 +110,10 @@
 .code-block {
   margin: 14px 0;
   overflow: hidden;
-  border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--code-surface);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
 }
 
 .code-head {
@@ -135,19 +136,19 @@
 
 .code-copy {
   padding: 3px 8px;
-  border: 1px solid var(--border);
   border-radius: 7px;
   color: var(--text-muted);
   background: transparent;
   font-size: 10.5px;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  transition: color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .code-copy:hover {
   color: var(--text);
-  border-color: var(--border-strong);
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .code-block pre {
@@ -159,6 +160,7 @@
 .code-block code {
   padding: 0;
   border: 0;
+  box-shadow: none;
   color: var(--code-block-text);
   background: transparent;
   font-family: var(--font-mono);
@@ -183,9 +185,10 @@
 .md-table-wrap {
   margin: 0 0 14px;
   overflow-x: auto;
-  border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
 }
 
 .md-table-wrap table {
@@ -250,11 +253,11 @@
   margin: 0 0 14px;
   padding: 14px 18px;
   overflow-x: auto;
-  border: 1px solid var(--border);
   border-radius: 12px;
   color: var(--text);
   background: var(--surface-muted);
   text-align: center;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .math-block .math-content {
@@ -262,7 +265,9 @@
 }
 
 .math-block-pending {
-  border-style: dashed;
+  box-shadow: none;
+  outline: 1px dashed var(--accent-line);
+  outline-offset: -1px;
   color: var(--text-dim);
 }
 

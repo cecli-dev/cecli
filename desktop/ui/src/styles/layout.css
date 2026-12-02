@@ -138,7 +138,8 @@ cli-panel {
 /* Fade transcript content out behind the floating dock. */
 .chat-dock::before {
   position: absolute;
-  right: 0;
+  /* Exempt the transcript scrollbar from the fade so it stays visible. */
+  right: 12px;
   bottom: 0;
   left: 0;
   z-index: -1;

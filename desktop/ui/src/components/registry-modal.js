@@ -3,6 +3,7 @@ import { repeat } from 'lit/directives/repeat.js';
 
 import { context_path, group_context_files } from '../core/format.js';
 import { group_hooks } from '../core/hooks.js';
+import { attach_overlay } from '../core/overlay.js';
 import { session } from '../core/session.js';
 import { StoreController, selectors, store } from '../core/store.js';
 
@@ -35,6 +36,11 @@ export class RegistryModal extends LitElement {
 
   createRenderRoot() {
     return this;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    attach_overlay(this);
   }
 
   willUpdate(changed) {

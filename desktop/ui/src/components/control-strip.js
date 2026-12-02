@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { createRef, ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import { INFO_ICON } from '../core/constants.js';
@@ -21,6 +22,7 @@ export class ControlStrip extends LitElement {
     this._model_open = false;
     this._on_open_registry = this._on_open_registry.bind(this);
     this._panels_modal = null;
+    this._panels_modal_ref = createRef();
     this._on_cycle_panels = this._on_cycle_panels.bind(this);
     this._on_open_panels = this._on_open_panels.bind(this);
     this._on_cycle_registry = this._on_cycle_registry.bind(this);
@@ -93,6 +95,7 @@ export class ControlStrip extends LitElement {
         @close=${this._close_modal}
       ></registry-modal>
       <session-panels-modal
+        ${ref(this._panels_modal_ref)}
         .open=${Boolean(this._panels_modal)}
         .tab=${this._panels_modal || 'plans'}
         @tab-change=${this._on_panels_tab_change}
@@ -134,7 +137,7 @@ export class ControlStrip extends LitElement {
     const tab = event.detail?.tab || 'asides';
     const reopen = this._panels_modal === tab;
     this._open_panels(tab);
-    if (reopen) this.querySelector('session-panels-modal')?.reload();
+    if (reopen) this._panels_modal_ref.value?.reload();
   }
 
   _open_panels(tab = 'plans') {

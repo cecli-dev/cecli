@@ -50,7 +50,6 @@
   width: auto;
   max-width: 210px;
   padding: 5px 24px 5px 10px;
-  border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-dim);
   background-color: var(--surface);
@@ -65,13 +64,14 @@
   text-overflow: ellipsis;
   appearance: none;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  transition: box-shadow 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .picker-select:hover {
-  border-color: var(--border-strong);
   background-color: var(--surface-muted);
   color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .picker-select option,
@@ -164,19 +164,19 @@
 /* --------------------------------------------------------------- jump badge */
 
 .strip-badge.jump-badge {
-  border-color: var(--inverse-chip-bg);
+  box-shadow: inset 0 0 0 1px var(--inverse-chip-bg);
   color: var(--inverse-text);
   background: var(--inverse-chip-bg);
 }
 
 .strip-badge.jump-badge:hover {
-  border-color: var(--inverse-chip-bg);
+  box-shadow: inset 0 0 0 1px var(--inverse-chip-bg);
   color: var(--inverse-text);
   background: var(--inverse-chip-bg-hover);
 }
 
 .strip-badge.jump-badge:focus-visible {
-  border-color: var(--inverse-chip-bg);
+  box-shadow: inset 0 0 0 1px var(--inverse-chip-bg);
   color: var(--inverse-text);
   background: var(--inverse-chip-bg);
   outline: 2px solid var(--focus-ring);
