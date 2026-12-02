@@ -17,7 +17,7 @@ from uuid import uuid4
 import cecli.models as models
 from cecli.helpers import nested
 from cecli.helpers.agents.tree import AgentTree
-from cecli.helpers.conversation import wrap_context
+from cecli.helpers.conversation import is_harness_message, wrap_context
 from cecli.helpers.coroutines import fire_and_forget
 
 logger = logging.getLogger(__name__)
@@ -983,6 +983,9 @@ class AgentService:
 
         # Initialize system prompt from config
         system_prompt = override.get("prompt") or getattr(config, "prompt", "")
+        if system_prompt and not is_harness_message(system_prompt):
+            system_prompt = wrap_context("role_and_directives", system_prompt)
+
         from cecli.helpers.conversation.service import ConversationService
 
         ConversationService.get_chunks(new_coder).add_system_message(system_prompt)

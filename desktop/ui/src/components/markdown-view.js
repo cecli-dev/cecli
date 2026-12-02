@@ -8,8 +8,14 @@ import {
   MARKDOWN_THROTTLE_MS,
 } from '../core/constants.js';
 import { MarkdownStreamRenderer } from '../core/markdown.js';
-
-let visibility_observer = null;
+import {
+  CoalescingScheduler,
+  observe_near_viewport,
+  should_defer_until_visible,
+  should_skip_hidden_stream_update,
+  supports_near_viewport,
+  unobserve_near_viewport,
+} from '../streaming/index.js';
 
 export class MarkdownView extends LitElement {
   static properties = {
@@ -23,11 +29,14 @@ export class MarkdownView extends LitElement {
     this.streaming = false;
     this._renderer = new MarkdownStreamRenderer();
     this._blocks = [];
-    this._text_rendered = '';
     this._render_revision = 0;
-    this._timer = null;
+    this._scheduler = new CoalescingScheduler({
+      min_delay: MARKDOWN_THROTTLE_MS,
+      max_delay: MARKDOWN_THROTTLE_MAX_MS,
+      scale: MARKDOWN_RENDER_SCALE,
+      run: () => this._on_scheduled_render(),
+    });
     this._caret_for = null;
-    this._render_ms = 0;
     this._render_started = null;
     this._deferred = false;
     this._markdown_ready = false;
@@ -41,21 +50,51 @@ export class MarkdownView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
 
-    if (!this._markdown_ready && this._can_defer()) observe_visibility(this);
+    if (!this._markdown_ready && this._can_defer()) {
+      observe_near_viewport(this, () => this._on_visible());
+    }
+  }
+
+  shouldUpdate() {
+    return !should_skip_hidden_stream_update({
+      deferred: this._deferred,
+      streaming: this.streaming,
+      visible: this._visible,
+    });
   }
 
   willUpdate(changed) {
     if (!changed.has('text') && !changed.has('streaming')) return;
 
     if (this.streaming) {
+      if (
+        should_defer_until_visible({
+          ready: this._markdown_ready,
+          supported: this._can_defer(),
+          visible: this._visible,
+        })
+      ) {
+        this._deferred = true;
+        observe_near_viewport(this, () => this._on_visible());
+        return;
+      }
+
       this._deferred = false;
       this._schedule_render();
       return;
     }
 
-    if (!this._markdown_ready && (this._deferred || (this._can_defer() && !this._visible))) {
+    const defer =
+      this._deferred ||
+      should_defer_until_visible({
+        ready: this._markdown_ready,
+        supported: this._can_defer(),
+        visible: this._visible,
+      });
+
+    if (defer) {
       this._deferred = true;
-      if (this._can_defer()) observe_visibility(this);
+      if (this._can_defer()) observe_near_viewport(this, () => this._on_visible());
       return;
     }
 
@@ -64,9 +103,11 @@ export class MarkdownView extends LitElement {
 
   updated() {
     if (this._render_started !== null) {
-      this._render_ms = performance.now() - this._render_started;
+      this._scheduler.note_cost(performance.now() - this._render_started);
       this._render_started = null;
     }
+
+    if (this._deferred) return;
 
     if (this.streaming) {
       this._attach_caret();
@@ -77,9 +118,8 @@ export class MarkdownView extends LitElement {
   }
 
   disconnectedCallback() {
-    clearTimeout(this._timer);
-    this._timer = null;
-    unobserve_visibility(this);
+    this._scheduler.cancel();
+    unobserve_near_viewport(this);
     super.disconnectedCallback();
   }
 
@@ -99,34 +139,26 @@ export class MarkdownView extends LitElement {
   }
 
   _schedule_render() {
-    if (this._timer) return;
-
-    const delay = Math.min(
-      MARKDOWN_THROTTLE_MAX_MS,
-      Math.max(MARKDOWN_THROTTLE_MS, Math.ceil(this._render_ms * MARKDOWN_RENDER_SCALE)),
-    );
-
-    this._timer = setTimeout(() => {
-      this._timer = null;
-      this._render_blocks();
-      if (!this.streaming) this._deferred = false;
-      this.requestUpdate();
-    }, delay);
+    this._scheduler.schedule();
   }
 
   _render_now() {
-    clearTimeout(this._timer);
-    this._timer = null;
+    this._scheduler.cancel();
     this._render_blocks();
+  }
+
+  _on_scheduled_render() {
+    this._render_blocks();
+    if (!this.streaming) this._deferred = false;
+    this.requestUpdate();
   }
 
   _render_blocks() {
     const started = performance.now();
     const text = this.text || '';
-    if (!text.startsWith(this._text_rendered)) this._renderer.reset();
+    let blocks = this._renderer.render(text);
 
-    this._text_rendered = text;
-    const blocks = this._renderer.render(text);
+    if (!this.streaming) blocks = this._renderer.compact();
     const changed =
       blocks.length !== this._blocks.length ||
       blocks.some((block, index) => block.html !== this._blocks[index].html);
@@ -167,18 +199,17 @@ export class MarkdownView extends LitElement {
   }
 
   _can_defer() {
-    return typeof IntersectionObserver === 'function';
+    return supports_near_viewport();
   }
 
   _on_visible() {
     this._visible = true;
-    unobserve_visibility(this);
+    unobserve_near_viewport(this);
 
     if (!this._deferred) return;
 
     this._deferred = false;
-    this._render_now();
-    this.requestUpdate();
+    this._scheduler.flush();
   }
 
   _on_click(event) {
@@ -201,25 +232,6 @@ export class MarkdownView extends LitElement {
   }
 }
 
-/** Register a replay view to render markdown when it nears the viewport. */
-function observe_visibility(element) {
-  if (visibility_observer === null) {
-    visibility_observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) entry.target._on_visible();
-        }
-      },
-      { rootMargin: '800px 0px' },
-    );
-  }
-
-  visibility_observer.observe(element);
-}
-
-function unobserve_visibility(element) {
-  visibility_observer?.unobserve(element);
-}
 
 /** Clipboard fallback for non-secure contexts. */
 function copy_fallback(text) {

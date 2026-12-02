@@ -22,10 +22,7 @@ MODES = [
     ("architect", "Architect", "Plan with the main model, then edit with the editor model"),
     ("context", "Context", "Work out which files a change needs"),
     ("agent", "Agent", "Work autonomously, finding files and running tools"),
-    ("agent-yolo", "Agent (YOLO)", "Agent mode that runs tools and commands without asking"),
 ]
-# Agent mode with what --yolo turns on: every confirmation answered yes
-YOLO_MODE = "agent-yolo"
 REASONING_EFFORTS = ["low", "medium", "high"]
 THINKING_BUDGETS = ["4k", "8k", "16k", "32k"]
 # Model metadata modes cecli can chat with (not image generation and the like)
@@ -141,7 +138,6 @@ class SessionConfig:
         self.model_choice: str | None = None  # how the user last named the model
         # (group id, group name, [(value, description, model it runs)])
         self._model_groups: list[tuple[str, str, list[tuple[str, str | None, str]]]] | None = None
-        self._before_yolo: tuple[Any, Any] | None = None
 
     def options(self, coder: Any) -> list[dict]:
         if coder is None:
@@ -166,12 +162,7 @@ class SessionConfig:
             return None
 
         if config_id == "mode":
-            yolo = value == YOLO_MODE
-            # Leaving YOLO, or picking plain Agent, brings the confirmations back
-            if yolo or value == "agent" or option["currentValue"] == YOLO_MODE:
-                self._set_yolo(coder, yolo)
-            target = "agent" if yolo else value
-            return None if coder.edit_format == target else f"/{target}"
+            return None if coder.edit_format == value else f"/{value}"
         if config_id == "model":
             self.model_choice = value
             # Agent mode answers with the agent model, which /model leaves alone
@@ -197,28 +188,10 @@ class SessionConfig:
 
     # ── Options ─────────────────────────────────────────────────
 
-    def _set_yolo(self, coder: Any, on: bool) -> None:
-        """Turn on (or back off) the two settings ``--yolo`` sets at startup."""
-        args = coder.args
-        if on:
-            if self._before_yolo is None:
-                self._before_yolo = (coder.io.yes, getattr(args, "yes_always_commands", False))
-            coder.io.yes = True
-            args.yes_always_commands = True
-        else:
-            # Launched with --yolo: nothing to restore, so ask again (None asks)
-            coder.io.yes, args.yes_always_commands = self._before_yolo or (None, False)
-            self._before_yolo = None
-
     def _mode_option(self, coder: Any) -> dict:
         ids = [mode_id for mode_id, _, _ in MODES]
         # Every other edit format (diff, whole, udiff, ...) is code mode
         current = coder.edit_format if coder.edit_format in ids else "code"
-        if self._before_yolo is not None and current != "agent":
-            # Left agent mode with a typed command; YOLO doesn't outlive it
-            self._set_yolo(coder, False)
-        if current == "agent" and getattr(coder.args, "yes_always_commands", False):
-            current = YOLO_MODE
         values = [_value(*mode) for mode in MODES]
         return _select("mode", "Mode", "mode", current, values)
 

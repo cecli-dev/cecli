@@ -5,7 +5,7 @@ import { handle_event } from '../src/core/events.js';
 import { markdown_to_html } from '../src/core/markdown.js';
 import { apply_snapshot } from '../src/core/snapshot.js';
 import { create_initial_state } from '../src/core/state.js';
-import { Store } from '../src/core/store.js';
+import { Store, selectors } from '../src/core/store.js';
 
 function create_store() {
   return new Store(create_initial_state());
@@ -210,4 +210,80 @@ test('primary activity follows state updates back to idle', () => {
   assert.equal(store.state.activity, 'idle');
   assert.equal(store.state.busy, false);
   assert.equal(store.state.turn_state, 'idle');
+});
+
+test('config option updates stay with their sub-agent', () => {
+  const store = create_store();
+  handle_event(store, {
+    type: 'session',
+    sessionId: 's1',
+    configOptions: [{ id: 'model', currentValue: 'parent' }],
+  });
+  handle_event(store, {
+    type: 'details',
+    bridgeId: 'b1',
+    details: {},
+    subagents: [
+      {
+        sessionId: 's2',
+        configOptions: [{ id: 'model', currentValue: 'child' }],
+        skills: [{ name: 'child-skill', loaded: true }],
+        mcpServers: [{ name: 'child-server', connected: true }],
+      },
+    ],
+  });
+  store.update((state) => ({ ...state, active_agent_session_id: 's2' }));
+
+  assert.equal(selectors.visible_config_options(store.state)[0].currentValue, 'child');
+  assert.deepEqual(selectors.visible_skills(store.state), [
+    { name: 'child-skill', loaded: true },
+  ]);
+  assert.deepEqual(selectors.visible_mcp_servers(store.state), [
+    { name: 'child-server', connected: true },
+  ]);
+
+  update(store, 's2', {
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'model', currentValue: 'child-2' }],
+  });
+  update(store, 's1', {
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'model', currentValue: 'parent-2' }],
+  });
+
+  assert.equal(store.state.config_options[0].currentValue, 'parent-2');
+  assert.equal(store.state.agent_config_options.s2[0].currentValue, 'child-2');
+  assert.equal(selectors.visible_config_options(store.state)[0].currentValue, 'child-2');
+
+  store.update((state) => ({ ...state, active_agent_session_id: null }));
+  assert.equal(selectors.visible_config_options(store.state)[0].currentValue, 'parent-2');
+});
+
+test('a snapshot keeps per-agent options and registries', () => {
+  const store = create_store();
+
+  apply_snapshot(
+    store,
+    {
+      bridgeId: 'b1',
+      sessionId: 's1',
+      status: 'ready',
+      configOptions: [{ id: 'model', currentValue: 'parent' }],
+      subagents: [
+        {
+          sessionId: 's2',
+          configOptions: [{ id: 'model', currentValue: 'child' }],
+          skills: [{ name: 'child-skill', loaded: false }],
+          mcpServers: [{ name: 'child-server', connected: false }],
+        },
+      ],
+    },
+    'b1',
+  );
+
+  store.update((state) => ({ ...state, active_agent_session_id: 's2' }));
+
+  assert.equal(selectors.visible_config_options(store.state)[0].currentValue, 'child');
+  assert.equal(selectors.visible_skills(store.state)[0].name, 'child-skill');
+  assert.equal(selectors.visible_mcp_servers(store.state)[0].name, 'child-server');
 });

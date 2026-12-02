@@ -300,6 +300,59 @@ class BridgeTest(unittest.TestCase):
             finally:
                 err.close()
 
+    def ws_command(self, command: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Run one command over the desktop WebSocket and return its reply."""
+        with urllib.request.urlopen(f"http://{self.host}:{self.port}/", timeout=5) as page:
+            html = page.read().decode("utf-8")
+        match = re.search(r'__CECLI_TOKEN__="([^"]+)"', html)
+        if match is None:
+            self.fail("desktop token was not injected")
+        token = match.group(1)
+
+        connection = socket.create_connection((self.host, self.port), timeout=5)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        connection.sendall(
+            (
+                f"GET /ws HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                f"Sec-WebSocket-Protocol: cecli.desktop.v1, token.{token}\r\n\r\n"
+            ).encode("ascii")
+        )
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += connection.recv(4096)
+            self.assertIn(b"101 Switching Protocols", head)
+
+            message = json.dumps({"id": "1", "command": command, "params": params}).encode("utf-8")
+            mask = os.urandom(4)
+            payload = bytes(value ^ mask[index % 4] for index, value in enumerate(message))
+            size = len(message)
+            if size < 126:
+                frame = bytes([0x81, 0x80 | size])
+            elif size < 65536:
+                frame = bytes([0x81, 0x80 | 126]) + struct.pack("!H", size)
+            else:
+                frame = bytes([0x81, 0x80 | 127]) + struct.pack("!Q", size)
+            connection.sendall(frame + mask + payload)
+
+            header = connection.recv(2)
+            length = header[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", connection.recv(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", connection.recv(8))[0]
+            data = b""
+            while len(data) < length:
+                data += connection.recv(length - len(data))
+            reply = json.loads(data.decode("utf-8"))
+        finally:
+            connection.close()
+
+        self.assertTrue(reply.get("ok"))
+        return reply
+
     def test_health_and_state(self) -> None:
         status, health = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
@@ -456,6 +509,73 @@ class BridgeTest(unittest.TestCase):
         )
         agent = next(item for item in state["subagents"] if item["sessionId"] == "child-1")
         self.assertEqual(agent["title"], "worker")
+
+    def test_config_option_post_targets_subagent(self) -> None:
+        self.wait_ready()
+
+        status, _ = self.request("POST", "/api/prompt", {"text": "spawn worker"})
+        self.assertEqual(status, 202)
+        state = self.wait_state(
+            lambda value: any(
+                agent.get("sessionId") == "child-1" for agent in value.get("subagents") or []
+            )
+        )
+        # Options are only computed for the sub-agent the client is viewing
+        self.assertIsNone(subagent_option_value(state, "child-1", "model"))
+        selected = self.ws_command(
+            "state.details",
+            {"bridgeId": state["bridgeId"], "agentSessionId": "child-1"},
+        )["result"]
+        self.assertEqual(subagent_option_value(selected, "child-1", "model"), "fake-1")
+
+        status, body = self.request(
+            "POST",
+            "/api/config",
+            {"configId": "model", "value": "fake-2", "sessionId": "child-1"},
+        )
+        self.assertEqual(status, 202)
+        self.assertTrue(body["ok"])
+
+        state = self.wait_state(
+            lambda value: subagent_option_value(value, "child-1", "model") == "fake-2"
+        )
+        self.assertEqual(option_value(state, "model"), "fake-1")
+
+    def test_websocket_skill_and_mcp_target_the_subagent(self) -> None:
+        self.wait_ready()
+
+        status, _ = self.request("POST", "/api/prompt", {"text": "spawn worker"})
+        self.assertEqual(status, 202)
+        state = self.wait_state(
+            lambda value: any(
+                agent.get("sessionId") == "child-1" for agent in value.get("subagents") or []
+            )
+        )
+        bridge_id = state["bridgeId"]
+
+        self.ws_command(
+            "skills.load",
+            {"bridgeId": bridge_id, "name": "child-skill", "agentSessionId": "child-1"},
+        )
+        child_skills = self.ws_command(
+            "skills.list", {"bridgeId": bridge_id, "agentSessionId": "child-1"}
+        )["result"]
+        self.assertIn({"name": "child-skill", "loaded": True}, child_skills)
+
+        primary_skills = self.ws_command("skills.list", {"bridgeId": bridge_id})["result"]
+        self.assertNotIn("child-skill", [item["name"] for item in primary_skills])
+
+        self.ws_command(
+            "mcp.connect",
+            {"bridgeId": bridge_id, "name": "child-server", "agentSessionId": "child-1"},
+        )
+        child_servers = self.ws_command(
+            "mcp.list", {"bridgeId": bridge_id, "agentSessionId": "child-1"}
+        )["result"]
+        self.assertIn({"name": "child-server", "connected": True}, child_servers)
+
+        primary_servers = self.ws_command("mcp.list", {"bridgeId": bridge_id})["result"]
+        self.assertNotIn("child-server", [item["name"] for item in primary_servers])
 
     def test_session_ready_via_events(self) -> None:
         reader = self.open_events()
@@ -1015,6 +1135,16 @@ def option_value(state: dict[str, Any], config_id: str) -> Any:
     for option in state.get("configOptions") or []:
         if option.get("id") == config_id:
             return option.get("currentValue")
+    return None
+
+
+def subagent_option_value(state: dict[str, Any], session_id: str, config_id: str) -> Any:
+    for agent in state.get("subagents") or []:
+        if agent.get("sessionId") != session_id:
+            continue
+        for option in agent.get("configOptions") or []:
+            if option.get("id") == config_id:
+                return option.get("currentValue")
     return None
 
 

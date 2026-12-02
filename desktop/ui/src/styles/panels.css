@@ -28,9 +28,9 @@
 
 .session-aside-card {
   padding: 12px 14px;
-  border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .session-aside-head {

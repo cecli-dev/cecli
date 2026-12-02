@@ -1,5 +1,10 @@
 /* cecli desktop — clean chat design system */
 
+/* WebKitGTK's d3d12 backend smears rounded 1px borders and outlines into X-shaped
+   bands, so component edges are drawn with an inset box-shadow. Where a child
+   background would paint over that shadow, a positioned ::after overlay keeps the
+   edge above the content. */
+
 /* ---------------------------------------------------------------- tokens */
 
 /* Catppuccin Latte tokens. Dark variants live in theme.css. */

@@ -3,10 +3,20 @@
 .tool-card {
   margin: 9px 0 12px;
   overflow: hidden;
-  border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--surface);
+  position: relative;
   box-shadow: var(--shadow-card);
+}
+
+.tool-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border);
+  pointer-events: none;
 }
 
 .tool-head {
@@ -58,18 +68,17 @@
 
 .tool-loc {
   padding: 1px 6px;
-  border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--text-muted);
   background: var(--surface-muted);
   font-family: var(--font-mono);
   font-size: 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .chip {
   flex: none;
   padding: 3px 8px;
-  border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-muted);
   background: var(--surface-muted);
@@ -78,24 +87,25 @@
   letter-spacing: 0.05em;
   text-transform: uppercase;
   white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .chip[data-status="in_progress"] {
   color: var(--accent-text);
-  border-color: var(--accent-line);
   background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
 .chip[data-status="completed"] {
   color: var(--success-text);
-  border-color: var(--success-line);
   background: var(--success-tint);
+  box-shadow: inset 0 0 0 1px var(--success-line);
 }
 
 .chip[data-status="failed"] {
   color: var(--danger-text);
-  border-color: var(--danger-line);
   background: var(--danger-tint);
+  box-shadow: inset 0 0 0 1px var(--danger-line);
 }
 
 .tool-toggle {

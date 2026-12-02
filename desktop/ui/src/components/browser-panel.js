@@ -1983,7 +1983,7 @@ export class BrowserPanel extends LitElement {
       type: 'mouseMoved',
       x: point.x,
       y: point.y,
-      button: 'none',
+      button: this._pointer_pressed && event.buttons ? button_name(this._pointer_button) : 'none',
       buttons: event.buttons,
       clickCount: 0,
     });

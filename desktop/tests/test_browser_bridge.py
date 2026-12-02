@@ -109,6 +109,16 @@ class InputTests(unittest.TestCase):
         self.assertEqual(move["buttons"], 0)
         self.assertEqual(move["clickCount"], 0)
 
+    def test_pointer_move_derives_held_button_from_buttons(self) -> None:
+        move = _mouse_params({"type": "mouseMoved", "x": 3, "y": 4, "button": "none", "buttons": 1})
+        self.assertEqual(move["button"], "left")
+
+        move = _mouse_params({"type": "mouseMoved", "x": 3, "y": 4, "buttons": 2})
+        self.assertEqual(move["button"], "right")
+
+        move = _mouse_params({"type": "mouseMoved", "x": 3, "y": 4, "button": "none", "buttons": 0})
+        self.assertEqual(move["button"], "none")
+
     def test_unknown_mouse_button_is_rejected(self) -> None:
         with self.assertRaises(BrowserError):
             _mouse_params({"type": "mousePressed", "x": 1, "y": 2, "button": "bogus"})

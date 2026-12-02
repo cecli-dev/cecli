@@ -70,13 +70,13 @@ export function extract_content_text(content) {
 /** Extract display text and source metadata from a context envelope. */
 export function parse_message_text(text) {
   const value = typeof text === 'string' ? text : String(text || '');
-  const opening = /<context\b([^>]*)>/i.exec(value);
+  const opening = /<(?:harness|context)(?=[\s/>])([^>]*)>/i.exec(value);
   const attributes = opening ? opening[1] : '';
-  const name = /\bname=["']([^"']+)["']/i.exec(attributes)?.[1] || '';
+  const name = /\b(?:type|name)=["']([^"']+)["']/i.exec(attributes)?.[1] || '';
   const from = /\bfrom=["']([^"']+)["']/i.exec(attributes)?.[1] || '';
   const stripped = value
-    .replace(/<context\b[^>]*?\/?>/gi, '')
-    .replace(/<\/context\s*>/gi, '')
+    .replace(/<(?:harness|context)(?=[\s/>])[^>]*?\/?>/gi, '')
+    .replace(/<\/(?:harness|context)\s*>/gi, '')
     .trim();
 
   return { text: stripped, is_user: name === 'user_input', context_name: name, from };

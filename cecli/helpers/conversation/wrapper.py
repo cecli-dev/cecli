@@ -3,6 +3,8 @@ from typing import Optional
 
 _HARNESS_OPEN_RE = re.compile(r"<harness(?=\s|>|/)([^>]*?)(/?)>", re.IGNORECASE)
 _HARNESS_CLOSE_RE = re.compile(r"</harness(?=\s*>)", re.IGNORECASE)
+_LEGACY_CONTEXT_OPEN_RE = re.compile(r"<context(?=\s|>|/)([^>]*?)(/?)>", re.IGNORECASE)
+_NAME_ATTR_RE = re.compile(r"(?:^|\s)(?:type|name)=[\"']([^\"']*)[\"']", re.IGNORECASE)
 
 
 def wrap_context(
@@ -37,6 +39,33 @@ def wrap_context(
     open_tag = f"<harness {' '.join(attr_parts)}>"
     body = text.rstrip("\n")
     return f"{open_tag}\n{body}\n</harness>"
+
+
+def is_harness_message(text: str, name: Optional[str] = None) -> bool:
+    """Return whether ``text`` is a wrapped harness message.
+
+    Args:
+        text: The message content to inspect.
+        name: Optional block name to match (e.g., ``"user_input"``).
+
+    Returns:
+        ``True`` when ``text`` starts with a harness envelope, optionally only
+        when its ``type`` attribute matches ``name``. Legacy ``<context>``
+        envelopes are also recognized.
+    """
+    if not isinstance(text, str):
+        return False
+
+    stripped = text.lstrip()
+    match = _HARNESS_OPEN_RE.match(stripped) or _LEGACY_CONTEXT_OPEN_RE.match(stripped)
+    if match is None:
+        return False
+
+    if name is None:
+        return True
+
+    name_match = _NAME_ATTR_RE.search(match.group(1))
+    return bool(name_match) and name_match.group(1) == name
 
 
 def mark_untrusted_harness_tags(text: str) -> str:

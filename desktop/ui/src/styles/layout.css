@@ -138,7 +138,8 @@ cli-panel {
 /* Fade transcript content out behind the floating dock. */
 .chat-dock::before {
   position: absolute;
-  right: 0;
+  /* Exempt the transcript scrollbar from the fade so it stays visible. */
+  right: 12px;
   bottom: 0;
   left: 0;
   z-index: -1;
@@ -157,8 +158,9 @@ cli-panel {
   pointer-events: none;
 }
 
-/* Modals mount inside the floating dock, so lift the dock above the
-   transcript dock while one is open; otherwise agent pills paint over it. */
+/* Popovers in the composer and control strip must paint above the transcript dock. */
+.chat-dock:has(composer-bar:hover),
+.chat-dock:has(control-strip:hover),
 .chat-dock:has(.modal-backdrop) {
   z-index: 8;
 }

@@ -181,10 +181,10 @@ function handle_update(store, update, session_id = null, bridge_id = null) {
       store.update((state) => apply_usage(state, update));
       break;
     case 'config_option_update':
-      replace_config_options(store, update.configOptions);
+      replace_config_options(store, update.configOptions, agent_id);
       break;
     case 'current_mode_update':
-      store.update((state) => set_mode(state, update.currentModeId));
+      store.update((state) => set_mode(state, update.currentModeId, agent_id));
       break;
     case 'state_update':
       handle_state_update(store, update, agent_id);
@@ -414,21 +414,35 @@ export function apply_usage(state, update) {
   return { ...state, usage };
 }
 
-/** Replace the config option list. */
-export function replace_config_options(store, options) {
+/** Replace the config option list, scoped to an agent when one is given. */
+export function replace_config_options(store, options, session_id = null) {
   if (!Array.isArray(options)) return;
-  store.update((state) =>
-    state.config_options === options ? state : { ...state, config_options: options },
-  );
+
+  store.update((state) => {
+    if (session_id) {
+      const agent_config_options = {
+        ...state.agent_config_options,
+        [session_id]: options,
+      };
+      return state.agent_config_options?.[session_id] === options
+        ? state
+        : { ...state, agent_config_options };
+    }
+
+    return state.config_options === options ? state : { ...state, config_options: options };
+  });
 }
 
-/** Reflect current_mode_update into the mode option. */
-export function set_mode(state, current_mode_id) {
+/** Reflect current_mode_update into the matching option list. */
+export function set_mode(state, current_mode_id, session_id = null) {
   if (current_mode_id === undefined || current_mode_id === null) return state;
 
   const value = String(current_mode_id);
+  const source = session_id
+    ? state.agent_config_options?.[session_id]
+    : state.config_options;
   let changed = false;
-  const config_options = state.config_options.map((option) => {
+  const config_options = (source || []).map((option) => {
     if (option.id !== 'mode') return option;
     if (String(option.currentValue) === value) return option;
     changed = true;
@@ -436,7 +450,36 @@ export function set_mode(state, current_mode_id) {
   });
 
   if (!changed) return state;
+  if (session_id) {
+    return {
+      ...state,
+      agent_config_options: { ...state.agent_config_options, [session_id]: config_options },
+    };
+  }
+
   return { ...state, config_options };
+}
+
+/** Store the per-agent registries and options carried by a subagent entry. */
+export function apply_agent_details(state, agents) {
+  const agent_config_options = { ...state.agent_config_options };
+  const agent_skills = { ...state.agent_skills };
+  const agent_mcp_servers = { ...state.agent_mcp_servers };
+
+  for (const agent of agents || []) {
+    if (!agent?.sessionId) continue;
+    if (Array.isArray(agent.configOptions)) {
+      agent_config_options[agent.sessionId] = agent.configOptions;
+    }
+    if (Array.isArray(agent.skills)) {
+      agent_skills[agent.sessionId] = agent.skills;
+    }
+    if (Array.isArray(agent.mcpServers)) {
+      agent_mcp_servers[agent.sessionId] = agent.mcpServers;
+    }
+  }
+
+  return { agent_config_options, agent_skills, agent_mcp_servers };
 }
 
 /** The sub-agent session id an update belongs to, or null for the primary. */
@@ -529,6 +572,7 @@ function apply_subagents(store, payload) {
       ...state,
       active_agent_session_id,
       subagents: [...by_id.values()],
+      ...apply_agent_details(state, incoming),
       subagent_transcripts,
     };
   });

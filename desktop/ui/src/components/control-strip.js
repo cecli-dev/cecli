@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { createRef, ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import { INFO_ICON } from '../core/constants.js';
@@ -21,6 +22,7 @@ export class ControlStrip extends LitElement {
     this._model_open = false;
     this._on_open_registry = this._on_open_registry.bind(this);
     this._panels_modal = null;
+    this._panels_modal_ref = createRef();
     this._on_cycle_panels = this._on_cycle_panels.bind(this);
     this._on_open_panels = this._on_open_panels.bind(this);
     this._on_cycle_registry = this._on_cycle_registry.bind(this);
@@ -49,6 +51,8 @@ export class ControlStrip extends LitElement {
   render() {
     const state = this._store.state;
     const context_count = selectors.active_context_files(state).length;
+    const extension_count =
+      selectors.visible_skills(state).length + selectors.visible_mcp_servers(state).length;
     const panels_label = binding_label(state.key_bindings, 'panels');
     const cycle_label = binding_label(state.key_bindings, 'panel_cycle');
 
@@ -68,7 +72,7 @@ export class ControlStrip extends LitElement {
               @click=${() => this._open_modal('skills')}
             >
               Extensions
-              <span>${state.skills.length + state.mcp_servers.length + context_count}</span>
+              <span>${extension_count + context_count}</span>
             </button>
             ${this._render_extensions_popover(state)}
           </div>
@@ -93,6 +97,7 @@ export class ControlStrip extends LitElement {
         @close=${this._close_modal}
       ></registry-modal>
       <session-panels-modal
+        ${ref(this._panels_modal_ref)}
         .open=${Boolean(this._panels_modal)}
         .tab=${this._panels_modal || 'plans'}
         @tab-change=${this._on_panels_tab_change}
@@ -134,7 +139,7 @@ export class ControlStrip extends LitElement {
     const tab = event.detail?.tab || 'asides';
     const reopen = this._panels_modal === tab;
     this._open_panels(tab);
-    if (reopen) this.querySelector('session-panels-modal')?.reload();
+    if (reopen) this._panels_modal_ref.value?.reload();
   }
 
   _open_panels(tab = 'plans') {
@@ -183,7 +188,7 @@ export class ControlStrip extends LitElement {
   }
 
   _render_pickers(state) {
-    const pickers = state.config_options.filter(
+    const pickers = selectors.visible_config_options(state).filter(
       (option) =>
         option.id !== 'mode' && option.id !== 'model' && option.id !== 'reasoning_effort',
     );
@@ -200,7 +205,9 @@ export class ControlStrip extends LitElement {
   }
 
   _model_option(state) {
-    return state.config_options.find((option) => option.id === 'model') || null;
+    return (
+      selectors.visible_config_options(state).find((option) => option.id === 'model') || null
+    );
   }
 
   _model_label(option) {
@@ -228,8 +235,10 @@ export class ControlStrip extends LitElement {
   }
 
   _render_extensions_popover(state) {
-    const skills = (state.skills || []).filter((item) => this._is_skill_loaded(item));
-    const servers = (state.mcp_servers || []).filter((item) => this._is_server_connected(item));
+    const skills = selectors.visible_skills(state).filter((item) => this._is_skill_loaded(item));
+    const servers = selectors
+      .visible_mcp_servers(state)
+      .filter((item) => this._is_server_connected(item));
 
     return html`
       <div class="extensions-popover" role="tooltip">

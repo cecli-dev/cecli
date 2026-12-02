@@ -1,6 +1,7 @@
 /** Merge an authoritative /api/state snapshot into one bridge view. */
 import {
   apply_agent,
+  apply_agent_details,
   apply_status,
   apply_usage,
   replace_config_options,
@@ -58,6 +59,10 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
     activity_detail:
       snapshot.activityDetail || (snapshot.status === 'exited' ? snapshot.detail || '' : ''),
     subagents: Array.isArray(snapshot.subagents) ? snapshot.subagents : state.subagents,
+    ...apply_agent_details(
+      state,
+      Array.isArray(snapshot.subagents) ? snapshot.subagents : state.subagents,
+    ),
     skills: Array.isArray(snapshot.skills) ? snapshot.skills : state.skills,
     mcp_servers: Array.isArray(snapshot.mcpServers) ? snapshot.mcpServers : state.mcp_servers,
     hooks: Array.isArray(snapshot.hooks) ? snapshot.hooks : state.hooks,

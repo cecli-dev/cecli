@@ -12,10 +12,9 @@
   max-width: 760px;
   margin: 0;
   padding: 16px 18px;
-  border: 1px solid var(--warning-line);
   border-radius: 18px;
   background: var(--warning-surface);
-  box-shadow: var(--shadow-warning);
+  box-shadow: inset 0 0 0 1px var(--warning-line), var(--shadow-warning);
   animation: rise 0.22s ease;
 }
 
@@ -68,7 +67,6 @@
   margin: 0 0 12px;
   padding: 10px 12px;
   overflow: auto;
-  border: 1px solid var(--warning-line-soft);
   border-radius: 10px;
   color: var(--text-dim);
   background: var(--surface);
@@ -76,6 +74,7 @@
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  box-shadow: inset 0 0 0 1px var(--warning-line-soft);
 }
 
 .perm-options {
@@ -86,25 +85,25 @@
 
 .perm-option {
   padding: 8px 14px;
-  border: 1px solid var(--border-strong);
   border-radius: 10px;
   color: var(--text);
   background: var(--surface);
   font-size: 12.7px;
   font-weight: 550;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .perm-option:hover:not(:disabled) {
-  border-color: var(--muted-line);
   background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--muted-line);
 }
 
 .perm-option--allow {
-  border-color: var(--success-line-strong);
   color: var(--success-text-strong);
   background: var(--success-tint);
+  box-shadow: inset 0 0 0 1px var(--success-line-strong);
 }
 
 .perm-option--reject {
@@ -113,7 +112,11 @@
 }
 
 .perm-option.is-chosen {
-  box-shadow: var(--shadow-inset-success);
+  box-shadow: var(--shadow-inset-success), inset 0 0 0 1px var(--border-strong);
+}
+
+.perm-option--allow.is-chosen {
+  box-shadow: var(--shadow-inset-success), inset 0 0 0 1px var(--success-line-strong);
 }
 
 .perm-option:disabled {

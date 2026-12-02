@@ -2,7 +2,7 @@ import { LitElement, html, nothing } from 'lit';
 
 import { METRICS_ICON } from '../core/constants.js';
 import { format_cost, format_tokens } from '../core/format.js';
-import { StoreController, store } from '../core/store.js';
+import { StoreController, selectors, store } from '../core/store.js';
 
 const STAT_LABELS = {
   tokens_last_minute: 'Tokens last minute',
@@ -190,7 +190,9 @@ export class MetricsMenu extends LitElement {
   }
 
   _model_name(state) {
-    const option = (state.config_options || []).find((item) => item.id === 'model');
+    const option = selectors
+      .visible_config_options(state)
+      .find((item) => item.id === 'model');
     return option ? String(option.currentValue ?? '') : '';
   }
 

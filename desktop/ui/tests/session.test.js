@@ -186,3 +186,52 @@ test('a normal prompt leaves the asides panel closed', async () => {
     assert.equal(session.pending_asides, false);
   });
 });
+
+test('change_config targets the selected sub-agent', async () => {
+  await with_fast_timers(async () => {
+    const store = new Store(create_initial_state());
+    store.update((state) => ({
+      ...state,
+      status: 'ready',
+      active_agent_session_id: 's2',
+      config_options: [{ id: 'model', currentValue: 'parent' }],
+      agent_config_options: { s2: [{ id: 'model', currentValue: 'child' }] },
+    }));
+    let body = null;
+    globalThis.fetch = async (_path, options) => {
+      body = JSON.parse(options.body);
+      return response({ ok: true }, true, 202);
+    };
+
+    const session = new Session(store);
+    assert.equal(await session.change_config('model', 'child-2'), true);
+    assert.equal(body.sessionId, 's2');
+    assert.equal(body.configId, 'model');
+    assert.equal(store.state.config_options[0].currentValue, 'parent');
+    assert.equal(
+      store.state.agent_config_options.s2.find((item) => item.id === 'model').currentValue,
+      'child-2',
+    );
+  });
+});
+
+test('change_config leaves the primary request unscoped', async () => {
+  await with_fast_timers(async () => {
+    const store = new Store(create_initial_state());
+    store.update((state) => ({
+      ...state,
+      status: 'ready',
+      config_options: [{ id: 'model', currentValue: 'parent' }],
+    }));
+    let body = null;
+    globalThis.fetch = async (_path, options) => {
+      body = JSON.parse(options.body);
+      return response({ ok: true }, true, 202);
+    };
+
+    const session = new Session(store);
+    assert.equal(await session.change_config('model', 'parent-2'), true);
+    assert.equal('sessionId' in body, false);
+    assert.equal(store.state.config_options[0].currentValue, 'parent-2');
+  });
+});

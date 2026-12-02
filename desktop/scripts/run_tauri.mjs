@@ -15,8 +15,14 @@ if (supports_system_ca(process.versions.node)) {
 }
 
 if (is_wsl()) {
-  env.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
-  env.WEBKIT_DISABLE_COMPOSITING_MODE = '1';
+  const software = /^(1|true|yes|on)$/i.test((env.CECLI_SOFTWARE_WEBKIT ?? '').trim());
+
+  env.WEBKIT_DISABLE_DMABUF_RENDERER = software ? '1' : '0';
+  env.WEBKIT_DMABUF_RENDERER_FORCE_SHM = software ? '0' : '1';
+
+  if (software) {
+    env.WEBKIT_DISABLE_COMPOSITING_MODE = '1';
+  }
 }
 
 const child = spawn(process.execPath, [tauri, ...process.argv.slice(2)], {

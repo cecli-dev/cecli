@@ -6,6 +6,22 @@ import { CHEVRON_ICON, SETTINGS_ICON } from '../core/constants.js';
 import { push_toast } from '../core/notices.js';
 import { StoreController, store } from '../core/store.js';
 
+/**
+ * Activity badge for a workspace row.
+ *
+ * Only the parent session's own state feeds this: a sub-agent running, or
+ * asking for approval, is shown on the child row and never here.
+ */
+export function parent_activity(state, item, active) {
+  if (!active) return item.activity || item.status || 'idle';
+
+  if (state.turn_state === 'requires_action') return 'requires action';
+  if (state.busy) return 'running';
+
+  return state.activity && state.activity !== 'starting'
+    ? state.activity
+    : item.activity || item.status || 'idle';
+}
 
 export class SessionSidebar extends LitElement {
   constructor() {
@@ -221,16 +237,7 @@ export class SessionSidebar extends LitElement {
   }
 
   _activity_for(item, active) {
-    const state = this._store.state;
-    if (!active) return item.activity || item.status || 'idle';
-
-    const subagents = (state.subagents || []).filter((agent) => !agent.removed);
-    if (state.turn_state === 'requires_action') return 'requires action';
-    if (state.busy || subagents.some((agent) => agent.running)) return 'running';
-
-    return state.activity && state.activity !== 'starting'
-      ? state.activity
-      : item.activity || item.status || 'idle';
+    return parent_activity(this._store.state, item, active);
   }
 }
 

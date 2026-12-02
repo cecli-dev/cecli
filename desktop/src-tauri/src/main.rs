@@ -203,20 +203,32 @@ fn stop_bridge_host(app_handle: &AppHandle) {
     }
 }
 
-/// Opt into WebKitGTK's software rendering paths for blank or flickering
-/// windows caused by some Linux and WSL GPU stacks.
+/// Choose WebKitGTK's rendering path for this session.
+///
+/// WSL defaults to the shared-memory buffer transport, which keeps accelerated
+/// compositing enabled when WSLg's DMA-BUF path is unstable. `CECLI_SOFTWARE_WEBKIT`
+/// opts into the slower full software path; explicit WebKit variables are left alone.
 #[cfg(target_os = "linux")]
 fn configure_webkit() {
-    let enabled = env::var("CECLI_SOFTWARE_WEBKIT")
-        .map(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "yes" | "on"))
-        .unwrap_or(false);
-
-    if !enabled {
+    if env_flag("CECLI_SOFTWARE_WEBKIT") {
+        env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
         return;
     }
 
-    env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+    if !is_wsl() {
+        return;
+    }
+
+    if env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some()
+        || env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_some()
+        || env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_some()
+    {
+        return;
+    }
+
+    env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
+    env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
 }
 
 /// Resolve the workspace from the env override, first non-flag argument, or a
@@ -1058,6 +1070,35 @@ fn system_prefers_dark() -> bool {
 #[cfg(not(target_os = "linux"))]
 fn system_prefers_dark() -> bool {
     false
+}
+
+/// True when the process is running inside WSL, where WSLg's DMA-BUF path may
+/// need the shared-memory renderer.
+#[cfg(target_os = "linux")]
+fn is_wsl() -> bool {
+    if env::var_os("WSL_DISTRO_NAME").is_some() || env::var_os("WSL_INTEROP").is_some() {
+        return true;
+    }
+
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|release| {
+            let release = release.to_ascii_lowercase();
+            release.contains("microsoft") || release.contains("wsl")
+        })
+        .unwrap_or(false)
+}
+
+/// Parse a boolean-style environment flag.
+#[cfg(target_os = "linux")]
+fn env_flag(name: &str) -> bool {
+    env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -3,14 +3,18 @@ import { repeat } from 'lit/directives/repeat.js';
 
 import './markdown-view.js';
 import './plan-card.js';
-import { CHEVRON_ICON, TOOL_ICONS } from '../core/constants.js';
 import {
-  diff_lines,
+  CHEVRON_ICON,
+  DIFF_RENDER_MAX_LINES,
+  TOOL_ICONS,
+} from '../core/constants.js';
+import {
   is_pill_part,
   location_label,
   status_label,
   tool_output_text,
 } from '../core/format.js';
+import { create_diff_line_cache, window_diff_lines } from '../streaming/index.js';
 
 export class AssistantTurn extends LitElement {
   static properties = {
@@ -22,7 +26,9 @@ export class AssistantTurn extends LitElement {
     super();
     this._open_ids = new Set();
     this._seen_edit_ids = new Set();
+    this._expanded_diffs = new Set();
     this._auto_opened_edits = false;
+    this._diff_lines_for = create_diff_line_cache();
   }
 
   willUpdate() {
@@ -36,6 +42,10 @@ export class AssistantTurn extends LitElement {
       if (!known_ids.has(part_id)) this._seen_edit_ids.delete(part_id);
     }
 
+    for (const part_id of this._expanded_diffs) {
+      if (!known_ids.has(part_id)) this._expanded_diffs.delete(part_id);
+    }
+
     this._auto_opened_edits = false;
 
     for (const part of this.item.parts) {
@@ -45,6 +55,10 @@ export class AssistantTurn extends LitElement {
       this._open_ids.add(part.id);
       this._auto_opened_edits = true;
     }
+
+    this._diff_lines_for.prune(
+      new Set(this.item.parts.filter((part) => this._open_ids.has(part.id))),
+    );
   }
 
   updated() {
@@ -55,6 +69,11 @@ export class AssistantTurn extends LitElement {
     this.dispatchEvent(
       new CustomEvent('transcript-layout', { bubbles: true, composed: true }),
     );
+  }
+
+  disconnectedCallback() {
+    this._diff_lines_for.clear();
+    super.disconnectedCallback();
   }
 
   createRenderRoot() {
@@ -183,15 +202,38 @@ export class AssistantTurn extends LitElement {
     }
 
     if (part.type === 'diff') {
+      const lines = this._diff_lines_for(part);
+      const expanded = this._expanded_diffs.has(part.id);
+      const limit = expanded ? Infinity : DIFF_RENDER_MAX_LINES;
+      const { visible, hidden } = window_diff_lines(lines, limit);
+      const truncated = hidden > 0 || expanded;
+
       return html`
         <div class="assistant-pill-panel">
           <div class="diff-panel">
             ${repeat(
-              diff_lines(part.diff),
+              visible,
               (line, index) => `${part.id}-${index}`,
               (line) => html`<span class="diff-line ${line.kind}">${line.text || ' '}</span>`,
             )}
           </div>
+          ${truncated
+            ? html`<div class="diff-footer">
+                <span class="diff-count">
+                  ${expanded
+                    ? `All ${lines.length} lines`
+                    : `Showing ${visible.length} of ${lines.length}`}
+                </span>
+                <button
+                  type="button"
+                  class="diff-more"
+                  aria-expanded=${String(expanded)}
+                  @click=${() => this._toggle_diff_expanded(part.id)}
+                >
+                  ${expanded ? 'Collapse' : 'Show all'}
+                </button>
+              </div>`
+            : nothing}
         </div>
       `;
     }
@@ -234,6 +276,19 @@ export class AssistantTurn extends LitElement {
         new CustomEvent('transcript-layout', { bubbles: true, composed: true }),
       );
     }
+  }
+
+  _toggle_diff_expanded(part_id) {
+    if (this._expanded_diffs.has(part_id)) {
+      this._expanded_diffs.delete(part_id);
+    } else {
+      this._expanded_diffs.add(part_id);
+    }
+
+    this.requestUpdate();
+    this.dispatchEvent(
+      new CustomEvent('transcript-layout', { bubbles: true, composed: true }),
+    );
   }
 
   _render_part(part) {

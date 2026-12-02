@@ -11,7 +11,7 @@ from cecli.utils import is_image_file
 
 from .service import ConversationService
 from .tags import DEFAULT_TAG_PRIORITY, MessageTag
-from .wrapper import wrap_context
+from .wrapper import is_harness_message, wrap_context
 
 
 class ConversationChunks:
@@ -1288,9 +1288,7 @@ class ConversationChunks:
         If the string is a critical_reminders block, shuffle all bulleted points
         to prevent the model from developing 'boilerplate blindness.'
         """
-        if not content.strip().startswith(
-            ('<harness type="critical_reminders">', '<context name="critical_reminders">')
-        ):
+        if not is_harness_message(content, "critical_reminders"):
             return content
 
         lines = content.splitlines()

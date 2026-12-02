@@ -65,9 +65,9 @@ main_system: |
 ### Important Features
 
 1. **Inheritance**: Use `_inherits` to specify which base prompts to inherit from
-2. **Overrides**: Define specific prompt sections to override base prompts
+2. **Overrides**: Define specific prompt sections to override base prompts. Custom prompts mapped to a prompt type are merged over that type's defaults, so fields you do not define (such as `example_messages`) keep their default values
 3. **Multiline Strings**: Use `|` for multiline prompt content
-4. **Context Blocks**: Organize prompts with named context sections
+4. **Harness Blocks**: Organize prompts with typed harness sections
 
 ### Example: Custom Agent Prompt
 
@@ -87,8 +87,9 @@ main_system: |
   - **Be Decisive**: Trust that your initial findings are valid. Refrain from asking the same question or searching for the same term in multiple similar ways.
   - **Be Concise**: Keep all responses brief and direct (1-3 sentences). Avoid preamble, postamble, and unnecessary explanations. Do not repeat yourself.
   - **Be Careful**: Break updates down into smaller, more manageable chunks. Focus on one thing at a time.
-  </harness>
+
   Always reply to the user in spanish please.
+  </harness>
 ```
 
 ### Complete Configuration Example

@@ -227,13 +227,17 @@ development package is missing.
 `--use-system-ca` to `NODE_OPTIONS`, so the CLI and its `beforeDevCommand` /
 `beforeBuildCommand` children trust the system certificate store.
 
-On Linux the Rust shell opts into WebKitGTK's software rendering paths when
-`CECLI_SOFTWARE_WEBKIT` is set to a truthy value (`1`, `true`, `yes`, `on`): it
-then sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` and
-`WEBKIT_DISABLE_COMPOSITING_MODE=1` before Tauri starts. Direct and packaged
-launches need the variable to avoid blank or flickering WebKit views on common
-WSL/GPU-driver setups; the dev/build wrapper sets those variables itself under
-WSL.
+On Linux the Rust shell chooses WebKitGTK's rendering path. Under WSL it
+defaults to `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` with
+`WEBKIT_DISABLE_DMABUF_RENDERER=0`, which keeps accelerated compositing enabled
+while routing frames through shared memory. Setting `CECLI_SOFTWARE_WEBKIT` to a
+truthy value (`1`, `true`, `yes`, `on`) opts into the slower software path
+instead: it sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` and
+`WEBKIT_DISABLE_COMPOSITING_MODE=1` before Tauri starts. Explicit WebKit
+variables skip the WSL default when you launch the binary directly. The
+dev/build wrapper always sets `WEBKIT_DISABLE_DMABUF_RENDERER` and
+`WEBKIT_DMABUF_RENDERER_FORCE_SHM` itself under WSL, overriding inherited
+values.
 
 Point the app at a project and a cecli build with environment variables:
 
@@ -510,12 +514,15 @@ implemented or attempted here.
 - **`ModuleNotFoundError` or a Python stack trace on startup.** The shell picked
   the wrong interpreter. Set `CECLI_PYTHON` to the Python 3.10+ you use for
   cecli, or fix `PATH`.
-- **Blank or flickering WebKit view under WSL.** `npm run dev` already forces
-  `WEBKIT_DISABLE_DMABUF_RENDERER=1` and `WEBKIT_DISABLE_COMPOSITING_MODE=1`
-  there, so confirm WSLg is available (`ls /mnt/wslg`) and that a simple GUI app
-  can open a window. When launching the binary directly, set
-  `CECLI_SOFTWARE_WEBKIT=1` (the shell then sets both variables) or set both
-  variables yourself.
+- **Blank or flickering WebKit view under WSL.** `npm run dev` selects
+  `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` (with `WEBKIT_DISABLE_DMABUF_RENDERER=0`)
+  there, which keeps accelerated compositing while routing frames through shared
+  memory. Confirm WSLg is available (`ls /mnt/wslg`) and that a simple GUI app can
+  open a window. If that still flickers or renders blank, set
+  `CECLI_SOFTWARE_WEBKIT=1` (the shell then disables the DMA-BUF renderer and
+  accelerated compositing) or set both `WEBKIT_DISABLE_DMABUF_RENDERER=1` and
+  `WEBKIT_DISABLE_COMPOSITING_MODE=1` yourself. `WEBKIT_DMABUF_RENDERER_FORCE_SHM`
+  requires WebKitGTK 2.46 or newer; older runtimes ignore it.
 - **Icons missing during `npm run build`.** Run `npm run gen:icons` first, or
   point the bundler at a generated icon set.
 - **`npm install` cannot reach the registry.** The build needs the Tauri CLI

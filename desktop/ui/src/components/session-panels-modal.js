@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 
 import { get_session_panels } from '../core/api.js';
+import { attach_overlay } from '../core/overlay.js';
 import { StoreController, store } from '../core/store.js';
 
 const TABS = [
@@ -29,6 +30,11 @@ export class SessionPanelsModal extends LitElement {
 
   createRenderRoot() {
     return this;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    attach_overlay(this);
   }
 
   willUpdate(changed) {
