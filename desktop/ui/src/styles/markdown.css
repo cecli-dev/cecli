@@ -112,8 +112,17 @@
   overflow: hidden;
   border-radius: 14px;
   background: var(--code-surface);
-  outline: 1px solid var(--border);
-  outline-offset: -1px;
+  position: relative;
+}
+
+.code-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border);
+  pointer-events: none;
 }
 
 .code-head {
@@ -182,13 +191,26 @@
 
 /* ------------------------------------------------------------ tables */
 
-.md-table-wrap {
+.md-table-frame {
+  position: relative;
   margin: 0 0 14px;
+  border-radius: 12px;
+}
+
+.md-table-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border);
+  pointer-events: none;
+}
+
+.md-table-wrap {
   overflow-x: auto;
   border-radius: 12px;
   background: var(--surface);
-  outline: 1px solid var(--border);
-  outline-offset: -1px;
 }
 
 .md-table-wrap table {
@@ -265,10 +287,20 @@
 }
 
 .math-block-pending {
+  position: relative;
   box-shadow: none;
-  outline: 1px dashed var(--accent-line);
-  outline-offset: -1px;
   color: var(--text-dim);
+}
+
+.math-block-pending::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px dashed var(--accent-line);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .math-block-pending .math-content::after {

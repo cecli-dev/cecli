@@ -2,8 +2,7 @@
 
 .panel-glass {
   background: var(--ccli-glass-bg);
-  border: 1px solid var(--ccli-glass-border);
-  box-shadow: var(--shadow-panel);
+  box-shadow: inset 0 0 0 1px var(--ccli-glass-border), var(--shadow-panel);
   -webkit-backdrop-filter: var(--ccli-glass-blur);
   backdrop-filter: var(--ccli-glass-blur);
 }

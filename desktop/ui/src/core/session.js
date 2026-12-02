@@ -10,7 +10,7 @@ import {
   post_json,
 } from './api.js';
 import { PERMISSION_CLEANUP_MS, RECONNECT_MAX_MS, RECONNECT_MIN_MS } from './constants.js';
-import { handle_event, restore_turn_state } from './events.js';
+import { apply_agent_details, handle_event, restore_turn_state } from './events.js';
 import { apply_history, has_conversation } from './history.js';
 import { push_log, push_toast } from './notices.js';
 import { apply_snapshot } from './snapshot.js';
@@ -186,6 +186,7 @@ export class Session {
       return {
         ...state,
         subagents,
+        ...apply_agent_details(state, subagents),
         subagent_transcripts,
         skills: Array.isArray(summary.skills) ? summary.skills : state.skills,
         mcp_servers: Array.isArray(summary.mcpServers)
@@ -403,7 +404,23 @@ export class Session {
       active_agent_session_id: session_id || null,
       auto_scroll: true,
     }));
-    this.hydrate_history(bridge_id || this.store.active_bridge_id);
+    const target = bridge_id || this.store.active_bridge_id;
+    let snapshot = null;
+    try {
+      snapshot = await bridge_socket.request('state.details', {
+        bridgeId: target,
+        agentSessionId: session_id || null,
+      });
+    } catch (error) {
+      snapshot = null;
+    }
+
+    if (snapshot) {
+      apply_snapshot(this.store, snapshot, target);
+    } else {
+      await this.refresh_state(target);
+    }
+    this.hydrate_history(target);
   }
 
   async message_subagent(session_id, text) {
@@ -432,10 +449,8 @@ export class Session {
 
     try {
       const params = { bridgeId: bridge_id, name };
-      if (kind === 'context') {
-        params.path = name;
-        if (agent_session_id) params.agentSessionId = agent_session_id;
-      }
+      if (kind === 'context') params.path = name;
+      if (agent_session_id) params.agentSessionId = agent_session_id;
       await bridge_socket.request(`${kind}.${action}`, params);
     } catch (error) {
       await post_json(`/api/${kind}`, {
@@ -669,18 +684,35 @@ export class Session {
 
   /** POST a picker change; returns false so the picker can roll back. */
   async change_config(config_id, value) {
+    const agent_session_id = this.store.state.active_agent_session_id || null;
+
     try {
       await post_json('/api/config', {
         bridgeId: this.store.active_bridge_id,
         configId: config_id,
         value,
+        ...(agent_session_id ? { sessionId: agent_session_id } : {}),
       });
-      this.store.update((state) => ({
-        ...state,
-        config_options: state.config_options.map((option) =>
+      this.store.update((state) => {
+        const options = agent_session_id
+          ? state.agent_config_options?.[agent_session_id] || []
+          : state.config_options;
+        const config_options = options.map((option) =>
           option.id === config_id ? { ...option, currentValue: value } : option,
-        ),
-      }));
+        );
+
+        if (agent_session_id) {
+          return {
+            ...state,
+            agent_config_options: {
+              ...state.agent_config_options,
+              [agent_session_id]: config_options,
+            },
+          };
+        }
+
+        return { ...state, config_options };
+      });
       return true;
     } catch (error) {
       push_toast(this.store, error.message, 'error');

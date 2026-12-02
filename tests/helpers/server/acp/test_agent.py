@@ -1014,7 +1014,6 @@ def test_config_options_list_configured_models(tmp_path):
         "architect",
         "context",
         "agent",
-        "agent-yolo",
     ]
 
     # Startup model and its alias collapse into one entry; tag overrides stay distinct
@@ -1187,39 +1186,22 @@ async def test_typed_commands_update_the_pickers(tmp_path):
     waiting.cancel()
 
 
-def test_yolo_mode_toggles_what_yolo_sets(tmp_path):
+def test_agent_mode_leaves_configured_confirmations_alone(tmp_path):
     config = SessionConfig()
     coder = StubCoder(tmp_path, edit_format="agent")
-    coder.io.yes = None
+    coder.io.yes = True
+    coder.args.yes_always_commands = True
 
-    # From Agent, YOLO is only a settings change: no coder switch needed
-    assert config.command(coder, "mode", "agent-yolo") is None
-    assert coder.io.yes is True and coder.args.yes_always_commands is True
-    assert current_value(config.options(coder), "mode") == "agent-yolo"
+    # Agent mode is only an edit format; confirmations come from the config
+    assert current_value(config.options(coder), "mode") == "agent"
 
-    # Back to Agent restores the confirmations
-    assert config.command(coder, "mode", "agent") is None
-    assert coder.io.yes is None and coder.args.yes_always_commands is False
-
-    # From another mode, YOLO switches to agent mode too; leaving it turns it off
     coder.edit_format = "ask"
-    assert config.command(coder, "mode", "agent-yolo") == "/agent"
+    assert config.command(coder, "mode", "agent") == "/agent"
+    assert coder.io.yes is True and coder.args.yes_always_commands is True
+
     coder.edit_format = "agent"
     assert config.command(coder, "mode", "code") == "/code"
-    assert coder.io.yes is None and coder.args.yes_always_commands is False
-
-    # Typing /ask while in YOLO ends it too, so the picker never hides it
-    assert config.command(coder, "mode", "agent-yolo") is None
-    coder.edit_format = "ask"
-    assert current_value(config.options(coder), "mode") == "ask"
-    assert coder.io.yes is None and coder.args.yes_always_commands is False
-    coder.edit_format = "agent"
-
-    # Launched with --yolo, agent mode already shows as YOLO
-    coder.args.yes_always_commands, coder.io.yes = True, True
-    assert current_value(config.options(coder), "mode") == "agent-yolo"
-    assert config.command(coder, "mode", "agent") is None
-    assert coder.io.yes is None and coder.args.yes_always_commands is False
+    assert coder.io.yes is True and coder.args.yes_always_commands is True
 
 
 # ── Client MCP servers ─────────────────────────────────────────

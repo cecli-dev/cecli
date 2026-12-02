@@ -534,17 +534,25 @@ class AcpAgent:
         return None
 
     def _on_set_config_option(self, params: dict, request_id: Any) -> Any:
-        self._require_session(params.get("sessionId"))
-        command = self._config_command(params.get("configId"), params.get("value"))
+        session_id = params.get("sessionId")
+        coder = self._coder_for_config(session_id)
+        command = self._config_command(params.get("configId"), params.get("value"), coder)
         if command is None:
-            return {"configOptions": self._current_options()}
+            return {"configOptions": self._current_options(coder)}
 
-        def finish(_stop_reason: str) -> None:
-            self.transport.send(
-                result_message(request_id, {"configOptions": self._current_options()})
-            )
+        if coder is self._coder():
 
-        self._inputs.put_nowait(_Turn(command, on_finish=finish))
+            def finish(_stop_reason: str) -> None:
+                self.transport.send(
+                    result_message(request_id, {"configOptions": self._current_options()})
+                )
+
+            self._inputs.put_nowait(_Turn(command, on_finish=finish))
+            return _DEFERRED
+
+        asyncio.run_coroutine_threadsafe(
+            self._apply_subagent_config(coder, session_id, command, request_id), self._loop
+        )
         return _DEFERRED
 
     def _on_set_mode(self, params: dict, request_id: Any) -> Any:
@@ -561,11 +569,18 @@ class AcpAgent:
         self._inputs.put_nowait(_Turn(command, on_finish=finish))
         return _DEFERRED
 
-    def _config_command(self, config_id: Any, value: Any) -> str | None:
+    def _config_command(self, config_id: Any, value: Any, coder: Any = None) -> str | None:
+        target = coder if coder is not None else self._coder()
+        primary = target is self._coder()
+        previous_choice = self.config.model_choice
+
         try:
-            return self.config.command(self._coder(), config_id, value)
+            return self.config.command(target, config_id, value)
         except ValueError as err:
             raise AcpError(INVALID_PARAMS, str(err))
+        finally:
+            if not primary:
+                self.config.model_choice = previous_choice
 
     # ── Desktop state and controls ───────────────────────────────────────
 
@@ -574,7 +589,7 @@ class AcpAgent:
         coder = self._coder()
         if coder is None:
             return self._empty_state()
-        return self._state_snapshot(coder)
+        return self._state_snapshot(coder, params.get("activeAgentSessionId"))
 
     def _on_cecli_history(self, params: dict, request_id: Any) -> dict:
         """Return each coder's visible conversation stream for transcript replay."""
@@ -649,6 +664,9 @@ class AcpAgent:
     def _on_cecli_skill(self, params: dict, request_id: Any) -> dict:
         """Load, remove, include or exclude a skill on the serialised coder."""
         coder = self._require_coder()
+        agent_session_id = params.get("agentSessionId")
+        if isinstance(agent_session_id, str) and agent_session_id:
+            coder = self._coder_for_config(agent_session_id)
         manager = getattr(coder, "skills_manager", None)
         if manager is None:
             raise AcpError(INVALID_PARAMS, "skills are not available")
@@ -716,6 +734,9 @@ class AcpAgent:
     def _on_cecli_mcp(self, params: dict, request_id: Any) -> Any:
         """Connect or disconnect an MCP server without blocking the dispatcher."""
         coder = self._require_coder()
+        agent_session_id = params.get("agentSessionId")
+        if isinstance(agent_session_id, str) and agent_session_id:
+            coder = self._coder_for_config(agent_session_id)
         manager = getattr(coder, "mcp_manager", None)
         if manager is None:
             raise AcpError(INVALID_PARAMS, "MCP is not available")
@@ -1138,15 +1159,20 @@ class AcpAgent:
             state = STATE_RUNNING if self.in_prompt() else STATE_IDLE
         self.emitter.emit(state_update(state, stop_reason=stop_reason, scope=scope))
 
-    def _current_options(self) -> list[dict]:
+    def _current_options(self, coder: Any = None) -> list[dict]:
         """The config options as they now stand, remembered as what the client has."""
+        target = coder if coder is not None else self._coder()
+        options = self._options_for_coder(target)
+        if coder is None or target is self._coder():
+            self._sent_options = options
+        return options
+
+    def _options_for_coder(self, coder: Any) -> list[dict]:
         try:
-            options = self.config.options(self._coder())
+            return self.config.options(coder)
         except Exception as err:  # never let a model quirk break the session
             log(f"could not build config options: {err!r}")
-            options = []
-        self._sent_options = options
-        return options
+            return []
 
     def _session_state(self) -> dict:
         state: dict[str, Any] = {"sessionId": self.session_id}
@@ -1481,6 +1507,74 @@ class AcpAgent:
             )
         return getattr(info, "coder", None) if info else None
 
+    def _coder_for_config(self, session_id: Any) -> Any:
+        """The primary coder, or the child coder for a sub-agent session id."""
+        if not self._ready:
+            raise AcpError(INVALID_PARAMS, f"Unknown session: {session_id}")
+        if not session_id or session_id == self.session_id:
+            return self._require_coder()
+
+        coder = self._coder_for_session(session_id)
+        if coder is None:
+            raise AcpError(INVALID_PARAMS, f"Unknown session: {session_id}")
+        return coder
+
+    async def _apply_subagent_config(
+        self, coder: Any, session_id: str, command: str, request_id: Any
+    ) -> None:
+        """Apply a config command to a child coder and report its new options."""
+        from cecli.commands import SwitchCoderSignal
+        from cecli.helpers.agents.service import AgentService
+
+        target = coder
+        error = None
+
+        try:
+            await coder.commands.run(
+                command, coder=coder, target_agent_uuid=str(getattr(coder, "uuid", "")) or None
+            )
+        except SwitchCoderSignal as switch:
+            try:
+                service = AgentService.get_instance(self._require_coder())
+                info = service.sub_agents.get(str(getattr(coder, "uuid", "")))
+                if info is None:
+                    raise AcpError(INTERNAL_ERROR, "the sub-agent is no longer tracked")
+
+                target = await service.switch_sub_agent_coder(
+                    info, switch, preproc=False, drain=False
+                )
+                self._bind_subagent_coder(session_id, target)
+            except Exception as err:
+                error = str(err)
+        except Exception as err:
+            error = str(err)
+
+        options = self._current_options(target)
+        self.send_update(
+            {"sessionUpdate": "config_option_update", "configOptions": options},
+            session_id=session_id,
+        )
+        mode = current_value(options, "mode")
+        if mode is not None:
+            self.send_update(
+                {"sessionUpdate": "current_mode_update", "currentModeId": mode},
+                session_id=session_id,
+            )
+
+        payload: dict[str, Any] = {"configOptions": options}
+        if error:
+            payload["error"] = error
+        self.transport.send(result_message(request_id, payload))
+
+    def _bind_subagent_coder(self, session_id: str, coder: Any) -> None:
+        """Track the replacement coder after a sub-agent config switch."""
+        subagent = next(
+            (item for item in self.subagents.values() if item.session_id == session_id),
+            None,
+        )
+        if subagent is not None:
+            subagent.agent_uuid = str(getattr(coder, "uuid", subagent.agent_uuid))
+
     def _empty_state(self) -> dict[str, Any]:
         return {
             "activity": "idle",
@@ -1492,7 +1586,9 @@ class AcpAgent:
             "workflows": [],
         }
 
-    def _state_snapshot(self, coder: Any) -> dict[str, Any]:
+    def _state_snapshot(
+        self, coder: Any, active_agent_session_id: str | None = None
+    ) -> dict[str, Any]:
         if self.in_prompt():
             activity = "running"
         elif self._pending:
@@ -1504,7 +1600,7 @@ class AcpAgent:
             "activity": activity,
             "cwd": str(self.cwd or ""),
             "gitBranch": _git_branch_for(self.cwd),
-            "subagents": self._subagent_state(coder),
+            "subagents": self._subagent_state(coder, active_agent_session_id),
             "contextFiles": self._context_state(coder),
             "skills": self._skills_state(coder),
             "mcpServers": self._mcp_state(coder),
@@ -1513,7 +1609,10 @@ class AcpAgent:
             "usage": self._usage_state(),
         }
 
-    def _subagent_state(self, coder: Any) -> list[dict[str, Any]]:
+    def _subagent_state(
+        self, coder: Any, active_agent_session_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Each live sub-agent, with config options only for the one being viewed."""
         from cecli.helpers.agents.service import AgentService
 
         service = AgentService.get_instance(coder)
@@ -1521,30 +1620,34 @@ class AcpAgent:
         result: list[dict[str, Any]] = []
 
         for agent_uuid, subagent in self.subagents.items():
-            info = infos.get(str(agent_uuid))
+            info = infos.get(str(subagent.agent_uuid)) or infos.get(str(agent_uuid))
             info_coder = getattr(info, "coder", None) if info else None
             root = str(
                 getattr(info_coder, "root", None) or getattr(subagent.emitter, "root", None) or ""
             )
             branch = _git_branch_for(root)
-            result.append(
-                {
-                    "sessionId": subagent.session_id,
-                    "parentSessionId": subagent.parent_session_id,
-                    "cwd": root,
-                    "gitBranch": branch,
-                    "uuid": subagent.agent_uuid,
-                    "parentUuid": getattr(info, "parent_uuid", None),
-                    "name": getattr(info, "name", None) or subagent.agent_uuid,
-                    "status": getattr(getattr(info, "status", None), "value", "running"),
-                    "running": subagent.running,
-                    "removed": subagent.removed,
-                    "summary": getattr(info, "summary", None),
-                    "contextFiles": self._context_state(info.coder) if info else [],
-                }
-            )
+            entry = {
+                "sessionId": subagent.session_id,
+                "parentSessionId": subagent.parent_session_id,
+                "cwd": root,
+                "gitBranch": branch,
+                "uuid": subagent.agent_uuid,
+                "parentUuid": getattr(info, "parent_uuid", None),
+                "name": getattr(info, "name", None) or subagent.agent_uuid,
+                "status": getattr(getattr(info, "status", None), "value", "running"),
+                "running": subagent.running,
+                "removed": subagent.removed,
+                "summary": getattr(info, "summary", None),
+                "contextFiles": self._context_state(info.coder) if info else [],
+                "skills": self._skills_state(info_coder),
+                "mcpServers": self._mcp_state(info_coder),
+            }
+            if subagent.session_id == active_agent_session_id:
+                entry["configOptions"] = self._options_for_coder(info_coder)
 
-        announced = set(self.subagents)
+            result.append(entry)
+
+        announced = set(self.subagents) | {str(item.agent_uuid) for item in self.subagents.values()}
         for agent_uuid, info in infos.items():
             if agent_uuid in announced:
                 continue
@@ -1565,6 +1668,8 @@ class AcpAgent:
                     "removed": False,
                     "summary": info.summary,
                     "contextFiles": self._context_state(info.coder),
+                    "skills": self._skills_state(info.coder),
+                    "mcpServers": self._mcp_state(info.coder),
                 }
             )
 

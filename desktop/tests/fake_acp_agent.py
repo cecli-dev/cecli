@@ -23,6 +23,9 @@ _config_options: list[dict[str, Any]] = []
 _pending_prompt: dict[str, Any] | None = None
 _permission_seq = 0
 _announced_subagents: set[str] = set()
+_subagent_config_options: dict[str, list[dict[str, Any]]] = {}
+_subagent_skills: dict[str, list[dict[str, Any]]] = {}
+_subagent_mcp_servers: dict[str, list[dict[str, Any]]] = {}
 _context_paths: set[str] = set()
 _hooks: list[dict[str, Any]] = [
     {
@@ -321,12 +324,20 @@ def handle_config(request_id: Any, params: dict[str, Any]) -> None:
 
     config_id = params.get("configId")
     value = params.get("value")
-    for option in _config_options:
+    session_id = params.get("sessionId") or SESSION_ID
+    if session_id == SESSION_ID:
+        options = _config_options
+    else:
+        options = _subagent_config_options.setdefault(session_id, default_config_options())
+    for option in options:
         if option.get("id") == config_id:
             option["currentValue"] = value
             break
-    result(request_id, {"configOptions": _config_options})
-    update({"sessionUpdate": "config_option_update", "configOptions": _config_options})
+    result(request_id, {"configOptions": options})
+    update(
+        {"sessionUpdate": "config_option_update", "configOptions": options},
+        None if session_id == SESSION_ID else session_id,
+    )
 
 
 def _prompt_text(params: dict[str, Any]) -> str:
@@ -361,7 +372,7 @@ def handle_complete(request_id: Any, params: dict[str, Any]) -> None:
     )
 
 
-def state_details() -> dict[str, Any]:
+def state_details(params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Registry payload returned by ``cecli/state`` in tests."""
     return {
         "ready": True,
@@ -374,7 +385,10 @@ def state_details() -> dict[str, Any]:
         "hooks": [
             dict(hook) for hook in sorted(_hooks, key=lambda item: (item["type"], item["priority"]))
         ],
-        "subagents": [],
+        "subagents": [
+            _subagent_entry(session_id, (params or {}).get("activeAgentSessionId"))
+            for session_id in sorted(_announced_subagents)
+        ],
     }
 
 
@@ -451,6 +465,27 @@ def handle_hook(request_id: Any, params: dict[str, Any]) -> None:
             return
 
     error(request_id, -32602, f"Hook '{name}' not found")
+
+
+def handle_extension(request_id: Any, params: dict[str, Any]) -> None:
+    """Apply one skill or MCP action to the named sub-agent's fake registry."""
+    session_id = params.get("agentSessionId")
+    name = str(params.get("name") or "")
+    action = params.get("action")
+
+    if isinstance(session_id, str) and session_id:
+        if action in ("connect", "disconnect"):
+            for server in _mcp_servers_for(session_id):
+                if server["name"] == name:
+                    server["connected"] = action == "connect"
+                    break
+        elif action in ("load", "include", "remove", "exclude"):
+            for skill in _skills_for(session_id):
+                if skill["name"] == name:
+                    skill["loaded"] = action in ("load", "include")
+                    break
+
+    result(request_id, {"ok": True})
 
 
 def handle_history(request_id: Any) -> None:
@@ -626,7 +661,7 @@ def dispatch(message: dict[str, Any]) -> None:
     elif method == "cecli/complete":
         handle_complete(request_id, params)
     elif method == "cecli/state":
-        result(request_id, state_details())
+        result(request_id, state_details(params))
     elif method == "cecli/panels":
         result(request_id, session_panels())
     elif method == "cecli/hook":
@@ -640,11 +675,34 @@ def dispatch(message: dict[str, Any]) -> None:
     elif method == "cecli/subagent/message":
         handle_subagent_message(request_id, params)
     elif method in ("cecli/skill", "cecli/mcp"):
-        result(request_id, {"ok": True})
+        handle_extension(request_id, params)
     elif method == "cecli/context":
         handle_context(request_id, params)
     elif request_id is not None:
         error(request_id, -32601, f"Method not found: {method}")
+
+
+def _skills_for(session_id: str) -> list[dict[str, Any]]:
+    return _subagent_skills.setdefault(session_id, [{"name": "child-skill", "loaded": False}])
+
+
+def _mcp_servers_for(session_id: str) -> list[dict[str, Any]]:
+    return _subagent_mcp_servers.setdefault(
+        session_id, [{"name": "child-server", "connected": False}]
+    )
+
+
+def _subagent_entry(session_id: str, active: str | None) -> dict[str, Any]:
+    """Registry entry for one fake sub-agent, with options only when it is viewed."""
+    entry: dict[str, Any] = {
+        "sessionId": session_id,
+        "skills": _skills_for(session_id),
+        "mcpServers": _mcp_servers_for(session_id),
+    }
+    if session_id == active:
+        entry["configOptions"] = _subagent_config_options.get(session_id, default_config_options())
+
+    return entry
 
 
 def main() -> int:

@@ -51,6 +51,8 @@ export class ControlStrip extends LitElement {
   render() {
     const state = this._store.state;
     const context_count = selectors.active_context_files(state).length;
+    const extension_count =
+      selectors.visible_skills(state).length + selectors.visible_mcp_servers(state).length;
     const panels_label = binding_label(state.key_bindings, 'panels');
     const cycle_label = binding_label(state.key_bindings, 'panel_cycle');
 
@@ -70,7 +72,7 @@ export class ControlStrip extends LitElement {
               @click=${() => this._open_modal('skills')}
             >
               Extensions
-              <span>${state.skills.length + state.mcp_servers.length + context_count}</span>
+              <span>${extension_count + context_count}</span>
             </button>
             ${this._render_extensions_popover(state)}
           </div>
@@ -186,7 +188,7 @@ export class ControlStrip extends LitElement {
   }
 
   _render_pickers(state) {
-    const pickers = state.config_options.filter(
+    const pickers = selectors.visible_config_options(state).filter(
       (option) =>
         option.id !== 'mode' && option.id !== 'model' && option.id !== 'reasoning_effort',
     );
@@ -203,7 +205,9 @@ export class ControlStrip extends LitElement {
   }
 
   _model_option(state) {
-    return state.config_options.find((option) => option.id === 'model') || null;
+    return (
+      selectors.visible_config_options(state).find((option) => option.id === 'model') || null
+    );
   }
 
   _model_label(option) {
@@ -231,8 +235,10 @@ export class ControlStrip extends LitElement {
   }
 
   _render_extensions_popover(state) {
-    const skills = (state.skills || []).filter((item) => this._is_skill_loaded(item));
-    const servers = (state.mcp_servers || []).filter((item) => this._is_server_connected(item));
+    const skills = selectors.visible_skills(state).filter((item) => this._is_skill_loaded(item));
+    const servers = selectors
+      .visible_mcp_servers(state)
+      .filter((item) => this._is_server_connected(item));
 
     return html`
       <div class="extensions-popover" role="tooltip">

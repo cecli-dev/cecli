@@ -319,6 +319,31 @@ export const selectors = {
     );
   },
 
+  visible_config_options(state) {
+    const agent_id = state.active_agent_session_id;
+    if (!agent_id) return state.config_options || [];
+
+    return state.agent_config_options?.[agent_id] || [];
+  },
+
+  visible_skills(state) {
+    const agent_id = state.active_agent_session_id;
+    if (!agent_id) return state.skills || [];
+
+    const agent = selectors.active_agent(state);
+    const skills = state.agent_skills?.[agent_id] ?? agent?.skills;
+    return Array.isArray(skills) ? skills : [];
+  },
+
+  visible_mcp_servers(state) {
+    const agent_id = state.active_agent_session_id;
+    if (!agent_id) return state.mcp_servers || [];
+
+    const agent = selectors.active_agent(state);
+    const servers = state.agent_mcp_servers?.[agent_id] ?? agent?.mcpServers;
+    return Array.isArray(servers) ? servers : [];
+  },
+
   active_context_files(state) {
     const agent = selectors.active_agent(state);
     const files = agent ? agent.contextFiles : state.context_files;

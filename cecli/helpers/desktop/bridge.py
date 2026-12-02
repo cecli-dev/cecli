@@ -175,6 +175,7 @@ class AcpBridge:
         self.activity_detail = ""
         self.last_activity = self.created_at
         self.subagents: dict[str, dict[str, Any]] = {}
+        self.active_agent_session_id: str | None = None
         self.details: dict[str, Any] = {
             "skills": [],
             "hooks": [],
@@ -227,7 +228,7 @@ class AcpBridge:
             "activityDetail": self.activity_detail,
             "createdAt": self.created_at,
             "lastActivity": self.last_activity,
-            "subagents": [item for item in self.subagents.values() if not item.get("removed")],
+            "subagents": self._subagent_entries(),
             "detailsSupported": self.details_supported,
             "skills": self.details.get("skills", []),
             "mcpServers": self.details.get("mcpServers", []),
@@ -298,18 +299,19 @@ class AcpBridge:
         self.session_id = None
         self.config_options = []
         self.modes = {}
+        self.active_agent_session_id = None
         self.status = "starting"
         self.status_detail = None
         await self._broadcast(self._status_event())
         asyncio.create_task(self._new_session_worker(cwd))
 
-    async def set_config(self, config_id: str, value: str) -> None:
-        """Change a session config option in the background."""
+    async def set_config(self, config_id: str, value: str, session_id: str | None = None) -> None:
+        """Change a config option for the primary or a sub-agent session."""
         if config_id == "mode":
             raise BridgeError(409, "Mode switching is disabled")
         if self.status != "ready" or self.session_id is None:
             raise BridgeError(409, "The agent is not ready")
-        task = asyncio.create_task(self._set_config_worker(config_id, value))
+        task = asyncio.create_task(self._set_config_worker(config_id, value, session_id))
         self._config_tasks.add(task)
         task.add_done_callback(self._config_tasks.discard)
 
@@ -378,13 +380,33 @@ class AcpBridge:
         except (AcpError, asyncio.TimeoutError):
             return
 
-    async def set_skill(self, action: str, name: str) -> dict[str, Any]:
+    async def set_skill(
+        self, action: str, name: str, agent_session_id: str | None = None
+    ) -> dict[str, Any]:
         """Load, remove, include or exclude one skill."""
-        return await self.call_extension("cecli/skill", {"action": action, "name": name})
+        params = {"action": action, "name": name}
+        if agent_session_id:
+            params["agentSessionId"] = agent_session_id
+        return await self.call_extension("cecli/skill", params)
 
-    async def set_mcp(self, action: str, name: str) -> dict[str, Any]:
+    async def set_mcp(
+        self, action: str, name: str, agent_session_id: str | None = None
+    ) -> dict[str, Any]:
         """Connect or disconnect one MCP server."""
-        return await self.call_extension("cecli/mcp", {"action": action, "name": name})
+        params = {"action": action, "name": name}
+        if agent_session_id:
+            params["agentSessionId"] = agent_session_id
+        return await self.call_extension("cecli/mcp", params)
+
+    async def list_skills(self, agent_session_id: str | None = None) -> list[dict[str, Any]]:
+        """A coder's skills; the primary's unless ``agent_session_id`` names a child."""
+        await self.refresh_details()
+        return self._agent_registry(agent_session_id, "skills")
+
+    async def list_mcp_servers(self, agent_session_id: str | None = None) -> list[dict[str, Any]]:
+        """A coder's MCP servers; the primary's unless ``agent_session_id`` names a child."""
+        await self.refresh_details()
+        return self._agent_registry(agent_session_id, "mcpServers")
 
     async def set_hook(self, action: str, name: str) -> dict[str, Any]:
         """Enable (``load``) or disable (``remove``) one configured hook."""
@@ -822,13 +844,14 @@ class AcpBridge:
             return
 
         kind = update.get("sessionUpdate")
+        is_primary = not params.get("sessionId") or params.get("sessionId") == self.session_id
         if kind == "config_option_update":
-            if isinstance(update.get("configOptions"), list):
+            if is_primary and isinstance(update.get("configOptions"), list):
                 self.config_options = update["configOptions"]
                 self._sync_modes(self.config_options)
         elif kind == "current_mode_update":
             mode = update.get("currentModeId")
-            if mode is not None:
+            if is_primary and mode is not None:
                 self.modes = {**self.modes, "currentModeId": mode}
         elif kind == "available_commands_update":
             commands = update.get("availableCommands")
@@ -915,14 +938,24 @@ class AcpBridge:
         self._cancel_task(self._details_task)
         self._details_task = asyncio.create_task(self.refresh_details())
 
+    async def set_active_agent(self, agent_session_id: str | None) -> None:
+        """Remember which sub-agent the client is viewing, then refresh details."""
+        self.active_agent_session_id = (
+            str(agent_session_id)
+            if agent_session_id and agent_session_id != self.session_id
+            else None
+        )
+        await self.refresh_details()
+
     async def refresh_details(self) -> dict[str, Any]:
         """Ask the child for skills, MCP servers, workflows and context files."""
         if self.status != "ready" or self.session_id is None:
             return self.details
         try:
-            result = await self._request(
-                "cecli/state", {"sessionId": self.session_id}, timeout=10.0
-            )
+            params: dict[str, Any] = {"sessionId": self.session_id}
+            if self.active_agent_session_id:
+                params["activeAgentSessionId"] = self.active_agent_session_id
+            result = await self._request("cecli/state", params, timeout=10.0)
         except (AcpError, asyncio.TimeoutError):
             return self.details
 
@@ -932,9 +965,7 @@ class AcpBridge:
                 {
                     "type": "details",
                     "details": self.details,
-                    "subagents": [
-                        item for item in self.subagents.values() if not item.get("removed")
-                    ],
+                    "subagents": self._subagent_entries(),
                 }
             )
         return self.details
@@ -1058,20 +1089,28 @@ class AcpBridge:
         finally:
             self._session_pending = False
 
-    async def _set_config_worker(self, config_id: str, value: str) -> None:
+    async def _set_config_worker(
+        self, config_id: str, value: str, session_id: str | None = None
+    ) -> None:
+        target = session_id or self.session_id
         try:
             result = await self._request(
                 "session/set_config_option",
-                {"sessionId": self.session_id, "configId": config_id, "value": value},
+                {"sessionId": target, "configId": config_id, "value": value},
             )
             options = (result or {}).get("configOptions")
             if isinstance(options, list):
-                self.config_options = options
-                self._sync_modes(options)
+                if target == self.session_id:
+                    self.config_options = options
+                    self._sync_modes(options)
+                else:
+                    entry = self.subagents.get(str(target))
+                    if entry is not None:
+                        entry["configOptions"] = options
                 await self._broadcast(
                     {
                         "type": "update",
-                        "sessionId": self.session_id,
+                        "sessionId": target,
                         "update": {
                             "sessionUpdate": "config_option_update",
                             "configOptions": options,
@@ -1156,7 +1195,7 @@ class AcpBridge:
         mode = next((option for option in self.config_options if option.get("id") == "mode"), None)
         if mode is None:
             return
-        if mode.get("currentValue") in ("agent", "agent-yolo"):
+        if mode.get("currentValue") == "agent":
             return
 
         try:
@@ -1239,7 +1278,7 @@ class AcpBridge:
         return {
             "type": "subagents",
             "bridgeId": self.bridge_id,
-            "subagents": [item for item in self.subagents.values() if not item.get("removed")],
+            "subagents": self._subagent_entries(),
         }
 
     def _session_event(self) -> dict[str, Any]:
@@ -1274,6 +1313,32 @@ class AcpBridge:
     def _cancel_task(self, task: asyncio.Task[Any] | None) -> None:
         if task is not None and not task.done():
             task.cancel()
+
+    def _subagent_entries(self) -> list[dict[str, Any]]:
+        """Live sub-agents, with config options only for the one the client is viewing."""
+        entries: list[dict[str, Any]] = []
+        for item in self.subagents.values():
+            if item.get("removed"):
+                continue
+
+            if item.get("sessionId") == self.active_agent_session_id:
+                entries.append(item)
+            else:
+                entries.append(
+                    {key: value for key, value in item.items() if key != "configOptions"}
+                )
+
+        return entries
+
+    def _agent_registry(self, agent_session_id: str | None, key: str) -> list[dict[str, Any]]:
+        """The named child's registry, or the primary's when no child is named."""
+        if agent_session_id and agent_session_id != self.session_id:
+            entry = self.subagents.get(str(agent_session_id)) or {}
+            value = entry.get(key)
+            return value if isinstance(value, list) else []
+
+        value = self.details.get(key)
+        return value if isinstance(value, list) else []
 
 
 class WsClient:
@@ -2322,7 +2387,7 @@ class DesktopServer:
                     return self._json(200, {"ok": True, "skills": bridge.details["skills"]})
                 if not isinstance(action, str) or not isinstance(name, str):
                     return self._json(400, {"ok": False, "error": "action and name are required"})
-                result = await bridge.set_skill(action, name)
+                result = await bridge.set_skill(action, name, data.get("agentSessionId"))
             elif kind == "hooks":
                 if action in (None, "list"):
                     await bridge.refresh_details()
@@ -2339,7 +2404,7 @@ class DesktopServer:
                     return self._json(200, {"ok": True, "mcpServers": bridge.details["mcpServers"]})
                 if action not in ("connect", "disconnect") or not isinstance(name, str):
                     return self._json(400, {"ok": False, "error": "action and name are required"})
-                result = await bridge.set_mcp(action, name)
+                result = await bridge.set_mcp(action, name, data.get("agentSessionId"))
             elif kind == "workflows":
                 if action in (None, "list"):
                     await bridge.refresh_details()
@@ -2460,10 +2525,15 @@ class DesktopServer:
             return self._json(400, {"ok": False, "error": "invalid JSON"})
         config_id = data.get("configId")
         value = data.get("value")
+        session_id = data.get("sessionId") or data.get("agentSessionId")
+        if session_id is not None and not isinstance(session_id, str):
+            return self._json(400, {"ok": False, "error": "sessionId must be a string"})
         if not isinstance(config_id, str) or not isinstance(value, str):
             return self._json(400, {"ok": False, "error": "configId and value are required"})
         try:
-            await self.sessions.get_mutation(data.get("bridgeId")).set_config(config_id, value)
+            await self.sessions.get_mutation(data.get("bridgeId")).set_config(
+                config_id, value, session_id
+            )
         except BridgeError as err:
             return self._json(err.status, {"ok": False, "error": str(err)})
         return self._json(202, {"ok": True})
@@ -3882,7 +3952,11 @@ class DesktopServer:
             await bridge.new_session(params.get("cwd") or bridge.workspace)
             return {"ok": True}
         if command == "session.config":
-            await bridge.set_config(str(params.get("configId")), str(params.get("value")))
+            await bridge.set_config(
+                str(params.get("configId")),
+                str(params.get("value")),
+                params.get("sessionId") or params.get("agentSessionId"),
+            )
             return {"ok": True}
         if command == "session.permission":
             await bridge.resolve_permission(params.get("requestId"), params.get("optionId"))
@@ -3894,7 +3968,7 @@ class DesktopServer:
         if command == "history.get":
             return await bridge.history()
         if command == "state.details":
-            await bridge.refresh_details()
+            await bridge.set_active_agent(params.get("agentSessionId"))
             return self.sessions.snapshot(bridge.bridge_id)
 
         if command == "subagents.list":
@@ -3909,11 +3983,9 @@ class DesktopServer:
             return {"ok": True}
 
         if command == "skills.list":
-            await bridge.refresh_details()
-            return bridge.details["skills"]
+            return await bridge.list_skills(params.get("agentSessionId"))
         if command == "mcp.list":
-            await bridge.refresh_details()
-            return bridge.details["mcpServers"]
+            return await bridge.list_mcp_servers(params.get("agentSessionId"))
         if command == "workflows.list":
             await bridge.refresh_details()
             return bridge.details["workflows"]
@@ -3923,9 +3995,17 @@ class DesktopServer:
         if command in ("hooks.load", "hooks.remove", "hooks.enable", "hooks.disable"):
             return await bridge.set_hook(command.split(".", 1)[1], str(params.get("name")))
         if command in ("skills.load", "skills.remove", "skills.include", "skills.exclude"):
-            return await bridge.set_skill(command.split(".", 1)[1], str(params.get("name")))
+            return await bridge.set_skill(
+                command.split(".", 1)[1],
+                str(params.get("name")),
+                params.get("agentSessionId"),
+            )
         if command in ("mcp.connect", "mcp.disconnect"):
-            return await bridge.set_mcp(command.split(".", 1)[1], str(params.get("name")))
+            return await bridge.set_mcp(
+                command.split(".", 1)[1],
+                str(params.get("name")),
+                params.get("agentSessionId"),
+            )
         if command == "workflows.run":
             return await bridge.run_workflow(str(params.get("name")))
         if command in ("context.add", "context.remove"):

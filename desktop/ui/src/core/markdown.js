@@ -684,7 +684,11 @@ function render_table_html(header_cells, alignments, body_rows) {
     })
     .join('');
 
-  return `<div class="md-table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return (
+    `<div class="md-table-frame"><div class="md-table-wrap">` +
+    `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
+    `</div></div>`
+  );
 }
 
 

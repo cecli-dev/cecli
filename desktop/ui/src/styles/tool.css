@@ -5,9 +5,18 @@
   overflow: hidden;
   border-radius: 16px;
   background: var(--surface);
-  outline: 1px solid var(--border);
-  outline-offset: -1px;
+  position: relative;
   box-shadow: var(--shadow-card);
+}
+
+.tool-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border);
+  pointer-events: none;
 }
 
 .tool-head {

@@ -96,13 +96,13 @@ export class RegistryModal extends LitElement {
   _render_body(state) {
     switch (this.tab) {
       case 'mcp':
-        return this._render_servers(state.mcp_servers || []);
+        return this._render_servers(selectors.visible_mcp_servers(state));
       case 'hooks':
         return this._render_hooks(state.hooks || []);
       case 'context':
         return this._render_context(selectors.active_context_files(state));
       default:
-        return this._render_skills(state.skills || []);
+        return this._render_skills(selectors.visible_skills(state));
     }
   }
 
@@ -350,8 +350,8 @@ export class RegistryModal extends LitElement {
   }
 
   async _act(kind, action, name) {
-    const agent_session_id =
-      kind === 'context' ? this._store.state.active_agent_session_id : null;
+    const per_agent = kind === 'skills' || kind === 'mcp' || kind === 'context';
+    const agent_session_id = per_agent ? this._store.state.active_agent_session_id : null;
     this._busy = true;
     this._error = '';
     try {
