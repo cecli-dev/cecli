@@ -326,6 +326,10 @@ Input events accepted by `POST /api/browser/input` (and by the WebSocket as
 - `{kind: "key", type: "keyDown"|"keyUp", key, code, modifiers, text}`
 - `{kind: "ime", type: "composition"|"commit", text}`
 
+A mouse drag keeps the held button in `button` (for example `left`) and its bit
+set in `buttons`; a move with `buttons` set but no useful `button` infers it from
+the mask so native text selection and drag gestures still extend.
+
 Modifiers may be a bitmask or a list of `alt`, `ctrl`, `meta` and `shift`
 (Alt=1, Ctrl=2, Meta=4, Shift=8). IME composition maps to
 `Input.imeSetComposition`, and commit maps to `Input.insertText`.

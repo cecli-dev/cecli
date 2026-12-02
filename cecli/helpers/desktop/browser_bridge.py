@@ -2477,8 +2477,16 @@ def _mouse_params(event: dict[str, Any]) -> dict[str, Any]:
         raise BrowserError(f"unsupported mouse event type: {event_type}", 400)
 
     moving = event_type == "mouseMoved"
+    buttons = event.get("buttons")
+    try:
+        buttons_value = int(buttons)
+    except (TypeError, ValueError):
+        buttons_value = 0 if moving or event_type == "mouseReleased" else 1
+
     default_button = "none" if moving else "left"
     button = str(event.get("button") or default_button)
+    if moving and button == "none" and buttons_value:
+        button = _button_for_mask(buttons_value)
     if button not in MOUSE_BUTTONS:
         raise BrowserError(f"unsupported mouse button: {button}", 400)
 
@@ -2487,12 +2495,6 @@ def _mouse_params(event: dict[str, Any]) -> dict[str, Any]:
         click_count_value = max(0, int(click_count))
     except (TypeError, ValueError):
         click_count_value = 0 if moving else 1
-
-    buttons = event.get("buttons")
-    try:
-        buttons_value = int(buttons)
-    except (TypeError, ValueError):
-        buttons_value = 0 if moving or event_type == "mouseReleased" else 1
 
     return {
         "type": event_type,
@@ -2744,6 +2746,16 @@ def _modifier_bits(value: Any) -> int:
     for name in names:
         bits |= MODIFIER_BITS.get(str(name).strip().lower(), 0)
     return bits
+
+
+def _button_for_mask(mask: int) -> str:
+    """Name the first held button in a DOM/CDP buttons bitmask."""
+
+    for bit, name in ((1, "left"), (2, "right"), (4, "middle"), (8, "back"), (16, "forward")):
+        if mask & bit:
+            return name
+
+    return "none"
 
 
 def _prune_directory(directory: Path, max_age: float = 86400.0) -> None:
