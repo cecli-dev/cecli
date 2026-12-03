@@ -20,9 +20,7 @@ class Tool(BaseTool):
             "name": "Orchestrate",
             "description": (
                 "Run Python in a sandbox where you can call other tools programmatically. "
-                "Use for batch or loop-heavy workflows. Provides `Agent` tool proxies, "
-                "`gather()` for parallelism, and persistent `state`; use `values` to "
-                "inject variables without escaping issues."
+                "Used for batch or loop-heavy workflows."
             ),
             "parameters": {
                 "type": "object",
@@ -43,7 +41,8 @@ class Tool(BaseTool):
                             "with the prefix '_o_' (e.g., '{\"file_content\": \"...\"}' "
                             "becomes '_o_file_content' in the code). Non-string/number "
                             "values are omitted with an error message."
-                            "This is useful especially for longer strings like file contents."
+                            "This is useful especially for longer strings like file contents "
+                            " to avoid escaping issues."
                         ),
                     },
                 },

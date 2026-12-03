@@ -30,8 +30,8 @@ class Tool(BaseTool):
         "function": {
             "name": "ExploreCode",
             "description": (
-                "Search, investigate, and find references to symbols using the Cymbal code indexing"
-                " library. This is the preferred tool for analyzing code structure."
+                "Search, investigate, and find references to program symbols using "
+                " treesitter based code indexing and graph retrieval."
             ),
             "parameters": {
                 "type": "object",
