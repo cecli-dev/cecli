@@ -247,12 +247,6 @@ class AgentCoder(Coder):
             ["tools_excludelist", "tools_blacklist"],
             [
                 "manageextensions",
-                "gitbranch",
-                "gitdiff",
-                "gitlog",
-                "gitremote",
-                "gitshow",
-                "gitstatus",
                 "searchfacts",
                 "searchdocs",
                 "replacefacts",

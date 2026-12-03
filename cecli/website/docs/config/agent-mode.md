@@ -123,8 +123,8 @@ Arguments: {"edits": [{"file_path": "main.py", "operation": "replace", "start_li
 Changes are verified with the available tools:
 
 ```text
-Tool Call: GitDiff
-Arguments: {}
+Tool Call: Shell
+Arguments: {"command": "git diff"}
 
 Tool Call: ReadFile
 Arguments: {"read": [{"file_path": "main.py", "range_start": "@000", "range_end": "000@"}]}
@@ -133,7 +133,7 @@ Tool Call: UndoChange
 Arguments: {"change_id": "..."}
 ```
 
-`GitDiff` is available when enabled in the configuration; it is excluded by default.
+`Shell` can run any verification command, including `git diff`.
 
 #### 5. Completion Phase
 

@@ -10,13 +10,6 @@ agent-config:
     - replacefacts
     - broadcast
     - yield
-  tools_excludelist:
-    - gitbranch
-    - gitdiff
-    - gitlog
-    - gitremote
-    - gitshow
-    - gitstatus
   servers_includelist:
     - local
   exclude_context_blocks:

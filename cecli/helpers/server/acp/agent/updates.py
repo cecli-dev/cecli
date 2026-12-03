@@ -30,12 +30,6 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Normalized cecli tool name -> ACP ToolKind
 _TOOL_KINDS = {
     "readfile": "read",
-    "gitstatus": "read",
-    "gitlog": "read",
-    "gitshow": "read",
-    "gitdiff": "read",
-    "gitbranch": "read",
-    "gitremote": "read",
     "grep": "search",
     "explorecode": "search",
     "searchfacts": "search",
