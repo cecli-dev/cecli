@@ -5,7 +5,7 @@ from __future__ import annotations
 from ..common import common_parser
 from . import cell_at, doctor, find
 from . import help as help_command
-from . import recipes, screenshot, script, snapshot, state, windows
+from . import raise_window, recipes, screenshot, script, snapshot, state, windows
 
 COMMANDS = (
     script,
@@ -18,6 +18,7 @@ COMMANDS = (
     find,
     cell_at,
     screenshot,
+    raise_window,
 )
 
 
