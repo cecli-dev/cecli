@@ -130,7 +130,7 @@ Use the tool installation so cecli doesn't interfere with your development envir
   * [x] Update agent mode edit tools to work with hashline identification
   * [x] Update internal file diff representation to support hashline propagation
 
-10. **Dynamic Context Management (Accomplished with subagents, orchestrate, and the facts db)** 
+10. **Dynamic Context Management (Accomplished with subagents, script, and the facts db)**
   * [x] Update compaction to use observational memory sub agent calls to generate decision records that are used as the compaction basis
   * [x] Persist decision records to disk for sessions with some settings for managing lifetimes of such persistence
   * [x] Integrate RLM-like facility to extract information from decision records on disk and other definable notes
@@ -140,7 +140,7 @@ Use the tool installation so cecli doesn't interfere with your development envir
     * Repo Map Found Files
 
 11. **Robustness**
-  * [ ] Refine Orchestrate tool call for a more intuitive tool calling syntax and system one model integration
+  * [ ] Refine Script tool call for a more intuitive tool calling syntax and system one model integration
   * [x] Unified error message/system state logging inside of `.cecli` directory
 
 12. **Quality of Life**

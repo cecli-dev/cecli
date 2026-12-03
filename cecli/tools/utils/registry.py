@@ -22,6 +22,10 @@ class ToolRegistry:
     _essential_tools: Set[str] = {"yield"}
     _registry: Dict[str, Type] = {}  # cached filtered registry
     loaded_custom_tools: List[str] = []
+    # Deprecated tool names that resolve to their current canonical names.
+    TOOL_ALIASES: Dict[str, str] = {
+        "orchestrate": "script",
+    }
 
     @classmethod
     def register(cls, tool_class):
@@ -55,7 +59,7 @@ class ToolRegistry:
     @classmethod
     def get_tool(cls, name: str) -> Optional[Type]:
         """Get tool class by normalized name."""
-        return cls._tools.get(name, None)
+        return cls._tools.get(cls.normalize_tool_name(name), None)
 
     @classmethod
     def list_tools(cls) -> List[str]:
@@ -146,6 +150,9 @@ class ToolRegistry:
             "tools_excludelist", agent_config.get("tools_blacklist", [])
         )
 
+        tools_includelist = [cls.normalize_tool_name(name) for name in tools_includelist or []]
+        tools_excludelist = [cls.normalize_tool_name(name) for name in tools_excludelist or []]
+
         # Start with a base set of tools
         if tools_includelist:
             # If includelist is provided, start with only those tools
@@ -209,6 +216,12 @@ class ToolRegistry:
             if hasattr(module, "Tool"):
                 tool_class = module.Tool
                 cls.register(tool_class)
+
+    @classmethod
+    def normalize_tool_name(cls, name: str) -> str:
+        """Resolve deprecated tool names to their current canonical name."""
+        key = str(name).strip().lower()
+        return cls.TOOL_ALIASES.get(key, key)
 
 
 # Initialize the registry when module is imported

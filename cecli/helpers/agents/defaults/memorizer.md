@@ -4,7 +4,7 @@ description: A sub-agent charged with maintaining and interacting with a fact da
 model: <weak_model>
 auto_reap: true
 agent-config:
-  allow_orchestration: false
+  allow_scripting: false
   tools_includelist:
     - searchfacts
     - replacefacts

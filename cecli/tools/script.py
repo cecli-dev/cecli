@@ -11,13 +11,13 @@ logger = logging.getLogger(__name__)
 
 
 class Tool(BaseTool):
-    NORM_NAME = "orchestrate"
+    NORM_NAME = "script"
     TRACK_INVOCATIONS = False
     VALIDATIONS = {}
     SCHEMA = {
         "type": "function",
         "function": {
-            "name": "Orchestrate",
+            "name": "Script",
             "description": (
                 "Run Python in a sandbox where you can call other tools programmatically. "
                 "Used for batch or loop-heavy workflows."

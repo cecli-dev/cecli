@@ -48,7 +48,7 @@ Agent Mode uses a centralized local tool registry. The standard tools include:
 
 - **Discovery and inspection**: `ExploreCode`, `Grep`, and `ReadFile`
 - **Context and editing**: `ManageResources`, `WriteFile`, `UndoChange`, and `UpdateTodoList`
-- **Execution and orchestration**: `Shell` and `Orchestrate`
+- **Execution and orchestration**: `Shell` and `Script`
 - **Sub-agent coordination**: `Delegate` and `Yield`
 - **Optional memory tools**: `SearchFacts` and `ReplaceFacts`
 
@@ -171,13 +171,13 @@ Agent Mode can also be configured directly in your configuration file. See the [
 - **`hot_reload`**: When enabled, skills configuration is hot-reloaded automatically (default: `false`)
 - **`command_timeout`**: Seconds used when waiting for background command completion (default: `30`)
 - **`diff_colors`**: When enabled, edit diffs use color-coded removed, added, and context lines (default: `true`)
-- **`allow_orchestration`**: Enables the `Orchestrate` tool and its context block (default: `true`)
+- **`allow_scripting`**: Enables the `Script` tool and its context block (default: `true`). `allow_orchestration` is accepted as a deprecated alias; when both are set, `allow_scripting` wins.
 
-- **`orchestration`**: A nested configuration object for the Orchestrate tool's Python sandbox. When absent or empty, the sandbox runs with default restrictions. See [Orchestration Configuration](#agent-mode-how-agent-mode-works-agent-configuration-orchestration-configuration) below for details.
+- **`orchestration`**: A nested configuration object for the Script tool's Python sandbox. When absent or empty, the sandbox runs with default restrictions. See [Orchestration Configuration](#agent-mode-how-agent-mode-works-agent-configuration-orchestration-configuration) below for details.
 
 #### Orchestration Configuration
 
-The `Orchestrate` tool runs user code in a secure Python sandbox with the following restrictions:
+The `Script` tool runs user code in a secure Python sandbox with the following restrictions:
 - **No imports** — only pre-imported modules (`re`, `math`, `itertools`, `collections`,
   `datetime`, `traceback`, `json`, `pathlib`) are available
 - **No private/dunder access** — attributes starting with `_` are blocked
@@ -306,7 +306,7 @@ The following context blocks are available and can be customized using `include_
 - **`skills`**: Available skills and their configuration
 - **`servers`**: Connected, filtered, and disconnected MCP servers
 - **`sub_agents`**: Registered sub-agents (shown to the primary agent; nested agents require nested delegation to see child-agent context)
-- **`orchestration`**: Orchestrate guidance when `allow_orchestration` is enabled
+- **`orchestration`**: Script guidance when `allow_scripting` is enabled
 
 **Available when explicitly included:**
 
@@ -360,7 +360,8 @@ agent-config:
   show_lint_errors: false
   hot_reload: false
   diff_colors: true
-  allow_orchestration: true
+  # allow_orchestration is accepted as a deprecated alias for allow_scripting
+  allow_scripting: true
 
   # Orchestration sandbox configuration
   orchestration:
@@ -438,7 +439,7 @@ for error in output["errors"]:
 first_content = output.result[0].content
 ```
 
-The same `ToolResult` is returned by `Agent.get_tool(...).call(...)` inside the `Orchestrate` sandbox and by `HookHelpers.call_tool()` in [hooks](hooks.html#hooks-hook-helpers), so result-parsing code can be reused across both.
+The same `ToolResult` is returned by `Agent.get_tool(...).call(...)` inside the `Script` sandbox and by `HookHelpers.call_tool()` in [hooks](hooks.html#hooks-hook-helpers), so result-parsing code can be reused across both.
 
 ### Benefits
 - **Autonomous operation**: Reduces need for manual file management
