@@ -1754,9 +1754,10 @@ class AgentCoder(Coder):
 
         result = "## Browser Automation\n\n"
         result += (
-            "`browser-harness` drives a real Chrome/Chromium browser. It reads the Python"
-            " program from stdin; cecli sets `BU_CDP_URL` automatically so it attaches to"
-            " a CDP browser:\n\n"
+            "`browser-harness` drives a real Chrome/Chromium browser"
+            " over the Chrome DevTools Protocol (CDP)."
+            " It reads the Python program from stdin;"
+            " Run `browser-harness --help` for more information.\n\n"
         )
         result += AgentCoder._browser_harness_example()
 
@@ -1807,7 +1808,8 @@ class AgentCoder(Coder):
         result = "## App Automation\n\n"
         result += (
             "`app-harness` drives native desktop apps through the accessibility tree."
-            " Read Python from stdin, snapshot the window, then act and verify.\n\n"
+            " Reads Python from stdin to script these interfaces."
+            " Run `app-harness --help` for more information. \n\n"
         )
         result += AgentCoder._app_harness_example()
 
