@@ -25,6 +25,9 @@ ANTHROPIC_EVENT_MAP = {
     "SubagentStop": HookType.END,
 }
 
+# Backward-compatible alias: earlier revisions and tests import EVENT_MAP.
+EVENT_MAP = ANTHROPIC_EVENT_MAP
+
 # Reverse lookup used when a hook is created without an explicit event name.
 EVENT_NAME_BY_TYPE = {
     HookType.START: "SessionStart",
@@ -58,6 +61,9 @@ class AnthropicCommandHook(BaseHook):
         self.timeout = timeout or 600
         self.plugin_root = plugin_root
         self.event_name = event_name or EVENT_NAME_BY_TYPE.get(hook_type, hook_type.value)
+        # SubagentStop hooks must only fire on sub-agent coders; the
+        # HookManager matcher filter reads this marker.
+        self.is_subagent_stop = event_name == "SubagentStop"
 
     def matches(self, metadata: Dict[str, Any]) -> bool:
         """Check if this hook's matcher matches the current operation metadata."""
@@ -82,6 +88,26 @@ class AnthropicCommandHook(BaseHook):
             return bool(re.search(self.matcher, target))
         except Exception:
             return False
+
+    @staticmethod
+    def _inject_context(coder: Any, text: str) -> None:
+        """Append hook-provided text to the conversation as context."""
+        try:
+            from cecli.helpers.conversation import (
+                ConversationService,
+                MessageTag,
+                wrap_context,
+            )
+
+            ConversationService.get_manager(coder).add_message(
+                message_dict={
+                    "role": "user",
+                    "content": wrap_context("hook_context", str(text)),
+                },
+                tag=MessageTag.CUR,
+            )
+        except Exception as e:
+            print(f"[AnthropicHook] Failed to inject context: {e}")
 
     async def execute(self, coder: Any, metadata: Dict[str, Any]) -> Any:
         """Execute the Anthropic command hook with stdin JSON envelope."""
@@ -126,27 +152,52 @@ class AnthropicCommandHook(BaseHook):
         env["CLAUDE_PLUGIN_DATA"] = str(Path(coder.root) / ".cecli" / "data")
 
         try:
-            process = await asyncio.create_subprocess_shell(
-                formatted_cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=coder.root,
-                env=env,
-            )
-
             try:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    process.communicate(input=stdin_data.encode("utf-8")),
-                    timeout=self.timeout,
+                process = await asyncio.create_subprocess_shell(
+                    formatted_cmd,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=coder.root,
+                    env=env,
                 )
-            except asyncio.TimeoutError:
+
                 try:
-                    process.kill()
-                except Exception:
-                    pass
-                print(f"[AnthropicHook {self.name}] Timeout after {self.timeout}s")
-                return 1
+                    stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                        process.communicate(input=stdin_data.encode("utf-8")),
+                        timeout=self.timeout,
+                    )
+                except asyncio.TimeoutError:
+                    try:
+                        process.kill()
+                    except Exception:
+                        pass
+                    print(f"[AnthropicHook {self.name}] Timeout after {self.timeout}s")
+                    return 1
+            except NotImplementedError:
+                # Windows SelectorEventLoop cannot spawn subprocesses; fall
+                # back to the blocking subprocess API in a worker thread.
+                # CompletedProcess also exposes .returncode/.stdout/.stderr, so
+                # the shared handling below works for both paths.
+                import subprocess
+
+                try:
+                    process = await asyncio.to_thread(
+                        subprocess.run,
+                        formatted_cmd,
+                        shell=True,
+                        input=stdin_data.encode("utf-8"),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        cwd=coder.root,
+                        env=env,
+                        timeout=self.timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    print(f"[AnthropicHook {self.name}] Timeout after {self.timeout}s")
+                    return 1
+                stdout_bytes = process.stdout or b""
+                stderr_bytes = process.stderr or b""
 
             exit_code = process.returncode
             stdout_str = stdout_bytes.decode("utf-8", errors="replace").strip()
@@ -186,21 +237,26 @@ class AnthropicCommandHook(BaseHook):
                                 if self.type == HookType.PRE_TOOL:
                                     coder.io.tool_warning(f"Tool call denied: {reason}")
                                     return False
+                                if self.type == HookType.ON_MESSAGE:
+                                    coder.io.tool_warning(f"Prompt blocked by hook: {reason}")
+                                    return False
+                                if self.type == HookType.END_MESSAGE:
+                                    # Stop hooks block via stdout with exit 0;
+                                    # keep the agent running with the reason.
+                                    coder.reflected_message = reason
+                                    return True
+                                if self.type == HookType.POST_TOOL:
+                                    # Tool already ran; surface the reason as
+                                    # feedback instead of redacting the response.
+                                    self._inject_context(coder, reason)
+                                    return True
 
                             add_context = data.get("additionalContext") or hook_specific.get("additionalContext")
-                            if add_context and hasattr(coder, "commands"):
-                                from cecli.helpers.conversation import ConversationService, MessageTag, wrap_context
-                                ConversationService.get_manager(coder).add_message(
-                                    message_dict={"role": "user", "content": wrap_context("hook_context", str(add_context))},
-                                    tag=MessageTag.CUR,
-                                )
+                            if add_context:
+                                self._inject_context(coder, add_context)
                     else:
                         if self.type in (HookType.START, HookType.ON_MESSAGE) and stdout_str:
-                            from cecli.helpers.conversation import ConversationService, MessageTag, wrap_context
-                            ConversationService.get_manager(coder).add_message(
-                                message_dict={"role": "user", "content": wrap_context("hook_context", stdout_str)},
-                                tag=MessageTag.CUR,
-                            )
+                            self._inject_context(coder, stdout_str)
                 except Exception as parse_err:
                     if coder.verbose:
                         print(f"[AnthropicHook {self.name}] Failed to parse stdout JSON: {parse_err}")
