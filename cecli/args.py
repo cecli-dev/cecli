@@ -750,6 +750,12 @@ def get_parser(default_config_files, git_root):
         help="Enable/disable pretty, colorized output (default: True)",
     )
     group.add_argument(
+        "--markdown",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Render assistant output as markdown (default: False)",
+    )
+    group.add_argument(
         "--stream",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -783,8 +789,7 @@ def get_parser(default_config_files, git_root):
     )
     group.add_argument(
         "--assistant-output-color",
-        default="#0088ff",
-        help="Set the color for assistant output (default: #0088ff)",
+        help="Set the color for assistant output (default: terminal default)",
     )
     group.add_argument(
         "--show-speed",

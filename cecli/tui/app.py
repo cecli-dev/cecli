@@ -178,7 +178,7 @@ class TUI(App):
     @property
     def render_markdown(self):
         """Return whether markdown rendering is enabled."""
-        return self.tui_config.get("other", {}).get("render_markdown", True)
+        return self.tui_config.get("other", {}).get("render_markdown", False)
 
     def _get_config(self):
         """
