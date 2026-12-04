@@ -37,7 +37,9 @@ usage: cecli [-h] [--model] [--openai-api-key] [--anthropic-api-key]
              [--input-history-file] [--chat-history-file]
              [--restore-chat-history | --no-restore-chat-history]
              [--llm-history-file] [--dark-mode] [--light-mode]
-             [--pretty | --no-pretty] [--stream | --no-stream]
+             [--pretty | --no-pretty]
+             [--markdown | --no-markdown]
+             [--stream | --no-stream]
              [--user-input-color] [--tool-output-color]
              [--tool-error-color] [--tool-warning-color]
              [--assistant-output-color] [--completion-menu-color]
@@ -261,6 +263,12 @@ Enable/disable pretty, colorized output (default: True) Default: True Environmen
   - `--pretty`
   - `--no-pretty`
 
+### `--markdown`
+Render assistant output as markdown (default: False) Default: False Environment variable:
+`CECLI_MARKDOWN` Aliases:
+  - `--markdown`
+  - `--no-markdown`
+
 ### `--stream`
 Enable/disable streaming responses (default: True) Default: True Environment variable: `CECLI_STREAM` Aliases:
   - `--stream`
@@ -284,7 +292,8 @@ Set the color for tool error messages (default: #FF2222) Default: #FF2222 Enviro
 Set the color for tool warning messages (default: #FFA500) Default: #FFA500 Environment variable: `CECLI_TOOL_WARNING_COLOR`
 
 ### `--assistant-output-color VALUE`
-Set the color for assistant output (default: #0088ff) Default: #0088ff Environment variable: `CECLI_ASSISTANT_OUTPUT_COLOR`
+Set the color for assistant output (default: terminal default) Environment variable:
+`CECLI_ASSISTANT_OUTPUT_COLOR`
 
 ### `--completion-menu-color COLOR`
 Set the color for the completion menu (default: terminal's default text color) Environment variable: `CECLI_COMPLETION_MENU_COLOR`

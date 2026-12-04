@@ -141,12 +141,14 @@ class AgentCoder(Coder):
 
         if not self._inherited_tools:
             # Populate per-instance tool and server filters from config
-            self.registered_tools["included"] = set(
-                map(str.lower, self.agent_config.get("tools_includelist", []))
-            )
-            self.registered_tools["excluded"] = set(
-                map(str.lower, self.agent_config.get("tools_excludelist", []))
-            )
+            self.registered_tools["included"] = {
+                ToolRegistry.normalize_tool_name(name)
+                for name in self.agent_config.get("tools_includelist", [])
+            }
+            self.registered_tools["excluded"] = {
+                ToolRegistry.normalize_tool_name(name)
+                for name in self.agent_config.get("tools_excludelist", [])
+            }
             self.registered_servers["included"] = set(
                 map(str.lower, self.agent_config.get("servers_includelist", []))
             )
@@ -228,7 +230,9 @@ class AgentCoder(Coder):
         config["hot_reload"] = nested.getter(config, "hot_reload", False)
         config["diff_colors"] = nested.getter(config, "diff_colors", True)
         config["allow_nested_delegation"] = nested.getter(config, "allow_nested_delegation", False)
-        config["allow_orchestration"] = nested.getter(config, "allow_orchestration", True)
+        config["allow_scripting"] = bool(
+            nested.first_present(config, ["allow_scripting", "allow_orchestration"], True)
+        )
         config["max_sub_agents"] = nested.getter(config, "max_sub_agents", 30)
 
         if config["max_sub_agents"] == -1:
@@ -243,12 +247,6 @@ class AgentCoder(Coder):
             ["tools_excludelist", "tools_blacklist"],
             [
                 "manageextensions",
-                "gitbranch",
-                "gitdiff",
-                "gitlog",
-                "gitremote",
-                "gitshow",
-                "gitstatus",
                 "searchfacts",
                 "searchdocs",
                 "replacefacts",
@@ -286,13 +284,14 @@ class AgentCoder(Coder):
         )
         config["exclude_context_blocks"] = set(nested.getter(config, "exclude_context_blocks", []))
 
-        if config["allow_orchestration"]:
+        if config["allow_scripting"]:
             config["include_context_blocks"].add("orchestration")
             config["exclude_context_blocks"].discard("orchestration")
         else:
             config["include_context_blocks"].discard("orchestration")
             config["exclude_context_blocks"].add("orchestration")
-            config["tools_excludelist"].append("orchestrate")
+            if "script" not in config["tools_excludelist"]:
+                config["tools_excludelist"].append("script")
 
         self.large_file_token_threshold = config["large_file_token_threshold"]
         self.skip_cli_confirmations = config["skip_cli_confirmations"]
@@ -936,7 +935,7 @@ class AgentCoder(Coder):
                 if not parsed_args_list and not args_string:
                     parsed_args_list.append({})
                 all_results_content = []
-                norm_tool_name = tool_name.lower()
+                norm_tool_name = ToolRegistry.normalize_tool_name(tool_name)
                 tasks = []
                 if norm_tool_name in ToolRegistry.get_registered_tools():
                     tool_module = ToolRegistry.get_tool(norm_tool_name)
@@ -1755,9 +1754,10 @@ class AgentCoder(Coder):
 
         result = "## Browser Automation\n\n"
         result += (
-            "`browser-harness` drives a real Chrome/Chromium browser. It reads the Python"
-            " program from stdin; cecli sets `BU_CDP_URL` automatically so it attaches to"
-            " a CDP browser:\n\n"
+            "`browser-harness` drives a real Chrome/Chromium browser"
+            " over the Chrome DevTools Protocol (CDP)."
+            " It reads the Python program from stdin;"
+            " Run `browser-harness --help` for more information.\n\n"
         )
         result += AgentCoder._browser_harness_example()
 
@@ -1808,7 +1808,8 @@ class AgentCoder(Coder):
         result = "## App Automation\n\n"
         result += (
             "`app-harness` drives native desktop apps through the accessibility tree."
-            " Read Python from stdin, snapshot the window, then act and verify.\n\n"
+            " Reads Python from stdin to script these interfaces."
+            " Run `app-harness --help` for more information. \n\n"
         )
         result += AgentCoder._app_harness_example()
 
@@ -1919,9 +1920,9 @@ class AgentCoder(Coder):
 
     def get_orchestration_context(self):
         """
-        Generate a context block for the Orchestrate tool if allowed.
+        Generate a context block for the Script tool if allowed.
 
-        Only returns content if ``allow_orchestration`` is enabled in the agent config.
+        Only returns content if ``allow_scripting`` is enabled in the agent config.
         """
 
         try:

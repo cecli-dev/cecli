@@ -547,3 +547,13 @@ def test_element_selector_round_trips_through_parse():
         Element(control_type="Pane"),
     ):
         parse(element.selector())
+
+
+def test_ax_prefixed_and_camel_case_roles_match_plain_selectors():
+    elements = [
+        Element(id=1, control_type="AXButton", name="Save"),
+        Element(id=2, control_type="MenuItem", name="Open"),
+    ]
+
+    assert [match.id for match in select(elements, "button")] == [1]
+    assert [match.id for match in select(elements, "menuitem")] == [2]

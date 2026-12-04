@@ -119,6 +119,7 @@ fn truncation_budgets_are_explicit_and_total_elements_is_accurate() {
             max_elements: None,
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         })
         .unwrap();
 
@@ -136,6 +137,7 @@ fn truncation_budgets_are_explicit_and_total_elements_is_accurate() {
             max_elements: Some(3),
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         })
         .unwrap();
 
@@ -152,6 +154,7 @@ fn truncation_budgets_are_explicit_and_total_elements_is_accurate() {
             max_elements: Some(2),
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         })
         .unwrap();
 
@@ -167,6 +170,7 @@ fn truncation_budgets_are_explicit_and_total_elements_is_accurate() {
             max_elements: Some(0),
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         })
         .unwrap();
 
@@ -284,6 +288,7 @@ fn unknown_targets_return_target_not_found() {
             max_elements: None,
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         })
         .unwrap_err();
     assert_eq!(window_error.kind, error_kind::TARGET_NOT_FOUND);
@@ -410,6 +415,7 @@ fn actionable_snapshot_prunes_anonymous_containers_and_renumbers() {
             max_elements: None,
             exclude_roles: Vec::new(),
             actionable: true,
+            collapse: false,
         })
         .unwrap();
 
@@ -452,6 +458,7 @@ fn snapshot_request() -> SnapshotRequest {
         max_elements: None,
         exclude_roles: Vec::new(),
         actionable: false,
+        collapse: false,
     }
 }
 

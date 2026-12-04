@@ -71,7 +71,7 @@ def test_snapshot_defaults_to_toon(fake_bridge, capsys):
     assert code == 0
     assert (
         "elements[4]{id,parent,depth,control_type,name,value,enabled,offscreen,"
-        "sensitive,bounds,center,scroll}:" in out
+        "sensitive,caps,bounds,center,scroll}:" in out
     )
     assert any(line.startswith("elements[4]{") for line in out.splitlines())
     assert "Button,Save" in out
@@ -668,6 +668,31 @@ def test_snapshot_omits_actionable_by_default(fake_bridge):
     assert "actionable" not in snapshots[-1]["body"]
 
 
+def test_snapshot_sends_collapse_when_asked(fake_bridge):
+    code = cli.main(["snapshot", "--window", "Excel", "--collapse"])
+
+    assert code == 0
+
+    snapshots = [
+        request for request in fake_bridge.requests if request["path"] == "/api/app/snapshot"
+    ]
+
+    assert snapshots[-1]["body"]["collapse"] is True
+    assert snapshots[-1]["body"]["actionable"] is True
+
+
+def test_snapshot_omits_collapse_by_default(fake_bridge):
+    code = cli.main(["snapshot", "--window", "Excel"])
+
+    assert code == 0
+
+    snapshots = [
+        request for request in fake_bridge.requests if request["path"] == "/api/app/snapshot"
+    ]
+
+    assert "collapse" not in snapshots[-1]["body"]
+
+
 def test_find_miss_renders_candidates(fake_bridge, capsys):
     fake_bridge.find_miss_error = True
 
@@ -893,7 +918,9 @@ def test_help_hides_the_one_shot_verbs_but_keeps_the_probes(capsys):
     assert "snapshot" in out
     assert "find" in out
     assert "state" in out
-    assert "{script,state,windows,doctor,help,recipes,snapshot,find,cell-at,screenshot}" in out
+    assert (
+        "{script,state,windows,doctor,help,recipes,snapshot,find,cell-at,screenshot,raise}" in out
+    )
     assert "Click an element or an explicit screen point." not in out
     assert "Write a value to an element." not in out
 

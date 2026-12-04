@@ -8,21 +8,15 @@ agent-config:
   # Creator runs unattended while building extensions; do not block on
   # command/tool confirmations that nobody is watching.
   skip_cli_confirmations: true
-  allow_orchestration: false
+  allow_scripting: false
   servers_includelist:
     - local
   tools_excludelist:
     - delegate
     - writefile
     - readfile
-    - orchestrate
+    - script
     - undochange
-    - gitbranch
-    - gitdiff
-    - gitlog
-    - gitremote
-    - gitshow
-    - gitstatus
     - searchfacts
     - replacefacts
 ---

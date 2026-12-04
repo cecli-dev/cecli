@@ -17,7 +17,7 @@ class Tool(BaseTool):
         "function": {
             "name": "UpdateTodoList",
             "description": (
-                "Maintain a todo list to plan and track multi-step work. Update it as"
+                "Maintain a todo list to plan and track phased, multi-step work. Update it as"
                 " tasks complete and mark the current task."
             ),
             "parameters": {

@@ -1030,6 +1030,7 @@ async def main_async(
             notification_bell=args.notification_bell,
             verbose=args.verbose,
             show_spinner=args.spinner,
+            render_markdown=args.markdown,
         )
 
     validate_tui_args(args)

@@ -66,6 +66,19 @@ sections:
     - For non-grid fields, prefer set_value on the named edit control.
     - When only keystrokes work, type_text escapes SendKeys metacharacters
     - and edit_text falls back to clipboard paste.
+  COM automation escape hatch:
+    - 'Charts, shapes, named ranges, and number formats may never appear in the'
+    - 'accessibility tree, or only after you select them. Use Excel''s COM object'
+    - 'model for those instead of guessing at grid coordinates.'
+    - 'app-harness stays platform-agnostic; invoke COM from the Shell tool (a'
+    - 'Windows Python with pywin32, or PowerShell), not from app-harness itself:'
+    - '$xl = New-Object -ComObject Excel.Application'
+    - '$ws = $xl.ActiveWorkbook.Worksheets(1)'
+    - '$chart = $ws.Shapes.AddChart2(-1, 51, 300, 20, 420, 260)'
+    - '$chart.Chart.SetSourceData($ws.Range("A1:D13"))'
+    - '$chart.Chart.HasTitle = $true'
+    - '$chart.Chart.ChartTitle.Text = "Monthly Sales"'
+    - 'COM is the reliable escape hatch for charting, formatting, and bulk edits.'
 gotchas:
   - Excel may show a Paste Options overlay after Ctrl+V; press ESC to dismiss
   - it before clicking another control.

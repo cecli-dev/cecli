@@ -140,7 +140,7 @@ impl Backend for AtspiBackend {
         let max_depth = request.max_depth.unwrap_or(DEFAULT_MAX_DEPTH);
         let max_elements = request.max_elements.unwrap_or(DEFAULT_MAX_ELEMENTS);
         let exclude_roles = normalize_roles(&request.exclude_roles);
-        let actionable = request.actionable;
+        let actionable = request.actionable || request.collapse;
 
         let budget = snapshot_budget();
         let deadline = Instant::now() + budget;
@@ -173,8 +173,10 @@ impl Backend for AtspiBackend {
         *lock(&self.last_snapshot) = Some(cache);
 
         if actionable {
-            crate::observe::apply_actionable(&mut snapshot);
+            crate::observe::apply_actionable(&mut snapshot, request.collapse);
         }
+
+        crate::observe::annotate_capabilities(&mut snapshot);
 
         Ok(snapshot)
     }
@@ -531,6 +533,7 @@ struct NodeFacts {
     value: Option<String>,
     enabled: bool,
     offscreen: bool,
+    focusable: bool,
     bounds: Option<Bounds>,
     patterns: Vec<String>,
     sensitive: bool,
@@ -967,6 +970,8 @@ fn element_record(
         offscreen: facts.offscreen,
         bounds: facts.bounds,
         patterns: facts.patterns,
+        verbs: Vec::new(),
+        focusable: facts.focusable,
         sensitive: facts.sensitive,
         scroll: facts.scroll,
         path: None,
@@ -1014,6 +1019,9 @@ async fn node_facts(
     let offscreen = states
         .map(|states| !states.contains(State::Showing) && !states.contains(State::Visible))
         .unwrap_or(false);
+    let focusable = states
+        .map(|states| states.contains(State::Focusable))
+        .unwrap_or(false);
 
     Ok(NodeFacts {
         control_type: role_to_control_type(&role_name),
@@ -1022,6 +1030,7 @@ async fn node_facts(
         value,
         enabled,
         offscreen,
+        focusable,
         bounds,
         patterns,
         sensitive,
@@ -3199,6 +3208,7 @@ mod tests {
                 max_elements: Some(200),
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .expect("snapshot");
 
@@ -3250,6 +3260,7 @@ mod tests {
             max_elements: Some(100),
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         }) else {
             eprintln!("skipping: snapshot failed");
             return;
@@ -3344,6 +3355,7 @@ mod tests {
             name: name.map(str::to_string),
             class_name: Some("push button".to_string()),
             value: value.map(str::to_string),
+            focusable: false,
             enabled,
             offscreen: false,
             bounds: None,

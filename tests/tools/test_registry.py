@@ -207,6 +207,27 @@ class TestToolRegistry:
         registry = ToolRegistry.build_registry({}, root=str(tmp_path))
         assert "custom_tool" in registry
 
+    def test_tool_name_alias_resolves_to_canonical(self):
+        """Deprecated tool names resolve through normalize_tool_name/get_tool."""
+        assert ToolRegistry.normalize_tool_name("Orchestrate") == "script"
+        assert ToolRegistry.normalize_tool_name("script") == "script"
+        assert ToolRegistry.get_tool("orchestrate") is ToolRegistry.get_tool("script")
+
+    def test_build_registry_normalizes_alias_in_includelist(self):
+        """tools_includelist accepts deprecated names for the canonical tool."""
+        registry = ToolRegistry.build_registry({"tools_includelist": ["orchestrate"]})
+
+        assert "script" in registry
+        assert "orchestrate" not in registry
+
+    def test_build_registry_normalizes_alias_in_excludelist(self):
+        """tools_excludelist accepts deprecated names for the canonical tool."""
+        registry = ToolRegistry.build_registry(
+            {"tools_includelist": ["script"], "tools_excludelist": ["orchestrate"]}
+        )
+
+        assert "script" not in registry
+
 
 if __name__ == "__main__":
     # Run tests if executed directly

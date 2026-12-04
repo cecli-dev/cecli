@@ -390,7 +390,13 @@ def print_windows(windows: list[Any]) -> None:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)))
 
 
-def print_snapshot(snapshot: Snapshot, elements: list[Element]) -> None:
+def print_snapshot(
+    snapshot: Snapshot,
+    elements: list[Element],
+    root: Element | None = None,
+) -> None:
+    """Render the element tree, re-basing indentation on ``root`` when given."""
+
     window = snapshot.window
 
     if window is not None:
@@ -398,8 +404,10 @@ def print_snapshot(snapshot: Snapshot, elements: list[Element]) -> None:
     else:
         print("window: <unknown>")
 
+    base_depth = root.depth if root is not None else 0
+
     for element in elements:
-        indent = "  " * max(0, element.depth)
+        indent = "  " * max(0, element.depth - base_depth)
         print(f"{indent}{element}")
 
     if not elements:

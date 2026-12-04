@@ -2735,6 +2735,7 @@ class Coder(metaclass=UsageMeta):
 
             if self.stream:
                 self.mdstream = True
+                self._markdown_renderer = None
             else:
                 self.mdstream = None
         else:
@@ -2795,6 +2796,7 @@ class Coder(metaclass=UsageMeta):
 
                     if not should_retry:
                         self.mdstream = None
+                        self._markdown_renderer = None
                         await self.check_and_open_urls(err, ex_info.description)
                         break
 
@@ -2835,16 +2837,20 @@ class Coder(metaclass=UsageMeta):
                 except Exception as err:
                     self.error_code = 1
                     self.mdstream = None
+                    self._markdown_renderer = None
                     lines = traceback.format_exception(type(err), err, err.__traceback__)
                     self.io.tool_warning("".join(lines))
                     self.io.tool_error(str(err))
                     return
         finally:
             if self.mdstream:
-                content_to_show = (
-                    "" if self.tui and self.tui() else self.live_incremental_response(True)
-                )
-                self.stream_wrapper(content_to_show, final=True)
+                if self.markdown_output_enabled():
+                    self.update_markdown_stream(final=True)
+                else:
+                    content_to_show = (
+                        "" if self.tui and self.tui() else self.live_incremental_response(True)
+                    )
+                    self.stream_wrapper(content_to_show, final=True)
             self.mdstream = None
 
             # Ensure any waiting spinner is stopped
@@ -4100,8 +4106,7 @@ class Coder(metaclass=UsageMeta):
                             and not self.ended_reasoning_content
                         ):
                             if not self.got_reasoning_content:
-                                text += f"<{REASONING_TAG}>\n\n"
-
+                                text += f"<{self.reasoning_tag_name}>\n\n"
                             text += reasoning_content
                             self.got_reasoning_content = True
                             if self.is_meaningful_reasoning(reasoning_content):
@@ -4121,9 +4126,12 @@ class Coder(metaclass=UsageMeta):
                     content_detector.push(text)
 
                 if self.show_pretty():
-                    # Use simplified streaming - just call the method with full content
-                    content_to_show = self.live_incremental_response(False)
-                    self.stream_wrapper(content_to_show, final=False)
+                    if self.markdown_output_enabled():
+                        self.update_markdown_stream(final=False)
+                    else:
+                        # Use simplified streaming - just call the method with full content
+                        content_to_show = self.live_incremental_response(False)
+                        self.stream_wrapper(content_to_show, final=False)
                 elif text:
                     # Apply reasoning tag formatting for non-pretty output
                     if nested.getter(self.args, "show_thinking"):
@@ -4172,8 +4180,12 @@ class Coder(metaclass=UsageMeta):
             and not self.ended_reasoning_content
         ):
             self.partial_response_content += f"\n\n</{self.reasoning_tag_name}>\n\n"
-            content_to_show = self.live_incremental_response(False)
-            self.stream_wrapper(content_to_show, final=False)
+
+            if self.markdown_output_enabled():
+                self.update_markdown_stream(final=False)
+            else:
+                content_to_show = self.live_incremental_response(False)
+                self.stream_wrapper(content_to_show, final=False)
 
         # The stream ran to completion without tripping the detector, so bleed the
         # relaxations back toward the configured limits.
@@ -4477,6 +4489,37 @@ class Coder(metaclass=UsageMeta):
             self._streaming_buffer_length = 0
             self.io.reset_streaming_response()
             return show_resp
+
+    def markdown_output_enabled(self):
+        """Return True when assistant output should be rendered as markdown."""
+
+        if self.tui and self.tui():
+            return False
+
+        return bool(getattr(self.io, "render_markdown_enabled", False))
+
+    def update_markdown_stream(self, final):
+        """Render the accumulated response through the streaming markdown renderer."""
+
+        show_resp = self.render_incremental_response(final)
+
+        if nested.getter(self.args, "show_thinking"):
+            show_resp = replace_reasoning_tags(show_resp, self.reasoning_tag_name)
+
+        renderer = getattr(self, "_markdown_renderer", None)
+
+        if renderer is None:
+            if not show_resp.strip():
+                return
+
+            self.io.stop_spinner()
+            renderer = self.io.get_assistant_mdstream()
+            self._markdown_renderer = renderer
+
+        renderer.update(show_resp, final=final)
+
+        if final:
+            self._markdown_renderer = None
 
     def render_incremental_response(self, final):
         # Just return the current content - the streaming logic will handle incremental updates

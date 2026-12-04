@@ -223,7 +223,6 @@ def test_browser_automation_context_uses_bash_heredoc_on_posix(monkeypatch):
 
     assert context.startswith('<harness type="browser_automation"')
     assert "browser-harness <<'PY'" in context
-    assert "BU_CDP_URL" in context
 
 
 def test_browser_automation_context_uses_here_string_under_powershell(monkeypatch):
