@@ -27,6 +27,9 @@ class HookIntegrationBase:
         metadata = {
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
             "coder_type": coder.__class__.__name__,
+            # Anthropic SessionStart source; cecli start hooks always fire
+            # at session startup.
+            "source": "startup",
         }
         return await manager.call_hooks(HookType.START.value, coder, metadata)
 
