@@ -98,6 +98,7 @@ pub struct ElementSeed {
     pub offscreen: bool,
     pub bounds: Option<ElementBounds>,
     pub patterns: Vec<String>,
+    pub focusable: bool,
     pub sensitive: bool,
     pub scroll: Option<ElementScroll>,
 }
@@ -117,6 +118,7 @@ impl ElementSeed {
             offscreen: false,
             bounds: None,
             patterns: Vec::new(),
+            focusable: false,
             sensitive: false,
             scroll: None,
         }
@@ -144,6 +146,7 @@ pub struct ElementNode {
     pub offscreen: bool,
     pub bounds: Option<ElementBounds>,
     pub patterns: Vec<String>,
+    pub focusable: bool,
     pub sensitive: bool,
     pub scroll: Option<ElementScroll>,
 }
@@ -302,6 +305,7 @@ fn node_from(seed: ElementSeed, id: u32, parent: Option<u32>, depth: u32) -> Ele
         offscreen: seed.offscreen,
         bounds: seed.bounds,
         patterns: seed.patterns,
+        focusable: seed.focusable,
         scroll: seed.scroll,
         sensitive,
     };

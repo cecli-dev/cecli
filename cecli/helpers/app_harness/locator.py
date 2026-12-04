@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from .constants import DEFAULT_LOCATOR_LIMIT, LOCATOR_POLL_SECONDS, TARGET_MISSING_KINDS
-from .models import ActionResult, Element
+from .models import ActionResult, Element, normalize_role
 
 if TYPE_CHECKING:
     from .client import AppHarnessError
@@ -73,8 +73,8 @@ class AttributeMatcher:
             return bool(getattr(element, self.name)) is (self.value == "true")
 
         if self.name == "role":
-            actual = _normalize_role(element.control_type or "")
-            expected = _normalize_role(self.value)
+            actual = normalize_role(element.control_type or "")
+            expected = normalize_role(self.value)
         else:
             actual = _element_string(element, self.name)
             expected = self.value
@@ -105,7 +105,7 @@ class CompoundSelector:
         """
 
         if self.role is not None and self.role != "*":
-            if _normalize_role(self.role) != _normalize_role(element.control_type or ""):
+            if normalize_role(self.role) != normalize_role(element.control_type or ""):
                 return False
 
         return all(matcher.matches(element) for matcher in self.attributes)
@@ -923,10 +923,6 @@ def _unescape(value: str) -> str:
         index += 1
 
     return "".join(characters)
-
-
-def _normalize_role(role: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", role.casefold())
 
 
 def _element_string(element: Element, name: str) -> str:

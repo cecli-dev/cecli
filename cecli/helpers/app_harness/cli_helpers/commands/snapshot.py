@@ -25,6 +25,7 @@ def run(args: argparse.Namespace) -> int:
         args.max_elements,
         args.exclude_role,
         actionable=args.actionable,
+        collapse=args.collapse,
     )
     root, error = _resolve_root(snapshot, args.root)
 
@@ -88,6 +89,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--actionable",
         action="store_true",
         help="Prune anonymous containers and reparent their children.",
+    )
+    parser.add_argument(
+        "--collapse",
+        action="store_true",
+        help="With --actionable, collapse single-child non-landmark wrappers.",
     )
     parser.add_argument(
         "--format",

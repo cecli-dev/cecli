@@ -7,8 +7,19 @@ optional data and older bridges answer with a subset of the fields.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+_VERB_CODES = {
+    "invoke": "i",
+    "toggle": "t",
+    "select": "s",
+    "expand": "e",
+    "set_text": "v",
+    "set_range": "r",
+    "scroll": "c",
+}
 
 
 @dataclass(frozen=True)
@@ -169,6 +180,8 @@ class Element:
     offscreen: bool = False
     bounds: Rect | None = None
     patterns: list[str] = field(default_factory=list)
+    verbs: list[str] = field(default_factory=list)
+    focusable: bool = False
     sensitive: bool = False
     depth: int = 0
     parent: int | None = None
@@ -192,6 +205,8 @@ class Element:
             offscreen=_as_bool(data.get("offscreen")),
             bounds=_as_rect(data.get("bounds")),
             patterns=_as_str_list(data.get("patterns")),
+            verbs=_as_str_list(data.get("verbs")),
+            focusable=_as_bool(data.get("focusable")),
             sensitive=_as_bool(data.get("sensitive")),
             depth=_as_int(data.get("depth")),
             parent=_as_optional_int(data.get("parent")),
@@ -204,6 +219,19 @@ class Element:
         """Alias for :attr:`control_type` used by selector arguments."""
 
         return self.control_type
+
+    @property
+    def caps(self) -> str:
+        """Compact capability flags for the lean record.
+
+        ``F`` marks a focusable control, then one letter per canonical verb:
+        ``i`` invoke, ``t`` toggle, ``s`` select, ``e`` expand, ``v`` set_text,
+        ``r`` set_range, ``c`` scroll.
+        """
+
+        codes = "".join(code for verb, code in _VERB_CODES.items() if verb in self.verbs)
+
+        return ("F" if self.focusable else "") + codes
 
     def bind(self, client: Any, window: Any) -> Element:
         """Attach the client and window used by action methods."""
@@ -366,7 +394,7 @@ class Element:
 
         A lean record keeps only what is needed to choose and drive a control:
         identity, tree position, role, label, value, state flags and compact
-        geometry strings. Runtime ids and pattern lists stay behind
+        geometry strings and capability verbs. Runtime ids and raw pattern lists stay behind
         ``--verbose``.
         """
 
@@ -385,6 +413,7 @@ class Element:
             "enabled": data["enabled"],
             "offscreen": data["offscreen"],
             "sensitive": data["sensitive"],
+            "caps": self.caps,
             "bounds": _format_bounds(self.bounds),
             "center": _format_point(self.center),
             "scroll": _format_scroll(self.scroll),
@@ -906,7 +935,18 @@ def _as_element(data: Any) -> Element:
 
 
 def _matches_role(control_type: str, role: str) -> bool:
-    return control_type.strip().lower() == role.strip().lower()
+    return normalize_role(control_type) == normalize_role(role)
+
+
+def normalize_role(value: str) -> str:
+    """Normalize a control type or role name for comparison."""
+
+    lowered = value.strip().casefold()
+
+    if lowered.startswith("ax"):
+        lowered = lowered[2:]
+
+    return re.sub(r"[^a-z0-9]", "", lowered)
 
 
 def error_details(value: Any) -> dict[str, Any] | None:

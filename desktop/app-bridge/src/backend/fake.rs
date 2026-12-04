@@ -274,9 +274,11 @@ impl Backend for FakeBackend {
 
         let mut snapshot = build_snapshot(window, elements, max_depth, max_elements);
 
-        if request.actionable {
-            crate::observe::apply_actionable(&mut snapshot);
+        if request.actionable || request.collapse {
+            crate::observe::apply_actionable(&mut snapshot, request.collapse);
         }
+
+        crate::observe::annotate_capabilities(&mut snapshot);
 
         Ok(snapshot)
     }
@@ -581,6 +583,8 @@ impl FakeBackend {
                 patterns: Vec::new(),
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
+                focusable: false,
                 scroll: None,
             },
             ElementRecord {
@@ -604,6 +608,8 @@ impl FakeBackend {
                 patterns: vec!["Scroll".to_string()],
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
+                focusable: false,
                 scroll: Some(ScrollState {
                     horizontal_percent: Some(0.0),
                     vertical_percent: Some(0.0),
@@ -621,6 +627,7 @@ impl FakeBackend {
                 control_type: "Edit".to_string(),
                 name: Some("Text Editor".to_string()),
                 automation_id: Some("edit".to_string()),
+                focusable: true,
                 class_name: Some("Edit".to_string()),
                 value: state.values.get(&TEXT_EDITOR_ID).cloned(),
                 enabled: is_enabled(TEXT_EDITOR_ID),
@@ -638,6 +645,7 @@ impl FakeBackend {
                 ],
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
                 scroll: None,
             },
             ElementRecord {
@@ -648,6 +656,7 @@ impl FakeBackend {
                 control_type: "Button".to_string(),
                 name: Some("Save".to_string()),
                 automation_id: Some("save".to_string()),
+                focusable: true,
                 class_name: Some("Button".to_string()),
                 value: None,
                 enabled: is_enabled(SAVE_BUTTON_ID),
@@ -661,6 +670,7 @@ impl FakeBackend {
                 patterns: vec!["Invoke".to_string()],
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
                 scroll: None,
             },
             ElementRecord {
@@ -671,6 +681,7 @@ impl FakeBackend {
                 control_type: "Button".to_string(),
                 name: Some("Delete".to_string()),
                 automation_id: Some("delete".to_string()),
+                focusable: true,
                 class_name: Some("Button".to_string()),
                 value: None,
                 enabled: is_enabled(DELETE_BUTTON_ID),
@@ -684,6 +695,7 @@ impl FakeBackend {
                 patterns: vec!["Invoke".to_string()],
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
                 scroll: None,
             },
             ElementRecord {
@@ -694,6 +706,7 @@ impl FakeBackend {
                 control_type: "Edit".to_string(),
                 name: Some("Password".to_string()),
                 automation_id: Some("password".to_string()),
+                focusable: true,
                 class_name: Some("Edit".to_string()),
                 value: None,
                 enabled: is_enabled(PASSWORD_EDIT_ID),
@@ -707,6 +720,7 @@ impl FakeBackend {
                 patterns: vec!["Text".to_string()],
                 sensitive: true,
                 path: None,
+                verbs: Vec::new(),
                 scroll: None,
             },
             ElementRecord {
@@ -717,6 +731,7 @@ impl FakeBackend {
                 control_type: "CheckBox".to_string(),
                 name: Some("Agree".to_string()),
                 automation_id: Some("agree".to_string()),
+                focusable: true,
                 class_name: Some("CheckBox".to_string()),
                 value: Some(
                     state
@@ -737,6 +752,7 @@ impl FakeBackend {
                 patterns: vec!["Toggle".to_string()],
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
                 scroll: None,
             },
             ElementRecord {
@@ -755,6 +771,8 @@ impl FakeBackend {
                 patterns: Vec::new(),
                 sensitive: false,
                 path: None,
+                verbs: Vec::new(),
+                focusable: false,
                 scroll: None,
             },
         ]
@@ -997,6 +1015,7 @@ mod tests {
             max_elements: None,
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         }
     }
 
@@ -1044,6 +1063,7 @@ mod tests {
                     max_elements: None,
                     exclude_roles: Vec::new(),
                     actionable: false,
+                    collapse: false,
                 })
                 .unwrap_or_else(|error| panic!("query '{query}' failed: {error}"));
 
@@ -1062,6 +1082,7 @@ mod tests {
                 max_elements: None,
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .unwrap();
         assert!(hidden.window.offscreen);
@@ -1073,6 +1094,7 @@ mod tests {
                 max_elements: None,
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .unwrap();
         assert!(!disabled.window.enabled);
@@ -1088,6 +1110,7 @@ mod tests {
                 max_elements: None,
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .unwrap_err();
 
@@ -1129,6 +1152,7 @@ mod tests {
                 max_elements: None,
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .unwrap();
 
@@ -1144,6 +1168,7 @@ mod tests {
                 max_elements: Some(2),
                 exclude_roles: Vec::new(),
                 actionable: false,
+                collapse: false,
             })
             .unwrap();
 
@@ -1153,6 +1178,26 @@ mod tests {
         assert_eq!(by_elements.max_elements, 2);
         assert_eq!(by_elements.elements[0].id, 0);
         assert_eq!(by_elements.elements[1].id, 1);
+    }
+
+    #[test]
+    fn collapse_without_actionable_still_prunes() {
+        let backend = FakeBackend::ready();
+        let mut request = snapshot_request();
+        request.collapse = true;
+
+        let collapsed = backend.snapshot(&request).unwrap();
+        let actionable = backend
+            .snapshot(&SnapshotRequest {
+                actionable: true,
+                collapse: true,
+                ..snapshot_request()
+            })
+            .unwrap();
+
+        assert!(collapsed.elements.len() < ELEMENT_COUNT as usize);
+        assert_eq!(collapsed.elements.len(), actionable.elements.len());
+        assert_eq!(collapsed.truncated_by.as_deref(), Some("actionable"));
     }
 
     #[test]

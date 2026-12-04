@@ -83,6 +83,8 @@ HIDDEN_COMMANDS = (
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the app-harness command and return a process exit code."""
 
+    _configure_stdio()
+
     args: argparse.Namespace | None = None
 
     try:
@@ -240,8 +242,11 @@ def _script_namespace(
         max_depth: int | None = None,
         max_elements: int | None = None,
         actionable: bool = False,
+        collapse: bool = False,
     ) -> Snapshot:
-        return client.snapshot(window_for(window), max_depth, max_elements, actionable=actionable)
+        return client.snapshot(
+            window_for(window), max_depth, max_elements, actionable=actionable, collapse=collapse
+        )
 
     def invoke(
         window: str | None = None,
@@ -729,6 +734,21 @@ def _first_positional(tokens: list[str]) -> int | None:
         return index
 
     return None
+
+
+def _configure_stdio() -> None:
+    """Force UTF-8 output; Windows consoles default to cp1252."""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+
+        if not callable(reconfigure):
+            continue
+
+        try:
+            reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
 
 
 if __name__ == "__main__":

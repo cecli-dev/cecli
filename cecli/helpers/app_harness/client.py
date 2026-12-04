@@ -241,14 +241,17 @@ class AppClient:
         max_elements: int | None = None,
         exclude_roles: Sequence[str] | None = None,
         actionable: bool = False,
+        collapse: bool = False,
     ) -> Snapshot:
         """Return the accessibility tree for ``window``.
 
         ``actionable`` asks the bridge to prune anonymous containers and reparent
         their kept children, which shrinks the tree at the cost of new ids.
+        ``collapse`` also removes single-child wrapper nodes that are neither
+        landmarks nor actionable.
         """
 
-        key = _snapshot_key(window, max_depth, max_elements, exclude_roles, actionable)
+        key = _snapshot_key(window, max_depth, max_elements, exclude_roles, actionable, collapse)
 
         if self._snapshot_cache is not None and key in self._snapshot_cache:
             return self._snapshot_cache[key]
@@ -261,8 +264,11 @@ class AppClient:
         if exclude_roles:
             payload["exclude_roles"] = list(exclude_roles)
 
-        if actionable:
+        if actionable or collapse:
             payload["actionable"] = True
+
+        if collapse:
+            payload["collapse"] = True
 
         snapshot = Snapshot.from_dict(
             self._request("POST", "/api/app/snapshot", payload),
@@ -1504,8 +1510,16 @@ def _snapshot_key(
     max_elements: int | None,
     exclude_roles: Sequence[str] | None,
     actionable: bool,
+    collapse: bool = False,
 ) -> tuple[Any, ...]:
-    return (window, max_depth, max_elements, tuple(exclude_roles or ()), bool(actionable))
+    return (
+        window,
+        max_depth,
+        max_elements,
+        tuple(exclude_roles or ()),
+        bool(actionable or collapse),
+        bool(collapse),
+    )
 
 
 def _target_for(element: Element) -> dict[str, Any]:

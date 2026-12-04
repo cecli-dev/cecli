@@ -38,9 +38,10 @@ def test_lean_element_geometry_keeps_tabular_form() -> None:
     ]
 
     assert toon.encode({"elements": rows}) == (
-        "elements[2]{id,parent,depth,control_type,name,value,enabled,offscreen,sensitive,bounds,center,scroll}:\n"
-        '  1,null,0,Button,Save,null,true,false,false,"300,20,80,24","340,32",null\n'
-        "  2,null,0,Edit,Name,null,true,false,false,null,null,null"
+        "elements[2]{id,parent,depth,control_type,name,value,enabled,offscreen,sensitive,"
+        "caps,bounds,center,scroll}:\n"
+        '  1,null,0,Button,Save,null,true,false,false,"","300,20,80,24","340,32",null\n'
+        '  2,null,0,Edit,Name,null,true,false,false,"",null,null,null'
     )
 
 
