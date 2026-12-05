@@ -125,18 +125,26 @@ def reload_skills(coder, config=None) -> list:
 
 def reload_hooks(coder, config=None) -> list:
     """Reload hooks from disk and re-apply config-supplied hook definitions."""
+    from cecli.hooks import HookService
+
     config = config if config is not None else read_merged_config(coder)
     hooks_config = config.get("hooks")
 
     messages = []
+    loaded_names = []
+    diagnostics = []
+
     for item in _iter_coders(coder):
         try:
-            from cecli.hooks import HookService
-
             registry = HookService.get_registry(item)
-            registry.reload_hooks()
+            default_loaded = registry.reload_hooks()
+
+            for hook_name in default_loaded:
+                if hook_name not in loaded_names:
+                    loaded_names.append(hook_name)
 
             payload = hooks_config
+
             if payload is None:
                 args = getattr(item, "args", None)
                 payload = getattr(args, "hooks", None)
@@ -145,12 +153,25 @@ def reload_hooks(coder, config=None) -> list:
                 payload = json.dumps(payload)
 
             if isinstance(payload, str) and payload.strip():
-                registry.load_hooks_from_json(payload)
+                config_loaded = registry.load_hooks_from_json(payload)
+
+                for hook_name in config_loaded:
+                    if hook_name not in loaded_names:
+                        loaded_names.append(hook_name)
+
+            for diag in getattr(registry, "diagnostics", ()):
+                if diag not in diagnostics:
+                    diagnostics.append(diag)
         except Exception as exc:
             messages.append(f"Hooks reload failed: {exc}")
 
-    if not messages:
-        messages.append("Hooks reloaded")
+    for diag in diagnostics:
+        messages.append(f"Hook loader warning: {diag}")
+
+    if loaded_names:
+        messages.append(f"Hooks reloaded ({len(loaded_names)}): {', '.join(loaded_names)}")
+    elif not messages:
+        messages.append("Hooks reloaded (0 loaded)")
 
     return messages
 
