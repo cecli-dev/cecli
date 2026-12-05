@@ -1,0 +1,39 @@
+{
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo unknown-event"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "https://example.com/hook"
+          },
+          {
+            "type": "command",
+            "command": ""
+          },
+          {
+            "type": "command"
+          },
+          "not-a-dict",
+          {
+            "type": "command",
+            "command": "echo valid-one"
+          }
+        ]
+      },
+      "not-a-group"
+    ],
+    "SessionEnd": "not-a-list"
+  }
+}
