@@ -65,6 +65,7 @@ def load_workflows(
     config_arg: Optional[str] = None,
     merged_config: Optional[Dict[str, Any]] = None,
     git_root: Optional[Any] = None,
+    include_defaults: bool = True,
 ) -> List[WorkflowConfig]:
     """Load every workflow definition visible to this session.
 
@@ -73,7 +74,9 @@ def load_workflows(
     """
     configs: List[WorkflowConfig] = []
 
-    for raw, path, label in resolve_workflow_configs(config_arg, merged_config, git_root):
+    for raw, path, label in resolve_workflow_configs(
+        config_arg, merged_config, git_root, include_defaults=include_defaults
+    ):
         wf = _build(raw, path, label)
         if wf is not None:
             configs.append(wf)
@@ -86,6 +89,7 @@ def resolve_workflow_configs(
     config_arg: Optional[str] = None,
     merged_config: Optional[Dict[str, Any]] = None,
     git_root: Optional[Any] = None,
+    include_defaults: bool = True,
 ) -> List[_Discovered]:
     """Return ``(raw mapping, source path, source label)`` in precedence order.
 
@@ -106,6 +110,9 @@ def resolve_workflow_configs(
 
     ordered += _entries_from_home()
     ordered += _entries_from_home_agents()
+
+    if include_defaults:
+        ordered += _entries_from_defaults()
 
     return _dedupe(ordered)
 
@@ -135,7 +142,7 @@ def validate_workflow_config(wf: WorkflowConfig, raw: Optional[Dict[str, Any]] =
 
     if raw_tasks is not None and not isinstance(raw_tasks, (list, tuple)):
         raise ValueError(f"{where}: 'tasks' must be a list of task mappings")
-    if not wf.tasks:
+    if not wf.tasks and wf.enabled:
         raise ValueError(f"{where}: 'tasks' must contain at least one task")
     for index, task in enumerate(wf.tasks):
         warnings += _validate_task(task, index, where, norm_tasks=norm.get("tasks"))
@@ -153,6 +160,13 @@ def validate_workflow_config(wf: WorkflowConfig, raw: Optional[Dict[str, Any]] =
         raise ValueError(
             f"{where}: 'on_failure' must be one of {ON_FAILURE_MODES}, got {wf.on_failure!r}"
         )
+
+    if (
+        wf.preflight is not None
+        and not isinstance(wf.preflight, str)
+        and not callable(wf.preflight)
+    ):
+        raise ValueError(f"{where}: 'preflight' must be a string or callable")
 
     if norm.get("hooks") is not None and not isinstance(norm["hooks"], dict):
         warnings.append("'hooks' is not a mapping and was ignored")
@@ -239,6 +253,10 @@ def _validate_task(task: TaskConfig, index: int, where: str, norm_tasks: Any = N
                 warnings.append(f"tasks[{index}] unknown key(s) ignored: {', '.join(unknown)}")
             if entry.get("name") is not None and not str(entry["name"]).strip():
                 warnings.append(f"tasks[{index}] 'name' is empty and was ignored")
+
+            pre_run = entry.get("pre_run")
+            if pre_run is not None and not isinstance(pre_run, str) and not callable(pre_run):
+                raise ValueError(f"{label}: 'pre_run' must be a string or callable")
 
             post_run = entry.get("post_run")
             if post_run is not None and not isinstance(post_run, str) and not callable(post_run):
@@ -446,3 +464,29 @@ def _parse_workflow_string(config_arg: str) -> Optional[Any]:
 def _display(path: Optional[str], label: str = "") -> str:
     """Human-readable origin for messages: the file if we have one, else a label."""
     return path or label or "inline config"
+
+
+def _entries_from_defaults() -> List[_Discovered]:
+    """Resolve bundled default ``*.yml`` / ``*.yaml`` workflows in filename order."""
+    from importlib.resources import files
+
+    try:
+        directory = files("cecli.helpers.workflows.defaults")
+    except Exception as exc:
+        logger.warning("could not locate bundled default workflows: %s", exc)
+        return []
+
+    ordered: List[_Discovered] = []
+    for entry in sorted(directory.iterdir(), key=lambda item: item.name):
+        if not entry.name.endswith((".yml", ".yaml")):
+            continue
+
+        try:
+            loaded = yaml.safe_load(entry.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("skipping unreadable default workflow %s: %s", entry.name, exc)
+            continue
+
+        ordered += _entries(loaded, None, "default")
+
+    return ordered

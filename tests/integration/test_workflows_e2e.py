@@ -289,6 +289,7 @@ def _isolate_fs(tmp_path, monkeypatch):
     repo.mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.chdir(repo)
+    monkeypatch.setattr("cecli.helpers.workflows.config._entries_from_defaults", lambda: [])
 
     return home, repo
 

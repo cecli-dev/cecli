@@ -33,10 +33,12 @@ _TOOL_KINDS = {
     "grep": "search",
     "explorecode": "search",
     "searchfacts": "search",
+    "samplefacts": "search",
     "writefile": "edit",
     "manageextensions": "edit",
     "undochange": "edit",
     "replacefacts": "edit",
+    "injectmemory": "edit",
     # Not "execute": Zed treats execute calls as live terminals and hides its
     # progress spinner while one runs, but cecli runs commands itself
     "shell": "other",

@@ -2,16 +2,26 @@ import difflib
 import fnmatch
 import os
 import re
+import sqlite3
 import threading
+import uuid
 import warnings
 from collections import Counter
 from pathlib import Path
+from typing import Optional
 from urllib.parse import unquote, urlparse
 
 import importlib_resources
 
 from cecli import __version__, utils
 from cecli.help_pats import exclude_website_pats
+from cecli.helpers.embeddings import (
+    EMBEDDING_DIM,
+    embed_text,
+    embed_texts,
+    load_sqlite_vec,
+    serialize_f32,
+)
 
 warnings.simplefilter("ignore", category=FutureWarning)
 
@@ -20,7 +30,7 @@ os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 os.environ["HF_DATASETS_DISABLE_PROGRESS_BARS"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "true"
 
-_HELP_INDEX_SCHEMA = "chunks-v1"
+_HELP_INDEX_SCHEMA = "v3-sqlite-vec"
 _HELP_INDEX_LOCK = threading.Lock()
 _help_index_cache = {}
 _CHUNK_CHARS = 1000
@@ -44,21 +54,11 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 async def install_help_extra(io):
-    """Ensure the local chromadb backend is installed for interactive /help.
-
-    The previous dependency chain (``llama_index.embeddings.huggingface`` ->
-    ``sentence_transformers`` -> ``datasets``) crashed on the WSL2 + OpenSSL 3.5 +
-    Python 3.14 lazy-init flake and on a ``datasets`` circular import. Chroma's
-    default ONNX embedding needs neither, so it is what ``Help`` uses.
-    """
-    pip_install_cmd = [
-        "cecli-dev[help]",
-        "--extra-index-url",
-        "https://download.pytorch.org/whl/cpu",
-    ]
+    """Ensure the local sqlite-vec backend is installed for interactive /help."""
+    pip_install_cmd = ["cecli-dev[help]"]
     return await utils.check_pip_install_extra(
         io,
-        "chromadb",
+        "sqlite_vec",
         "To use interactive /help you need to install the help extras",
         pip_install_cmd,
     )
@@ -109,61 +109,386 @@ def fname_to_url(filepath):
     return ""
 
 
-def get_index(coder=None):
-    """Build a local chromadb vector index over the bundled help docs.
+class SQLiteHelpIndex:
+    """SQLite FTS5 + sqlite-vec hybrid RRF index over bundled help docs.
 
-    Docs are split into heading-aligned chunks so the default ONNX embedding
-    can represent each retrieved section instead of only the first few hundred
-    tokens of an entire page. The collection is cached per process so repeated
-    ``/help`` questions do not rebuild the client or reload the embedding model.
+    Stores heading-aligned markdown chunks in ``help_chunks``, keeps an
+    external-content FTS5 table (``help_fts``) synchronized via triggers, and
+    optionally stores 384-dim cosine embeddings in a ``vec0`` table
+    (``help_vec``) when ``sqlite-vec`` and the ONNX embedder are available.
+    Queries fuse FTS5 BM25 ranks and vector KNN ranks via Reciprocal Rank
+    Fusion in a single SQL CTE, falling back transparently to FTS5-only when
+    vector search is unavailable.
     """
-    import chromadb
-    from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
-    dname = Path.home() / ".cecli" / "caches" / f"help.{__version__}.{_HELP_INDEX_SCHEMA}"
-    dname.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path, build_if_empty: bool = True):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=30.0,
+            check_same_thread=False,
+        )
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA busy_timeout=15000;")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._has_vec = load_sqlite_vec(self._conn)
+        self._init_schema()
 
-    cache_key = str(dname)
+        if build_if_empty and self.count() == 0:
+            self._build_from_package_docs()
+
+    def count(self) -> int:
+        """Return the total number of indexed help chunks."""
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM help_chunks").fetchone()
+            return int(row[0]) if row else 0
+
+    def add_chunks(self, ids: list[str], documents: list[str], metadatas: list[dict]) -> None:
+        """Insert document chunks into SQLite and embed them when available."""
+        if not ids:
+            return
+
+        embeddings = embed_texts(documents) if self._has_vec else None
+
+        with self._lock:
+            rowids = []
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for chunk_id, document, metadata in zip(ids, documents, metadatas):
+                    meta = metadata or {}
+                    if self._has_vec:
+                        self._conn.execute(
+                            "DELETE FROM help_vec WHERE chunk_rowid IN ("
+                            "SELECT rowid FROM help_chunks WHERE chunk_id = ?"
+                            ")",
+                            (chunk_id,),
+                        )
+
+                    cur = self._conn.execute(
+                        "INSERT OR REPLACE INTO help_chunks("
+                        "chunk_id, document, filename, url, chunk_index"
+                        ") VALUES (?, ?, ?, ?, ?)",
+                        (
+                            chunk_id,
+                            document,
+                            str(meta.get("filename", "")),
+                            str(meta.get("url", "")),
+                            int(meta.get("chunk", 0)),
+                        ),
+                    )
+                    rowids.append(cur.lastrowid)
+
+                if self._has_vec and embeddings is not None and len(embeddings) == len(rowids):
+                    vec_rows = [
+                        (rowid, serialize_f32(vec))
+                        for rowid, vec in zip(rowids, embeddings)
+                        if vec is not None
+                    ]
+                    if vec_rows:
+                        self._conn.executemany(
+                            "INSERT INTO help_vec(chunk_rowid, embedding) VALUES (?, ?)",
+                            vec_rows,
+                        )
+
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def query(
+        self,
+        query_texts: list[str],
+        n_results: int = 10,
+        include: Optional[list[str]] = None,
+    ) -> dict:
+        """Run hybrid FTS5 + sqlite-vec RRF search for each query text.
+
+        Returns a dictionary with ``ids``, ``documents``, ``metadatas``, and
+        ``distances`` lists matching the shape expected by :meth:`Help.retrieve`.
+        """
+        limit = max(1, int(n_results))
+        all_ids = []
+        all_documents = []
+        all_metadatas = []
+        all_distances = []
+
+        for query_text in query_texts:
+            rows = self._query_single(query_text or "", limit)
+            ids = []
+            documents = []
+            metadatas = []
+            distances = []
+
+            for chunk_id, document, filename, url, chunk_index, distance in rows:
+                ids.append(chunk_id)
+                documents.append(document)
+                metadatas.append(dict(filename=filename, url=url, chunk=chunk_index))
+                distances.append(float(distance))
+
+            all_ids.append(ids)
+            all_documents.append(documents)
+            all_metadatas.append(metadatas)
+            all_distances.append(distances)
+
+        return {
+            "ids": all_ids,
+            "documents": all_documents,
+            "metadatas": all_metadatas,
+            "distances": all_distances,
+        }
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            with self._conn:
+                self._conn.execute("""
+                    CREATE TABLE IF NOT EXISTS help_chunks(
+                        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+                        chunk_id TEXT UNIQUE NOT NULL,
+                        document TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        chunk_index INTEGER NOT NULL
+                    )
+                    """)
+                self._conn.execute("""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS help_fts USING fts5(
+                        document,
+                        filename,
+                        content='help_chunks',
+                        content_rowid='rowid',
+                        tokenize='porter unicode61'
+                    )
+                    """)
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS help_chunks_ai
+                    AFTER INSERT ON help_chunks BEGIN
+                        INSERT INTO help_fts(rowid, document, filename)
+                        VALUES (new.rowid, new.document, new.filename);
+                    END
+                    """)
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS help_chunks_ad
+                    AFTER DELETE ON help_chunks BEGIN
+                        INSERT INTO help_fts(help_fts, rowid, document, filename)
+                        VALUES ('delete', old.rowid, old.document, old.filename);
+                    END
+                    """)
+                self._conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS help_chunks_au
+                    AFTER UPDATE ON help_chunks BEGIN
+                        INSERT INTO help_fts(help_fts, rowid, document, filename)
+                        VALUES ('delete', old.rowid, old.document, old.filename);
+                        INSERT INTO help_fts(rowid, document, filename)
+                        VALUES (new.rowid, new.document, new.filename);
+                    END
+                    """)
+                if self._has_vec:
+                    self._conn.execute(f"""
+                        CREATE VIRTUAL TABLE IF NOT EXISTS help_vec USING vec0(
+                            chunk_rowid INTEGER PRIMARY KEY,
+                            embedding float[{EMBEDDING_DIM}] distance_metric=cosine
+                        )
+                        """)
+
+    def _build_from_package_docs(self) -> None:
+        documents = []
+        ids = []
+        metadatas = []
+
+        for fname in get_package_files():
+            fname = Path(fname)
+            if any(fname.match(pat) for pat in exclude_website_pats):
+                continue
+
+            text = fname.read_text(encoding="utf-8")
+            url = fname_to_url(str(fname))
+
+            for chunk_index, chunk in enumerate(_chunk_document(text)):
+                documents.append(chunk)
+                ids.append(f"{fname}#{chunk_index}")
+                metadatas.append(dict(filename=fname.name, url=url, chunk=chunk_index))
+
+        if documents:
+            self.add_chunks(ids=ids, documents=documents, metadatas=metadatas)
+
+    def _query_single(self, query_text: str, limit: int) -> list[tuple]:
+        fts_query = _build_fts_query(query_text)
+        query_vec = embed_text(query_text) if self._has_vec else None
+        candidate_k = max(limit * 3, 30)
+
+        with self._lock:
+            if fts_query and self._has_vec and query_vec is not None:
+                return self._conn.execute(
+                    """
+                    WITH fts_matches AS (
+                        SELECT
+                            rowid AS chunk_rowid,
+                            ROW_NUMBER() OVER (ORDER BY bm25(help_fts)) AS rnk
+                        FROM help_fts
+                        WHERE help_fts MATCH ?
+                        ORDER BY bm25(help_fts)
+                        LIMIT ?
+                    ),
+                    vec_matches AS (
+                        SELECT
+                            chunk_rowid,
+                            distance AS vec_distance,
+                            ROW_NUMBER() OVER (ORDER BY distance) AS rnk
+                        FROM help_vec
+                        WHERE embedding MATCH ? AND k = ?
+                    ),
+                    combined AS (
+                        SELECT chunk_rowid, 1.0 / (60.0 + rnk) AS rrf_part, NULL AS vec_distance
+                        FROM fts_matches
+                        UNION ALL
+                        SELECT chunk_rowid, 1.0 / (60.0 + rnk) AS rrf_part, vec_distance
+                        FROM vec_matches
+                    ),
+                    fused AS (
+                        SELECT
+                            chunk_rowid,
+                            SUM(rrf_part) AS rrf_score,
+                            MIN(vec_distance) AS vec_distance
+                        FROM combined
+                        GROUP BY chunk_rowid
+                    )
+                    SELECT
+                        c.chunk_id,
+                        c.document,
+                        c.filename,
+                        c.url,
+                        c.chunk_index,
+                        COALESCE(f.vec_distance, 1.0 - f.rrf_score) AS distance
+                    FROM fused f
+                    JOIN help_chunks c ON c.rowid = f.chunk_rowid
+                    ORDER BY f.rrf_score DESC, distance ASC
+                    LIMIT ?
+                    """,
+                    (fts_query, candidate_k, serialize_f32(query_vec), candidate_k, limit),
+                ).fetchall()
+
+            if self._has_vec and query_vec is not None:
+                return self._conn.execute(
+                    """
+                    WITH vec_matches AS (
+                        SELECT
+                            chunk_rowid,
+                            distance AS vec_distance,
+                            ROW_NUMBER() OVER (ORDER BY distance) AS rnk
+                        FROM help_vec
+                        WHERE embedding MATCH ? AND k = ?
+                    )
+                    SELECT
+                        c.chunk_id,
+                        c.document,
+                        c.filename,
+                        c.url,
+                        c.chunk_index,
+                        v.vec_distance AS distance
+                    FROM vec_matches v
+                    JOIN help_chunks c ON c.rowid = v.chunk_rowid
+                    ORDER BY v.rnk ASC
+                    LIMIT ?
+                    """,
+                    (serialize_f32(query_vec), candidate_k, limit),
+                ).fetchall()
+
+            if fts_query:
+                return self._conn.execute(
+                    """
+                    WITH fts_matches AS (
+                        SELECT
+                            rowid AS chunk_rowid,
+                            ROW_NUMBER() OVER (ORDER BY bm25(help_fts)) AS rnk
+                        FROM help_fts
+                        WHERE help_fts MATCH ?
+                        ORDER BY bm25(help_fts)
+                        LIMIT ?
+                    )
+                    SELECT
+                        c.chunk_id,
+                        c.document,
+                        c.filename,
+                        c.url,
+                        c.chunk_index,
+                        1.0 - (1.0 / (60.0 + f.rnk)) AS distance
+                    FROM fts_matches f
+                    JOIN help_chunks c ON c.rowid = f.chunk_rowid
+                    ORDER BY f.rnk ASC
+                    LIMIT ?
+                    """,
+                    (fts_query, candidate_k, limit),
+                ).fetchall()
+
+        return []
+
+
+def get_index(coder=None):
+    """Build a local SQLite FTS5 + sqlite-vec hybrid index over bundled help docs.
+
+    Docs are split into heading-aligned chunks so the ONNX embedding can
+    represent each retrieved section instead of only the first few hundred
+    tokens of an entire page. The index is cached per process so repeated
+    ``/help`` questions do not reopen the database or rebuild embeddings.
+    """
+    db_path = Path.home() / ".cecli" / "caches" / f"help.{__version__}.{_HELP_INDEX_SCHEMA}.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cache_key = str(db_path)
 
     with _HELP_INDEX_LOCK:
         cached = _help_index_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        client = chromadb.PersistentClient(path=cache_key)
-        collection = client.get_or_create_collection(
-            "help", embedding_function=DefaultEmbeddingFunction()
-        )
+        if not db_path.exists():
+            tmp_path = db_path.with_name(
+                f".{db_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            )
+            tmp_index = None
+            try:
+                tmp_index = SQLiteHelpIndex(tmp_path, build_if_empty=True)
+                with tmp_index._lock:
+                    tmp_index._conn.execute("PRAGMA journal_mode=DELETE;")
 
-        if collection.count() == 0:
-            documents = []
-            ids = []
-            metadatas = []
+                tmp_index.close()
+                tmp_index = None
+                os.replace(tmp_path, db_path)
+            except Exception:
+                if tmp_index is not None:
+                    try:
+                        tmp_index.close()
+                    except Exception:
+                        pass
 
-            for fname in get_package_files():
-                fname = Path(fname)
-                if any(fname.match(pat) for pat in exclude_website_pats):
-                    continue
+                for sidecar in (
+                    tmp_path,
+                    tmp_path.with_name(f"{tmp_path.name}-wal"),
+                    tmp_path.with_name(f"{tmp_path.name}-shm"),
+                ):
+                    try:
+                        sidecar.unlink()
+                    except FileNotFoundError:
+                        pass
 
-                text = fname.read_text(encoding="utf-8")
-                url = fname_to_url(str(fname))
+                raise
 
-                for chunk_index, chunk in enumerate(_chunk_document(text)):
-                    documents.append(chunk)
-                    ids.append(f"{fname}#{chunk_index}")
-                    metadatas.append(dict(filename=fname.name, url=url, chunk=chunk_index))
-
-            if documents:
-                collection.add(ids=ids, documents=documents, metadatas=metadatas)
-
-        _help_index_cache[cache_key] = collection
-        return collection
+        index = SQLiteHelpIndex(db_path, build_if_empty=True)
+        _help_index_cache[cache_key] = index
+        return index
 
 
 def keyword_retrieve(question, exclude_ids=None, n_results=_KEYWORD_RESULTS):
     """Retrieve help docs with a dependency-free keyword scorer.
 
-    This is the fallback when chromadb or its ONNX embedder cannot be loaded.
+    This is the fallback when the SQLite help index cannot be loaded.
     Chunks use the same ``<path>#<chunk_index>`` ids as the vector index so
     callers can keep debouncing already-seen docs. Results have the same shape
     as :meth:`Help.retrieve`.
@@ -393,7 +718,7 @@ def get_doc(path, max_results=20):
 
 
 class Help:
-    """Vector retriever over the bundled help docs using a local chromadb store."""
+    """Hybrid FTS5 + sqlite-vec retriever over the bundled help docs."""
 
     def __init__(self, coder=None):
         self.collection = get_index(coder=coder)
@@ -610,6 +935,17 @@ def _tokenize(text):
         for token in _TOKEN_RE.findall((text or "").lower())
         if len(token) > 1 and token not in _KEYWORD_STOPWORDS
     ]
+
+
+def _build_fts_query(text):
+    """Build a quoted FTS5 OR query from alphanumeric tokens in ``text``."""
+    tokens = list(dict.fromkeys(_TOKEN_RE.findall((text or "").lower())))
+    if not tokens:
+        return ""
+
+    filtered = [token for token in tokens if token not in _KEYWORD_STOPWORDS]
+    selected = filtered or tokens
+    return " OR ".join(f'"{token}"' for token in selected)
 
 
 def _keyword_index():

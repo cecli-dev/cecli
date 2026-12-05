@@ -2096,11 +2096,12 @@ class Coder(metaclass=UsageMeta):
     # Old summarization system removed - using context compaction logic instead
 
     async def compact_context_if_needed(self, force=False, message=""):
+        if self.enable_context_compaction or self.auto_memory:
+            # Trigger background observation/reflection check
+            await ObservationService.get_instance(self).check_and_trigger()
+
         if not self.enable_context_compaction:
             return
-
-        # Trigger background observation/reflection check
-        await ObservationService.get_instance(self).check_and_trigger()
 
         manager = ConversationService.get_manager(self)
         done_messages = manager.get_messages_dict(MessageTag.DONE)
@@ -2285,18 +2286,28 @@ class Coder(metaclass=UsageMeta):
                     for msg in reversed(latest_messages):
                         manager.add_message(msg, tag=tag)
 
-                    # Fire memorizer after successful compaction
-                    if self.auto_memory and self.edit_format not in ["subagent"]:
-                        from cecli.helpers.memory.utils import invoke_memorizer
+                    compaction_summaries.append(f"[{tag}] {text}")
 
-                        coroutines.fire_and_forget(invoke_memorizer(self, additional_context=text))
-
+            compaction_summaries = []
             await self._rate_limit_sleep()
             if done_tokens > self.context_compaction_max_tokens or done_tokens > cur_tokens:
                 await summarize_and_update(done_messages, MessageTag.DONE)
 
             if cur_tokens > self.context_compaction_max_tokens or cur_tokens > done_tokens:
                 await summarize_and_update(cur_messages, MessageTag.CUR)
+
+            # Fire memorizer once with the combined compaction summary
+            if compaction_summaries and self.auto_memory and self.edit_format not in ["subagent"]:
+                from cecli.helpers.memory.utils import invoke_memorizer
+
+                combined_summary = "\n\n".join(compaction_summaries)
+                coroutines.fire_and_forget(
+                    invoke_memorizer(
+                        self,
+                        additional_context=f"Compaction summary:\n{combined_summary}",
+                        force=True,
+                    )
+                )
 
             manager.clear_tag(MessageTag.DIFFS)
             manager.clear_tag(MessageTag.FILE_CONTEXTS)

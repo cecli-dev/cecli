@@ -948,7 +948,10 @@ async def main_async(
         from cecli.helpers.workflows import load_workflows
 
         _workflows = load_workflows(
-            config_arg=args.workflows, merged_config=merged_config, git_root=git_root
+            config_arg=args.workflows,
+            merged_config=merged_config,
+            git_root=git_root,
+            include_defaults=getattr(args, "auto_memory", True),
         )
     except Exception as exc:
         logging.warning("Failed to load workflows config: %s", exc)

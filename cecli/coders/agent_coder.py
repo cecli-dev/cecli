@@ -76,12 +76,14 @@ class AgentCoder(Coder):
             "grep",
             "updatetodolist",
             "searchfacts",
+            "samplefacts",
         }
         self.write_tools = {
             "shell",
             "writefile",
             "undochange",
             "replacefacts",
+            "injectmemory",
         }
         self.edit_allowed = True
         self.max_tool_calls = 10000
@@ -250,6 +252,8 @@ class AgentCoder(Coder):
                 "searchfacts",
                 "searchdocs",
                 "replacefacts",
+                "samplefacts",
+                "injectmemory",
             ],
         )
 
@@ -279,6 +283,7 @@ class AgentCoder(Coder):
                     "sub_agents",
                     "skills",
                     "servers",
+                    "memory_facts",
                 },
             )
         )

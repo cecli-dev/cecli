@@ -42,6 +42,7 @@ include = ["cecli*"]
 [tool.setuptools.package-data]
 "cecli.helpers.app_harness" = ["README.md"]
 "cecli.helpers.app_harness.recipes.defaults" = ["*.yml"]
+"cecli.helpers.workflows.defaults" = ["*.yml"]
 
 [tool.uv]
 exclude-newer = "2 days"

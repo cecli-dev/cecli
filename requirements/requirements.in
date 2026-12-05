@@ -38,9 +38,9 @@ pypandoc>=1.15
 cecli-browser-harness>=0.1.13.post1 ; python_version >= "3.11"
 
 # storage/caching
-chromadb>=1.5.9
-# chromadb's default ONNX embedder needs these directly; keep them in the base
-# install so /help and creator docs work without the optional [help] extra.
+# direct ONNX embedder + sqlite-vec storage for /help and memory
+sqlite-vec>=0.1.6
+tokenizers>=0.15.0
 numpy>=1.26.4
 onnxruntime>=1.14.1
 diskcache>=5.6.3

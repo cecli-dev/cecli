@@ -37,13 +37,6 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
     from cecli.helpers.agents.config import SubAgentConfig
     from cecli.helpers.agents.service import AgentService
 
-    # Make sure the built-in defaults (including ``worker``) are loaded so the
-    # workflow agents can mirror them, regardless of call ordering.
-    if "worker" not in AgentService.get_registry():
-        AgentService.build_registry([])
-
-    worker = AgentService.get_registry().get("worker")
-
     registered: List[str] = []
     for wf in workflow_configs or []:
         agent_name = f"wf:{wf.name}"
@@ -52,7 +45,8 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         if not wf.enabled:
             continue
 
-        metadata = dict(worker.metadata) if worker else {}
+        base = _resolve_base_agent(wf.base_agent, wf.name)
+        metadata = dict(base.metadata) if base else {}
         agent_config = dict(metadata.get("agent-config") or {})
 
         # declarative mapping
@@ -84,7 +78,7 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         model = (
             wf_metadata["model"]
             if "model" in wf_metadata
-            else (wf.model or (worker.model if worker else None))
+            else (wf.model or (base.model if base else None))
         )
         meta_hooks = wf_metadata.get("hooks")
         if isinstance(meta_hooks, dict):
@@ -92,7 +86,7 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         elif wf.hooks:
             hooks = dict(wf.hooks)
         else:
-            hooks = dict(worker.hooks) if worker else {}
+            hooks = dict(base.hooks) if base else {}
 
         auto_reap = wf_metadata["auto_reap"] if "auto_reap" in wf_metadata else False
         if wf.persist:
@@ -134,7 +128,7 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
             agent_name,
             SubAgentConfig(
                 name=agent_name,
-                prompt=worker.prompt if worker else "",
+                prompt=base.prompt if base else "",
                 model=model,
                 hooks=hooks,
                 auto_reap=auto_reap,  # persist for the run; the runner reaps at the end
@@ -232,3 +226,26 @@ def _git_toplevel(source_path: Optional[str]) -> Optional[str]:
         return None
 
     return completed.stdout.strip() or None
+
+
+def _resolve_base_agent(base_agent_name: Optional[str], workflow_name: str) -> Any:
+    """Resolve the base SubAgentConfig for a workflow, loading built-in defaults if needed."""
+    from cecli.helpers.agents.service import AgentService
+
+    target = base_agent_name or "worker"
+    registry = AgentService.get_registry()
+
+    if not registry:
+        AgentService.build_registry([])
+        registry = AgentService.get_registry()
+
+    base = registry.get(target)
+    if base is None and target != "worker":
+        logger.warning(
+            "Workflow '%s' references unknown base_agent '%s'; falling back to 'worker'",
+            workflow_name,
+            target,
+        )
+        base = registry.get("worker")
+
+    return base

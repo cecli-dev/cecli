@@ -87,6 +87,7 @@ Field meanings:
 | `persist` | true | Keep the worker sub-agent (and its TUI container) after the run finishes. The next run reuses the same worker after clearing its conversation, file context and prompt queue. Set to `false` to reap the worker after each run. Persistent workers are never auto-reaped |
 | `on_failure` | `stop` | What to do after a task errors: `stop` drops the remaining tasks, `continue` runs them anyway |
 | `catch_up` | scheduler default | Per-workflow override of the [scheduler's](scheduler.html) `catch_up` (replay of slots missed while cecli was closed) |
+| `preflight` | none | Optional workflow-level gate (`module:function`, `path.py:function`, a `.py` file exposing `preflight`, or a callable) evaluated before a worker is spawned. Receives `(coder, workflow)` or `(coder)`; returning `False` skips the entire run with `status="skipped"`. Missing or failing hooks fail open (`True`) |
 
 Task fields:
 
@@ -95,6 +96,7 @@ Task fields:
 | `prompt` | — | Required. A list entry may also be a bare string, which is taken as the prompt. Slash commands (`/mcp load`, `/model`, …) work exactly as if typed |
 | `name` | `task-N` | Label used in run logs and status output |
 | `save_to` | none | On success, writes the run's final summary to a persistent per-run file under `~/.cecli/workflows/outputs/{workflow}/{run}/` (named after the key; the path is recorded in the run log) |
+| `pre_run` | none | Optional task-level gate (`module:function`, `path.py:function`, a `.py` file exposing `pre_run`, or a callable) evaluated right before this step runs. Receives `(coder, context)`, `(context)`, or `(coder)` (sync or async); returning `False` marks the step `skipped` without running it or its `post_run` hook, and continues to the next queued step. Missing or failing hooks fail open (`True`) |
 | `post_run` | none | One async `post_run(coder, context)` hook: a callable, a `.py` file, inline Python (a whole `async def post_run(...)` or just its body), or a `module:function` reference. It can continue, stop, or jump to another step; `context.HookHelpers` adds tool calls, model calls and decision verdicts |
 
 Run-time placeholders are expanded in task prompts in addition to load-time env interpolation: `{date}` (today as `YYYY-MM-DD`), `{workflow}` (the workflow name) and `{run_id}` (the scheduler run id, empty for manual runs). Other braces are left verbatim. A complete annotated sample is in the repository at `examples/workflows/check-pipeline.yml` — copy it to `~/.cecli/workflows/` or pass it via `--workflows` to try it.
@@ -156,7 +158,7 @@ Every `post_run` hook receives a `WorkflowRunContext` describing the step that j
 |-----------|------|---------|
 | `coder` | coder | The worker coder that ran the step (and will run the next one). Use its `io`, `root`, etc. |
 | `workflow` | `WorkflowConfig` | The resolved workflow definition — `name`, `tasks`, `on_failure`, `persist`, `metadata`, … |
-| `task` | `TaskConfig` / `None` | The declared task for this step (`prompt`, `name`, `timeout`, `save_to`, `continue_on_error`, `post_run`), or `None` when the step name has no matching task |
+| `task` | `TaskConfig` / `None` | The declared task for this step (`prompt`, `name`, `timeout`, `save_to`, `continue_on_error`, `pre_run`, `post_run`), or `None` when the step name has no matching task |
 | `step_name` | `str` | Name of the step that just ran (`task-N` when unnamed) |
 | `prompt` | `str` | The prompt that was actually executed, including any override supplied by a jump |
 | `status` | `str` | `"ok"` if the step completed, `"error"` if it raised |
@@ -313,6 +315,26 @@ tasks:
 ```
 
 `call_tool` takes the server and tool name separately: `"local"` for built-in tools, or an MCP server name such as `"github"` plus the tool name. `params` is a dict matching that tool's schema. It runs the tool directly, without an approval prompt or a second pass through native `pre_tool` / `post_tool` hooks. `decisions` returns plain dicts; `judgment.predicate` is the probability that the answer is yes. Decisions errors propagate, so guard the call if the endpoint is optional. Both helpers are also available to native Python hooks — see [Hooks](hooks.html#hooks-hook-helpers).
+
+## Preflight and `pre_run` checks
+
+You can attach deterministic guard hooks at the **workflow** level (`preflight`) or on an individual **task** (`pre_run`):
+
+- **Workflow-level `preflight`** runs before the worker sub-agent is spawned. If it returns `False`, the entire run ends immediately with status `skipped` and zero model calls. It receives `(coder, workflow)` (or `(coder)` for a 1-argument function).
+- **Task-level `pre_run`** runs immediately before that specific step executes. If it returns `False`, that step is recorded as `skipped` (neither the model nor the task's `post_run` hook runs) and execution continues with the next queued step. It receives `(coder, context)` (or `(coder)` / `(context)` for a 1-argument function).
+
+Both forms accept a `module:function` import path, a `path.py:function` reference, a `.py` file exposing `preflight` / `pre_run`, inline Python (a full function or body), or a Python callable, and may be sync or async. Missing hooks or unexpected exceptions log a warning and fail open (`True`).
+
+```yaml
+name: nightly-check
+preflight: my_pkg.checks:repo_is_clean   # skip entire run before spawning worker
+tasks:
+  - name: lint
+    prompt: Run linters and fix warnings.
+  - name: deploy-preview
+    pre_run: ".cecli/workflows/checks.py:has_ui_changes"  # skip only this step
+    prompt: Build and publish a preview deployment.
+```
 
 ## Isolated worktrees
 
