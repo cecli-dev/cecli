@@ -18,6 +18,8 @@ agent-config:
     - context_summary
     - directory_structure
     - environment_info
+    - browser_automation
+    - app_automation
     - git_status
     - symbol_outline
     - todo_list

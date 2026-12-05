@@ -3519,14 +3519,10 @@ class Coder(metaclass=UsageMeta):
                     if server_name.lower() == "local":
                         # Apply per-instance tool name filtering
                         tool_name = tool.get("function", {}).get("name", "")
-                        if (
-                            self.registered_tools["excluded"]
-                            and tool_name.lower() in self.registered_tools["excluded"]
-                        ):
-                            continue
-                        if (
-                            self.registered_tools["included"]
-                            and tool_name.lower() not in self.registered_tools["included"]
+                        if not ToolRegistry.is_tool_allowed(
+                            tool_name,
+                            self.registered_tools["included"],
+                            self.registered_tools["excluded"],
                         ):
                             continue
 

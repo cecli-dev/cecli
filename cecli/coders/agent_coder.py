@@ -143,14 +143,12 @@ class AgentCoder(Coder):
 
         if not self._inherited_tools:
             # Populate per-instance tool and server filters from config
-            self.registered_tools["included"] = {
-                ToolRegistry.normalize_tool_name(name)
-                for name in self.agent_config.get("tools_includelist", [])
-            }
-            self.registered_tools["excluded"] = {
-                ToolRegistry.normalize_tool_name(name)
-                for name in self.agent_config.get("tools_excludelist", [])
-            }
+            included, excluded = ToolRegistry.resolve_tool_filters(
+                self.agent_config.get("tools_includelist", []),
+                self.agent_config.get("tools_excludelist", []),
+            )
+            self.registered_tools["included"] = included
+            self.registered_tools["excluded"] = excluded
             self.registered_servers["included"] = set(
                 map(str.lower, self.agent_config.get("servers_includelist", []))
             )

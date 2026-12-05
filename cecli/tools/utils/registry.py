@@ -9,7 +9,7 @@ based on agent configuration.
 import json
 import traceback
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Type
+from typing import Dict, Iterable, List, Optional, Set, Tuple, Type
 
 from cecli.helpers import plugin_manager
 from cecli.tools import TOOL_MODULES
@@ -150,25 +150,12 @@ class ToolRegistry:
             "tools_excludelist", agent_config.get("tools_blacklist", [])
         )
 
-        tools_includelist = [cls.normalize_tool_name(name) for name in tools_includelist or []]
-        tools_excludelist = [cls.normalize_tool_name(name) for name in tools_excludelist or []]
+        included, excluded = cls.resolve_tool_filters(tools_includelist, tools_excludelist)
 
-        # Start with a base set of tools
-        if tools_includelist:
-            # If includelist is provided, start with only those tools
-            working_set = set(tools_includelist)
+        if included:
+            working_set = included | cls._essential_tools
         else:
-            # Otherwise, start with all registered tools
-            working_set = set(cls._tools.keys())
-
-        # Add essential tools, they can't be removed by the excludelist
-        working_set.update(cls._essential_tools)
-
-        # Remove tools from the excludelist, but keep essential ones
-        if tools_excludelist:
-            for tool_name in tools_excludelist:
-                if tool_name in working_set and tool_name not in cls._essential_tools:
-                    working_set.remove(tool_name)
+            working_set = (set(cls._tools.keys()) - excluded) | cls._essential_tools
 
         # Build the final registry from the working set
         registry = {name: cls._tools[name] for name in working_set if name in cls._tools}
@@ -186,6 +173,32 @@ class ToolRegistry:
     def get_essential_tools(cls) -> Set[str]:
         """Return the set of essential tool names that must never be filtered."""
         return cls._essential_tools.copy()
+
+    @classmethod
+    def resolve_tool_filters(
+        cls,
+        tools_includelist: Optional[Iterable[str]] = None,
+        tools_excludelist: Optional[Iterable[str]] = None,
+    ) -> Tuple[Set[str], Set[str]]:
+        """Normalize include/exclude tool lists with includelist superseding excludelist."""
+        included = {cls.normalize_tool_name(name) for name in tools_includelist or []}
+        excluded = {cls.normalize_tool_name(name) for name in tools_excludelist or []} - included
+        return included, excluded
+
+    @classmethod
+    def is_tool_allowed(
+        cls,
+        tool_name: str,
+        included: Optional[Set[str]] = None,
+        excluded: Optional[Set[str]] = None,
+    ) -> bool:
+        """Return True if *tool_name* passes include/exclude filtering (includelist wins)."""
+        normalized = cls.normalize_tool_name(tool_name)
+
+        if included:
+            return normalized in included
+
+        return not (excluded and normalized in excluded)
 
     @classmethod
     def get_registered_tools(cls) -> List[str]:

@@ -1015,3 +1015,39 @@ def test_adaptive_similarity_threshold_clamps_sparse_and_dense_corpora(tmp_path)
             memory_utils.add_fact(mid_coder, f"Related topic #{i}", tags=["mid"])
 
     assert vector_store.estimate_similarity_threshold(mid_root) == pytest.approx(0.50, abs=0.02)
+
+
+def test_memorizer_agent_config_exposes_all_memory_tools():
+    """Memorizer's tools_includelist supersedes the default excludelist and registers all memory tools."""
+    from cecli.coders.agent_coder import AgentCoder
+    from cecli.helpers.agents.service import AgentService
+    from cecli.tools.utils.registry import ToolRegistry
+
+    ToolRegistry.initialize_registry()
+    memorizer_def = AgentService.get_registry()["memorizer"]
+
+    dummy = SimpleNamespace(args=None, root=None)
+    resolved = AgentCoder._get_agent_config(
+        dummy, {"agent_config": dict(memorizer_def.metadata["agent-config"])}
+    )
+    registry = ToolRegistry.build_registry(resolved)
+
+    expected = {
+        "searchfacts",
+        "replacefacts",
+        "samplefacts",
+        "injectmemory",
+        "broadcast",
+        "yield",
+    }
+    assert expected.issubset(set(ToolRegistry.list_tools()))
+    assert set(registry.keys()) == expected
+    included, excluded = ToolRegistry.resolve_tool_filters(
+        resolved["tools_includelist"],
+        resolved["tools_excludelist"],
+    )
+    assert included == expected
+    assert not (expected & excluded)
+    assert all(ToolRegistry.is_tool_allowed(name, included, excluded) for name in expected)
+    assert "browser_automation" not in dummy.allowed_context_blocks
+    assert "app_automation" not in dummy.allowed_context_blocks

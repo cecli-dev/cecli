@@ -222,11 +222,38 @@ class TestToolRegistry:
 
     def test_build_registry_normalizes_alias_in_excludelist(self):
         """tools_excludelist accepts deprecated names for the canonical tool."""
-        registry = ToolRegistry.build_registry(
-            {"tools_includelist": ["script"], "tools_excludelist": ["orchestrate"]}
-        )
+        registry = ToolRegistry.build_registry({"tools_excludelist": ["orchestrate"]})
 
         assert "script" not in registry
+
+    def test_build_registry_includelist_supersedes_excludelist(self):
+        """tools_includelist always supersedes tools_excludelist for overlapping tools."""
+        registry = ToolRegistry.build_registry(
+            {
+                "tools_includelist": [
+                    "searchfacts",
+                    "replacefacts",
+                    "samplefacts",
+                    "injectmemory",
+                    "broadcast",
+                ],
+                "tools_excludelist": [
+                    "searchfacts",
+                    "replacefacts",
+                    "samplefacts",
+                    "injectmemory",
+                ],
+            }
+        )
+
+        assert set(registry.keys()) == {
+            "searchfacts",
+            "replacefacts",
+            "samplefacts",
+            "injectmemory",
+            "broadcast",
+            "yield",
+        }
 
 
 if __name__ == "__main__":
