@@ -30,3 +30,12 @@ repos:
         language: system
         files: ^cecli/resources/model-metadata\.json$
         pass_filenames: false
+
+  - repo: local
+    hooks:
+      - id: act
+        name: Run act on workflow files
+        entry: act --workflows .github/workflows/pre-commit.yml
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+        pass_filenames: true
