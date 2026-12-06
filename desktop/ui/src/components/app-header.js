@@ -21,7 +21,7 @@ const PANE_ICONS = {
 };
 
 const BRAND_PHRASES = [
-  "control everything _",
+  "a capable, efficient agent",
   // "complete everything _",
   // "control everywhere _",
   // "create efficiently _",
