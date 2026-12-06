@@ -1334,6 +1334,10 @@ def _bridge_file_candidates() -> list[Path]:
         candidates.append(Path(runtime_dir) / "cecli" / "bridge.json")
 
     candidates.append(Path.home() / ".cache" / "cecli" / "bridge.json")
+
+    for root in _wsl_windows_user_roots():
+        candidates.append(root / "AppData" / "Local" / "cecli" / "bridge.json")
+
     return candidates
 
 
@@ -1378,6 +1382,19 @@ def _find_binary() -> Path | None:
     elif sys.platform == "darwin":
         for app in ("cecli", "ce-underscore"):
             candidates.append(Path(f"/Applications/{app}.app/Contents/MacOS/ce-underscore"))
+    else:
+        wsl_roots = _wsl_windows_user_roots()
+
+        if wsl_roots:
+            for root in wsl_roots:
+                base = root / "AppData" / "Local"
+
+                for folder in ("cecli", "ce-underscore"):
+                    candidates.append(base / folder / "ce-underscore.exe")
+                    candidates.append(base / "Programs" / folder / "ce-underscore.exe")
+
+            candidates.append(Path("/mnt/c/Program Files/cecli/ce-underscore.exe"))
+            candidates.append(Path("/mnt/c/Program Files/ce-underscore/ce-underscore.exe"))
 
     for candidate in candidates:
         if candidate.exists():
@@ -1700,3 +1717,13 @@ def _url_opener() -> urllib.request.OpenerDirector:
     """Build an opener that ignores proxies and refuses redirects."""
 
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _wsl_windows_user_roots() -> list[Path]:
+    """Return Windows user roots when running under WSL, else an empty list."""
+    from . import interop
+
+    if not interop.is_wsl():
+        return []
+
+    return interop._windows_user_roots()

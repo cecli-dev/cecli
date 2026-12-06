@@ -1821,11 +1821,13 @@ class AgentCoder(Coder):
     @staticmethod
     def _app_harness_example():
         """Return an app-harness invocation for the shell that will run it."""
+        from cecli.helpers.app_harness.interop import is_wsl
 
         if platform.system() != "Windows":
+            host_flag = "--host windows " if platform.system() == "Linux" and is_wsl() else ""
             return (
                 "```bash\n"
-                "app-harness --window \"<title>\" - <<'PY'\n"
+                f"app-harness {host_flag}--window \"<title>\" - <<'PY'\n"
                 "print(windows())\n"
                 "PY\n"
                 "```"
