@@ -13,7 +13,7 @@ from typing import Iterable, List, Optional, Sequence
 from cecli.helpers.approvals.effects import analyzers as _analyzers  # noqa: F401
 from cecli.helpers.approvals.effects import registry
 from cecli.helpers.approvals.effects.model import Effect, EvalContext
-from cecli.helpers.approvals.effects.paths import resolve_path
+from cecli.helpers.approvals.effects.paths import normalize_os, resolve_path
 from cecli.helpers.approvals.rules import evaluate as evaluate_rules
 from cecli.helpers.approvals.rules import raw as raw_rules
 from cecli.helpers.approvals.shell.parser import parse
@@ -47,7 +47,7 @@ def check_command(
         cwd=Path(os.path.abspath(cwd or os.getcwd())),
         home=Path(home or os.path.expanduser("~")),
         project_root=Path(os.path.abspath(project_root or cwd or os.getcwd())),
-        os_name=os_name or _host_os(),
+        os_name=os_name or _infer_os(cwd, home, project_root),
         env=env or {},
     )
 
@@ -74,6 +74,41 @@ def check_command(
     finding = findings[0]
 
     return GuardVerdict("block", finding.category, finding.rule, finding.reason)
+
+
+def _infer_os(cwd: Optional[str], home: Optional[str], project_root: Optional[str]) -> str:
+    """Pick the OS dialect used to classify paths for this command.
+
+    The host OS is the default, but a command evaluated against POSIX-style
+    context paths (for example ``/home/user/project``) must use POSIX path
+    semantics even when the host is Windows. Otherwise ``rm -rf /`` and other
+    POSIX system paths would be treated as ordinary relative paths.
+    """
+    host = _host_os()
+
+    if normalize_os(host) != "windows":
+        return host
+
+    candidates = (cwd, home, project_root)
+
+    if not any(_is_posix_path(value) for value in candidates):
+        return host
+
+    home_text = str(home or "").replace("\\", "/").lower()
+
+    if home_text.startswith("/users/"):
+        return "darwin"
+
+    return "linux"
+
+
+def _is_posix_path(value) -> bool:
+    if value is None:
+        return False
+
+    text = str(value).replace("\\", "/")
+
+    return text.startswith("/") and not text.startswith("//")
 
 
 def _host_os() -> str:
