@@ -287,7 +287,7 @@ class Tool(BaseTool):
             policy = getattr(getattr(coder, "io", None), "approvals", None)
 
         if policy is not None:
-            from cecli.approvals import ApprovalMode, BlockAction, check_command
+            from cecli.helpers.approvals import ApprovalMode, BlockAction, check_command
 
             if policy.mode is ApprovalMode.YOLO:
                 return True

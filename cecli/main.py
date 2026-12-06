@@ -992,7 +992,7 @@ async def main_async(
         args.tool_warning_color = "#FFA500"
         args.assistant_output_color = "blue"
         args.code_theme = "default"
-    from cecli.approvals import ApprovalMode, parse_policy
+    from cecli.helpers.approvals import ApprovalMode, parse_policy
 
     policy = parse_policy(
         getattr(args, "security_config", None),
