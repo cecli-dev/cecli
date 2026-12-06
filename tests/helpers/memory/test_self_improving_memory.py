@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -632,6 +634,9 @@ async def test_self_improvement_watermark_only_unreviewed_and_reaccess(tmp_path)
     ).to_dict()
     assert second["result"] == []
 
+    # Let the clock advance so the re-access timestamp is strictly newer than
+    # the review watermark, even on coarse-grained CI clocks.
+    await asyncio.sleep(0.05)
     memory_utils.touch_facts(coder, [id_a])
 
     third = (
