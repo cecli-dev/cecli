@@ -6,7 +6,9 @@ highest-priority finding and the caller decides whether that category is
 enabled in the current approval mode.
 """
 
+import fnmatch
 import os
+import shlex
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
@@ -30,6 +32,7 @@ def check_command(
     project_root: Optional[str] = None,
     os_name: Optional[str] = None,
     env: Optional[dict] = None,
+    allowed_commands: Optional[Sequence[str]] = None,
 ) -> GuardVerdict:
     """Evaluate a command and return block/allow with rule metadata."""
     if not command or not command.strip():
@@ -51,29 +54,47 @@ def check_command(
         env=env or {},
     )
 
-    raw_findings = raw_rules.evaluate(command, [], ctx)
-
-    if raw_findings:
-        finding = raw_findings[0]
-        return GuardVerdict("block", finding.category, finding.rule, finding.reason)
-
     try:
         program = parse(command)
     except Exception:
-        return GuardVerdict()
+        if allowed_commands and _matches_allowed_command(command, allowed_commands):
+            return GuardVerdict()
+
+        return _blocking_verdict(raw_rules.evaluate(command, [], ctx)) or GuardVerdict()
 
     commands = _expand_functions(program, resolve(program, ctx), ctx)
     commands = _flatten(commands)
+
+    if allowed_commands:
+        if len(commands) <= 1 and _matches_allowed_command(command, allowed_commands):
+            return GuardVerdict()
+
+        original_count = len(commands)
+        filtered = [
+            cmd for cmd in commands if not _resolved_command_matches_allowed(cmd, allowed_commands)
+        ]
+
+        if not filtered:
+            return GuardVerdict()
+
+        commands = filtered
+
+        if len(commands) < original_count:
+            raw_command = "\n".join(_resolved_command_text(cmd) for cmd in commands)
+        else:
+            raw_command = command
+    else:
+        raw_command = command
+
+    verdict = _blocking_verdict(raw_rules.evaluate(raw_command, [], ctx))
+
+    if verdict is not None:
+        return verdict
     effects_by_pipeline = _collect_effects(commands, ctx)
     effects = [effect for group in effects_by_pipeline for effect in group]
     findings = evaluate_rules(commands, effects, effects_by_pipeline, ctx)
 
-    if not findings:
-        return GuardVerdict()
-
-    finding = findings[0]
-
-    return GuardVerdict("block", finding.category, finding.rule, finding.reason)
+    return _blocking_verdict(findings) or GuardVerdict()
 
 
 def _infer_os(cwd: Optional[str], home: Optional[str], project_root: Optional[str]) -> str:
@@ -181,3 +202,71 @@ def _redirect_effects(command: ResolvedCommand, ctx: EvalContext) -> List[Effect
         )
 
     return effects
+
+
+def is_command_allowed(command: str, allowed_commands: Optional[Sequence[str]]) -> bool:
+    """Whether a whole command or every sub-command is allowlisted."""
+    if not command or not allowed_commands:
+        return False
+
+    ctx = EvalContext(
+        cwd=Path(os.path.abspath(os.getcwd())),
+        home=Path(os.path.expanduser("~")),
+        project_root=Path(os.path.abspath(os.getcwd())),
+        os_name=_infer_os(None, None, None),
+        env={},
+    )
+
+    try:
+        program = parse(command)
+        commands = _expand_functions(program, resolve(program, ctx), ctx)
+        commands = _flatten(commands)
+    except Exception:
+        return _matches_allowed_command(command, allowed_commands)
+
+    if not commands:
+        return _matches_allowed_command(command, allowed_commands)
+
+    allowed = all(_resolved_command_matches_allowed(cmd, allowed_commands) for cmd in commands)
+
+    if allowed:
+        return True
+
+    return len(commands) <= 1 and _matches_allowed_command(command, allowed_commands)
+
+
+def _matches_allowed_command(command_text: str, allowed_commands: Sequence[str]) -> bool:
+    if not command_text:
+        return False
+
+    text = command_text.strip()
+
+    return any(fnmatch.fnmatch(text, str(pattern)) for pattern in allowed_commands)
+
+
+def _resolved_command_text(command: ResolvedCommand) -> str:
+    if command.source:
+        return command.source
+
+    return shlex.join(command.argv)
+
+
+def _resolved_command_matches_allowed(
+    command: ResolvedCommand, allowed_commands: Sequence[str]
+) -> bool:
+    candidates = [command.source] if command.source else []
+
+    if command.argv:
+        candidates.append(" ".join(command.argv))
+        candidates.append(shlex.join(command.argv))
+
+    return any(_matches_allowed_command(text, allowed_commands) for text in candidates)
+
+
+def _blocking_verdict(findings) -> Optional[GuardVerdict]:
+    if not findings:
+        return None
+
+    finding = findings[0]
+
+    return GuardVerdict("block", finding.category, finding.rule, finding.reason)

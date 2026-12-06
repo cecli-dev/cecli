@@ -49,7 +49,7 @@ class BlockAction(str, Enum):
     def parse(cls, value, default=None):
         """Parse what auto mode does when a guard rule flags a command."""
         if value is None:
-            return default or cls.ASK
+            return default or cls.BLOCK
 
         if isinstance(value, cls):
             return value

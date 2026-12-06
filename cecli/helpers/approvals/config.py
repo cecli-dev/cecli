@@ -6,7 +6,7 @@ Example::
       allowed-domains: ["github.com"]
       approvals:
         mode: auto
-        behavior: ask
+        behavior: block
         categories:
           catastrophe: true
           git: true
@@ -15,7 +15,7 @@ Example::
           compromise: true
 
 ``manual`` asks for every confirmation, ``auto`` auto-approves routine work but
-asks for explicit confirmation on commands in enabled categories, and ``yolo``
+blocks commands in enabled categories (or asks when ``behavior: ask``), and ``yolo``
 skips all confirmations and category evaluation.
 """
 
@@ -33,7 +33,7 @@ class ApprovalsPolicy:
     """Resolved approval mode and category toggles."""
 
     mode: ApprovalMode = ApprovalMode.AUTO
-    behavior: BlockAction = BlockAction.ASK
+    behavior: BlockAction = BlockAction.BLOCK
     categories: Mapping[str, bool] = field(default_factory=lambda: dict(DEFAULT_CATEGORY_STATE))
     explicit: bool = False
 
@@ -127,22 +127,11 @@ def parse_policy(
         configured_mode = ApprovalMode.MANUAL
         explicit = True
 
-    raw_categories = raw.get("categories") or {}
+    categories = parse_categories(
+        raw.get("categories"), DEFAULT_CATEGORY_STATE, "security_config.approvals.categories"
+    )
 
-    if not isinstance(raw_categories, Mapping):
-        raise ValueError("security_config.approvals.categories must be a mapping")
-
-    categories = dict(DEFAULT_CATEGORY_STATE)
-
-    for name, enabled in raw_categories.items():
-        if name not in CATEGORIES:
-            raise ValueError(
-                f"Unknown approval category {name!r}; expected one of " f"{', '.join(CATEGORIES)}"
-            )
-
-        categories[name] = bool(enabled)
-
-    behavior = BlockAction.parse(raw.get("behavior"), BlockAction.ASK)
+    behavior = BlockAction.parse(raw.get("behavior"), BlockAction.BLOCK)
 
     return ApprovalsPolicy(
         mode=configured_mode,
@@ -162,3 +151,25 @@ def security_config_with_approvals(raw: Any, policy: ApprovalsPolicy) -> Dict[st
     }
 
     return security
+
+
+def parse_categories(
+    raw_categories: Any, base_categories: Mapping[str, bool], label: str
+) -> Dict[str, bool]:
+    """Merge ``raw_categories`` onto ``base_categories``, validating names."""
+    raw = raw_categories or {}
+
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{label} must be a mapping")
+
+    categories = dict(base_categories)
+
+    for name, enabled in raw.items():
+        if name not in CATEGORIES:
+            raise ValueError(
+                f"Unknown approval category {name!r}; expected one of " f"{', '.join(CATEGORIES)}"
+            )
+
+        categories[name] = bool(enabled)
+
+    return categories

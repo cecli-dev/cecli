@@ -1181,7 +1181,7 @@ async def run_test_real(
         map_cache_dir=str(testdir),
         repomap_in_memory=repomap_in_memory,
         args=SimpleNamespace(
-            agent_config='{"skip_cli_confirmations": true}',
+            agent_config='{"approvals": {"mode": "yolo"}}',
             use_enhanced_map=True,
             verbose=verbose,
             yes_always_commands=True,

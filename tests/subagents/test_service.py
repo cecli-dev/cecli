@@ -1114,13 +1114,14 @@ class TestAgentInheritPrefixes:
     async def test_wf_agent_inherits_and_merges(self, service):
         """wf: inherits the parent agent_config, own keys win, delegation defaults on."""
         service.coder.agent_config = {"subagent_paths": ["p"], "x": "parent"}
-        self._register("wf:demo", {"x": "child", "skip_cli_confirmations": True})
+        self._register("wf:demo", {"x": "child", "approvals": {"mode": "yolo"}})
 
         merged = await self._create(service, "wf:demo")
 
         assert merged["subagent_paths"] == ["p"]  # inherited from parent
         assert merged["x"] == "child"  # own config merged on top
-        assert merged["skip_cli_confirmations"] is True
+        assert merged["approvals"]["mode"] == "yolo"
+        assert "skip_cli_confirmations" not in merged
         assert merged["allow_nested_delegation"] is True  # defaulted
 
     @pytest.mark.asyncio
@@ -1129,7 +1130,7 @@ class TestAgentInheritPrefixes:
         service.coder.agent_config = {}
         self._register(
             "wf:demo",
-            {"servers_includelist": ["GitLab"], "skip_cli_confirmations": True},
+            {"servers_includelist": ["GitLab"], "approvals": {"mode": "yolo"}},
         )
 
         merged = await self._create(service, "wf:demo")
@@ -1140,7 +1141,7 @@ class TestAgentInheritPrefixes:
     async def test_wf_without_allowlist_does_not_force_local(self, service):
         """Only an explicit allowlist gets the Local server added."""
         service.coder.agent_config = {}
-        self._register("wf:demo", {"skip_cli_confirmations": True})
+        self._register("wf:demo", {"approvals": {"mode": "yolo"}})
 
         merged = await self._create(service, "wf:demo")
 
@@ -1160,7 +1161,7 @@ class TestAgentInheritPrefixes:
     async def test_wf_respects_explicit_optout(self, service):
         """wf: uses setdefault, so an explicit False in the config survives."""
         service.coder.agent_config = {"allow_nested_delegation": False}
-        self._register("wf:opt", {"skip_cli_confirmations": True})
+        self._register("wf:opt", {"approvals": {"mode": "yolo"}})
 
         merged = await self._create(service, "wf:opt")
 

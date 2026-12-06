@@ -155,7 +155,7 @@ Agent Mode can also be configured directly in your configuration file. See the [
 #### Configuration Options
 
 - **`large_file_token_threshold`**: Maximum token threshold for large file warnings (default: `8192`)
-- **`skip_cli_confirmations`**: YOLO mode; `yolo` is accepted as an alias (default: `false`)
+- **`approvals`**: The canonical per-agent approval policy for confirmations and the shell command guard. Mirrors `security-config.approvals` with `mode`, `behavior`, and `categories`, layered on top of the global policy (see [Approval Configuration](#agent-mode-how-agent-mode-works-agent-configuration-approval-configuration))
 - **`allowed_commands`**: Array of glob patterns for commands that can be executed without prompting. Example: `["wc -l*"]` (default: `[]`)
 - **`tools_includelist`**: Array of tool names to allow. When non-empty, only these tools are available; `yield` is automatically retained.
 - **`tools_excludelist`**: Array of tool names to exclude
@@ -174,6 +174,28 @@ Agent Mode can also be configured directly in your configuration file. See the [
 - **`allow_scripting`**: Enables the `Script` tool and its context block (default: `true`). `allow_orchestration` is accepted as a deprecated alias; when both are set, `allow_scripting` wins.
 
 - **`orchestration`**: A nested configuration object for the Script tool's Python sandbox. When absent or empty, the sandbox runs with default restrictions. See [Orchestration Configuration](#agent-mode-how-agent-mode-works-agent-configuration-orchestration-configuration) below for details.
+
+#### Approval Configuration
+
+The `approvals` object accepts the same keys as `security-config.approvals`:
+
+- **`mode`**: `auto` *(default)*, `manual`, or `yolo`. `auto` auto-approves routine work but runs flagged shell commands through the guard; `yolo` skips confirmations and guard evaluation entirely.
+- **`behavior`**: `block` *(default)* or `ask` — what to do when the guard flags a command in an enabled category in `auto` mode.
+- **`categories`**: Mapping of `catastrophe`, `git`, `remote`, `containers`, and `compromise` to booleans. A category set to `false` disables its guard prompts.
+
+`approvals` is the canonical way to configure agent confirmations; runtime code reads only the resolved `ApprovalsPolicy`. The per-agent policy is layered over the global policy, so it only needs to specify the keys it changes. For example, setting `mode: yolo` keeps the global category toggles but skips confirmations and guard evaluation.
+
+
+```yaml
+agent-config:
+  approvals:
+    mode: auto
+    behavior: block
+    categories:
+      git: false
+```
+
+To disable confirmations for this agent, use `approvals.mode: yolo`.
 
 #### Orchestration Configuration
 
@@ -355,11 +377,19 @@ agent-config:
   # Performance and behavior settings
   large_file_token_threshold: 8192
   command_timeout: 30
-  skip_cli_confirmations: false
   allowed_commands: ["wc -l*"]
   show_lint_errors: false
   hot_reload: false
-  diff_colors: true
+  # Per-agent approval policy (overrides security-config.approvals)
+  approvals:
+    mode: auto
+    behavior: block
+    categories:
+      catastrophe: true
+      git: true
+      remote: true
+      containers: true
+      compromise: true
   # allow_orchestration is accepted as a deprecated alias for allow_scripting
   allow_scripting: true
 

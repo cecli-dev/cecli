@@ -577,7 +577,7 @@ def get_parser(default_config_files, git_root):
         default=None,
         help=(
             "Approval mode: auto (default) skips routine prompts and guards risky "
-            "command categories (asks by default; configurable via "
+            "command categories (blocks by default; configurable via "
             "security-config.approvals.behavior), manual asks for every confirmation, "
             "yolo skips all confirmations and command checks (like --yes-always-commands)"
         ),

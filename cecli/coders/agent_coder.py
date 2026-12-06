@@ -103,7 +103,7 @@ class AgentCoder(Coder):
         self.current_tasks = []
         self.hot_reload_enabled = False
         self.tokens_calculated = False
-        self.skip_cli_confirmations = False
+        self.approvals_policy = None
         self.agent_finished = False
         init_metadata = kwargs.pop("init_metadata", {})
         self.agent_config = self._get_agent_config(config=init_metadata)
@@ -178,6 +178,9 @@ class AgentCoder(Coder):
         Returns:
             dict: Agent configuration with defaults for missing values
         """
+        from cecli.helpers.approvals.agents import extract_agent_approval_policy
+        from cecli.helpers.approvals.config import ApprovalsPolicy
+
         config = config or {}
 
         # init_metadata provides agent-config directly, replacing args
@@ -221,9 +224,6 @@ class AgentCoder(Coder):
             config, "large_file_token_threshold", 8192
         )
         config["show_lint_errors"] = nested.getter(config, "show_lint_errors", False)
-        config["skip_cli_confirmations"] = nested.getter(
-            config, "skip_cli_confirmations", nested.getter(config, "yolo", [])
-        )
 
         config["command_timeout"] = nested.getter(config, "command_timeout", 30)
         config["allowed_commands"] = nested.getter(config, "allowed_commands", [])
@@ -296,8 +296,19 @@ class AgentCoder(Coder):
             if "script" not in config["tools_excludelist"]:
                 config["tools_excludelist"].append("script")
 
+        base_policy = nested.getter(self, "args.approvals_policy")
+
+        if not isinstance(base_policy, ApprovalsPolicy):
+            io_policy = nested.getter(self, "io.approvals")
+            base_policy = io_policy if isinstance(io_policy, ApprovalsPolicy) else None
+
+        try:
+            self.approvals_policy = extract_agent_approval_policy(config, base_policy=base_policy)
+        except ValueError as exc:
+            self.start_up_errors.append(f"Invalid agent-config approvals: {exc}")
+            self.approvals_policy = base_policy
+
         self.large_file_token_threshold = config["large_file_token_threshold"]
-        self.skip_cli_confirmations = config["skip_cli_confirmations"]
         self.hot_reload_enabled = config["hot_reload"]
         self.allowed_context_blocks = config["include_context_blocks"]
 

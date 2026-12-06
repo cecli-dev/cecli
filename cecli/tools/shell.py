@@ -1,5 +1,4 @@
 # Import necessary functions
-import fnmatch
 import os
 import platform
 import re
@@ -281,10 +280,16 @@ class Tool(BaseTool):
         via _print_tool_call_info) is responsible for displaying the command
         before this runs. Do not print the command here or it will appear twice.
         """
-        policy = getattr(getattr(coder, "args", None), "approvals_policy", None)
+        from cecli.helpers import nested
+        from cecli.helpers.approvals import is_command_allowed
+        from cecli.helpers.approvals.agents import get_coder_approval_policy
 
-        if policy is None:
-            policy = getattr(getattr(coder, "io", None), "approvals", None)
+        allowed_commands = nested.getter(coder, "agent_config.allowed_commands", []) or []
+
+        if allowed_commands and is_command_allowed(command_string, allowed_commands):
+            return True
+
+        policy = get_coder_approval_policy(coder)
 
         if policy is not None:
             from cecli.helpers.approvals import ApprovalMode, BlockAction, check_command
@@ -300,6 +305,7 @@ class Tool(BaseTool):
                     cwd=project_root,
                     home=os.path.expanduser("~"),
                     project_root=project_root,
+                    allowed_commands=allowed_commands,
                 )
 
                 if not (verdict.blocked and policy.category_enabled(verdict.category)):
@@ -344,19 +350,8 @@ class Tool(BaseTool):
                 return True  # Previously approved for session
             # Previously declined - skip session question, continue to normal confirmation
 
-        if coder.skip_cli_confirmations:
-            return True
-
         if policy is None and getattr(coder.args, "yes_always_commands", False):
             return True
-
-        # Check if command matches any allowed_commands patterns
-        if hasattr(coder, "agent_config"):
-            allowed_commands = coder.agent_config.get("allowed_commands", [])
-            if allowed_commands:
-                for pattern in allowed_commands:
-                    if fnmatch.fnmatch(command_string, pattern):
-                        return True
 
         if background:
             prompt = "Allow execution of this background command?"

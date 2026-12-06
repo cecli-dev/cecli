@@ -42,15 +42,17 @@ class FakeCoder:
         self,
         policy=None,
         yes_always_commands=False,
-        skip_cli_confirmations=False,
         confirm_result=True,
+        coder_policy=None,
+        allowed_commands=None,
     ):
         self.args = SimpleNamespace(
             approvals_policy=policy,
             yes_always_commands=yes_always_commands,
         )
         self.io = FakeIO(confirm_result=confirm_result)
-        self.skip_cli_confirmations = skip_cli_confirmations
+        self.approvals_policy = coder_policy
+        self.agent_config = {"allowed_commands": allowed_commands or []}
         self.root = "/home/user/project"
 
 
@@ -122,8 +124,9 @@ async def test_yolo_skips_guard_and_prompt():
     assert coder.io.asks == 0
 
 
-async def test_auto_blocks_even_with_skip_cli_confirmations():
-    coder = FakeCoder(policy("auto"), skip_cli_confirmations=True)
+async def test_legacy_skip_flag_does_not_bypass_guard():
+    coder = FakeCoder(policy("auto"))
+    coder.skip_cli_confirmations = True
 
     confirmed = await Tool._get_confirmation(coder, "git reset --hard", False)
 
@@ -160,14 +163,121 @@ async def test_auto_ask_prompts_and_allows_when_user_confirms():
     assert "work/changes-discard" in coder.io.warnings[0]
 
 
-async def test_auto_ask_still_prompts_with_skip_cli_confirmations():
-    coder = FakeCoder(
-        policy("auto", behavior="ask"),
-        skip_cli_confirmations=True,
-        confirm_result=False,
-    )
+async def test_legacy_skip_flag_does_not_bypass_guard_prompt():
+    coder = FakeCoder(policy("auto", behavior="ask"), confirm_result=False)
+    coder.skip_cli_confirmations = True
 
     confirmed = await Tool._get_confirmation(coder, "git reset --hard", False)
+
+    assert confirmed is False
+    assert coder.io.asks == 1
+
+
+async def test_agent_yolo_policy_overrides_global_auto():
+    coder = FakeCoder(policy("auto"), coder_policy=policy("yolo"))
+
+    confirmed = await Tool._get_confirmation(coder, "rm -rf /", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+async def test_agent_manual_policy_overrides_global_yolo():
+    coder = FakeCoder(policy("yolo"), coder_policy=policy("manual"))
+
+    confirmed = await Tool._get_confirmation(coder, "git status", False)
+
+    assert confirmed is True
+    assert coder.io.asks >= 1
+
+
+async def test_agent_auto_policy_overrides_global_yolo():
+    coder = FakeCoder(policy("yolo"), coder_policy=policy("auto"))
+
+    confirmed = await Tool._get_confirmation(coder, "git reset --hard", False)
+
+    assert confirmed is False
+    assert "work/changes-discard" in coder.io.errors[0]
+
+
+async def test_agent_category_override_enables_guard():
+    coder = FakeCoder(
+        policy("auto", "ask", git=False),
+        coder_policy=policy("auto", "ask", git=True),
+        confirm_result=False,
+    )
+    confirmed = await Tool._get_confirmation(coder, "git reset --hard", False)
+
+    assert confirmed is False
+    assert coder.io.asks == 1
+
+
+async def test_missing_coder_policy_falls_back_to_args_policy():
+    coder = FakeCoder(policy("yolo"))
+
+    confirmed = await Tool._get_confirmation(coder, "rm -rf /", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+@pytest.mark.parametrize(
+    "mode,behavior",
+    [("auto", "block"), ("auto", "ask"), ("manual", "block")],
+)
+async def test_allowed_single_destructive_command_bypasses_policy(mode, behavior):
+    coder = FakeCoder(policy(mode, behavior=behavior), allowed_commands=["rm -rf /"])
+
+    confirmed = await Tool._get_confirmation(coder, "rm -rf /", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+async def test_allowed_single_command_bypasses_without_policy():
+    coder = FakeCoder(None, allowed_commands=["rm -rf /"])
+
+    confirmed = await Tool._get_confirmation(coder, "rm -rf /", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+async def test_allowed_compound_all_subcommands_bypasses_policy(mode):
+    coder = FakeCoder(
+        policy(mode),
+        allowed_commands=["git reset --hard*", "echo*"],
+    )
+
+    confirmed = await Tool._get_confirmation(coder, "git reset --hard && echo done", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+async def test_allowed_risky_subcommand_exempts_only_itself():
+    coder = FakeCoder(policy("auto"), allowed_commands=["git reset --hard*"])
+
+    confirmed = await Tool._get_confirmation(coder, "git reset --hard && echo done", False)
+
+    assert confirmed is True
+    assert coder.io.asks == 0
+
+
+async def test_allowed_safe_subcommand_does_not_hide_destructive_one():
+    coder = FakeCoder(policy("auto"), allowed_commands=["pytest*"])
+
+    confirmed = await Tool._get_confirmation(coder, "pytest && rm -rf /", False)
+
+    assert confirmed is False
+    assert coder.io.asks == 0
+
+
+async def test_allowed_safe_subcommand_still_prompts_in_manual():
+    coder = FakeCoder(policy("manual"), confirm_result=False, allowed_commands=["pytest*"])
+
+    confirmed = await Tool._get_confirmation(coder, "pytest && rm -rf /", False)
 
     assert confirmed is False
     assert coder.io.asks == 1

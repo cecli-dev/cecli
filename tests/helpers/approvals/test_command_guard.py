@@ -2,7 +2,7 @@
 
 import pytest
 
-from cecli.helpers.approvals import check_command
+from cecli.helpers.approvals import check_command, is_command_allowed
 
 CWD = "/home/user/project"
 HOME = "/home/user"
@@ -86,3 +86,51 @@ def test_allows_routine_commands(command):
     verdict = check_command(command, cwd=CWD, home=HOME)
 
     assert not verdict.blocked, f"{command} -> {verdict.rule}: {verdict.reason}"
+
+
+def test_allowed_command_bypasses_guard():
+    verdict = check_command("rm -rf /", cwd=CWD, home=HOME, allowed_commands=["rm -rf /"])
+
+    assert not verdict.blocked
+
+
+def test_allowed_compound_when_every_subcommand_matches():
+    verdict = check_command(
+        "git reset --hard && echo done",
+        cwd=CWD,
+        home=HOME,
+        allowed_commands=["git reset --hard*", "echo*"],
+    )
+
+    assert not verdict.blocked
+
+
+def test_allowed_risky_subcommand_exempts_only_itself():
+    verdict = check_command(
+        "git reset --hard && echo done",
+        cwd=CWD,
+        home=HOME,
+        allowed_commands=["git reset --hard*"],
+    )
+
+    assert not verdict.blocked
+
+
+def test_allowed_safe_subcommand_does_not_hide_destructive_one():
+    verdict = check_command(
+        "pytest && rm -rf /",
+        cwd=CWD,
+        home=HOME,
+        allowed_commands=["pytest*"],
+    )
+
+    assert verdict.blocked
+    assert verdict.rule == "machine/system-files-modify"
+
+
+def test_is_command_allowed_requires_every_subcommand():
+    assert is_command_allowed("pytest", ["pytest*"])
+    assert is_command_allowed("pytest && echo ok", ["pytest*", "echo*"])
+    assert not is_command_allowed("pytest && rm -rf /", ["pytest*"])
+    assert not is_command_allowed("pytest", [])
+    assert not is_command_allowed("", ["pytest*"])

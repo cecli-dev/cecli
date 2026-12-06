@@ -555,6 +555,7 @@ class TextualInputOutput(InputOutput):
         allow_tweak=False,
         acknowledge=False,
         coder_uuid=None,
+        approvals=None,
     ):
         """Override confirm_ask to show modal instead of inline prompt.
 
@@ -600,7 +601,7 @@ class TextualInputOutput(InputOutput):
                 question += f" [{default}]: "
 
             # Handle self.yes parameter (auto-yes for non-explicit confirmations)
-            approvals = getattr(self, "approvals", None)
+            approvals = approvals if approvals is not None else getattr(self, "approvals", None)
 
             if approvals is not None:
                 auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)

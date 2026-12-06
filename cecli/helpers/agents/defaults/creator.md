@@ -8,7 +8,8 @@ agent-config:
   allow_external_paths: true
   # Creator runs unattended while building extensions; do not block on
   # command/tool confirmations that nobody is watching.
-  skip_cli_confirmations: true
+  approvals:
+    mode: yolo
   allow_scripting: false
   servers_includelist:
     - local

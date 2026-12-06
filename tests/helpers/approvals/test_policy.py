@@ -3,13 +3,13 @@
 import pytest
 
 from cecli.helpers.approvals import (
+    CATEGORIES,
     ApprovalMode,
     ApprovalsPolicy,
     BlockAction,
     parse_policy,
 )
 from cecli.helpers.approvals.config import security_config_with_approvals
-from cecli.helpers.approvals.verdict import CATEGORIES
 
 SECURITY = {
     "allowed-domains": ["github.com"],
@@ -110,8 +110,8 @@ def test_empty_policy_object():
     assert isinstance(parse_policy({}), ApprovalsPolicy)
 
 
-def test_behavior_defaults_to_ask_and_parses_options():
-    assert parse_policy(None).behavior is BlockAction.ASK
+def test_behavior_defaults_to_block_and_parses_options():
+    assert parse_policy(None).behavior is BlockAction.BLOCK
     assert parse_policy({"approvals": {"behavior": "block"}}).behavior is BlockAction.BLOCK
     assert parse_policy({"approvals": {"behavior": "ask"}}).behavior is BlockAction.ASK
 

@@ -82,7 +82,10 @@ class AcpInputOutput(InputOutput):
         if group:
             allow_never = True
 
-        approvals = getattr(self, "approvals", None)
+        approvals = kwargs.get("approvals")
+
+        if approvals is None:
+            approvals = getattr(self, "approvals", None)
 
         if approvals is not None:
             auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)

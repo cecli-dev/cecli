@@ -33,7 +33,7 @@ security-config:
     - example.com
   approvals:
     mode: auto
-    behavior: ask
+    behavior: block
     categories:
       catastrophe: true
       git: true
@@ -54,7 +54,7 @@ The security configuration accepts a JSON/YAML object that can contain multiple 
 
 Controls how cecli handles routine confirmations and shell command checks:
 
-- **`auto`** *(default)* — Auto-approves routine work without prompting, while evaluating shell commands against enabled risk categories. Flagged commands either prompt for explicit confirmation (`behavior: ask`, default) or are hard-blocked (`behavior: block`).
+- **`auto`** *(default)* — Auto-approves routine work without prompting, while evaluating shell commands against enabled risk categories. Flagged commands are hard-blocked by default (`behavior: block`) or prompt for explicit confirmation (`behavior: ask`).
 - **`manual`** — Prompts for every confirmation; the command guard is not consulted.
 - **`yolo`** — Skips all confirmations and skips command guard evaluation.
 
@@ -64,12 +64,12 @@ Controls how cecli handles routine confirmations and shell command checks:
 3. `security-config.approvals.mode`
 4. Default: `auto` (when neither `--yes-always` nor `--yes-always-commands` is specified)
 
-#### `approvals.behavior` (string, default: `"ask"`)
+#### `approvals.behavior` (string, default: `"block"`)
 
 Controls what happens in `auto` mode when the command guard flags a shell command in an enabled category:
 
-- **`ask`** *(default)* — Warns with the matched rule and reason, then asks for explicit user confirmation before running the command (similar to nah's delegate behavior).
-- **`block`** — Hard-blocks the command with an error and never prompts.
+- **`block`** *(default)* — Hard-blocks the command with an error and never prompts.
+- **`ask`** — Warns with the matched rule and reason, then asks for explicit user confirmation before running the command (similar to nah's delegate behavior).
 
 #### `approvals.categories` (mapping of category to boolean, default: all `true`)
 
@@ -166,7 +166,7 @@ security-config:
     - pypi.org
   approvals:
     mode: auto # auto (default), manual, or yolo
-    behavior: ask # ask (default) or block
+    behavior: block # block (default) or ask
     categories:
       catastrophe: true
       git: true
@@ -241,7 +241,21 @@ agent-config:
 security-config:
   allowed-domains:
     - github.com
-    - docs.python.org
+```
+
+`agent-config` also supports the same `approvals` object for per-agent overrides. It is layered over the global `security-config.approvals` policy, so an agent only needs to specify the keys it changes.
+
+```yaml
+security-config:
+  approvals:
+    mode: auto
+    categories:
+      remote: true
+
+agent-config:
+  # This agent never prompts or consults the command guard
+  approvals:
+    mode: yolo
 ```
 
 ### Custom Commands

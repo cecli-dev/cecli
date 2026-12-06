@@ -2070,9 +2070,9 @@ async def task(message, setting=None, env=None, force_git_root=None, return_code
         settings_dict["tui"] = False
         settings_dict["yes-always"] = True
 
-        # Add agent-config with skip_cli_confirmations: true as JSON string
+        # Add agent-config with approvals mode yolo as JSON string
         # Merge with existing agent-config if present
-        agent_config = {"skip_cli_confirmations": True}
+        agent_config = {"approvals": {"mode": "yolo"}}
         if "agent-config" in settings_dict:
             try:
                 existing_config = json.loads(settings_dict["agent-config"])
