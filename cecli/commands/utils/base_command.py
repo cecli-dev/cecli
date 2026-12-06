@@ -143,7 +143,6 @@ class BaseCommand(ABC, metaclass=CommandMeta):
             "from_coder": coder,
             "edit_format": edit_format,
             "summarize_from_coder": False,
-            "num_cache_warming_pings": 0,
             "coder_commit_hashes": coder.coder_commit_hashes,
             "args": coder.args,
             "done_messages": [],

@@ -1448,8 +1448,6 @@ async def main_async(
         [main_model.weak_model, main_model],
         args.max_chat_history_tokens or main_model.max_chat_history_tokens,
     )
-    if args.cache_prompts and args.map_refresh == "auto":
-        args.map_refresh = "files"
     if not main_model.streaming:
         if args.stream:
             io.tool_warning(
@@ -1525,10 +1523,8 @@ async def main_async(
             commands=commands,
             summarizer=summarizer,
             map_refresh=args.map_refresh,
-            cache_prompts=args.cache_prompts,
             map_mul_no_files=args.map_multiplier_no_files,
             map_max_line_length=args.map_max_line_length,
-            num_cache_warming_pings=args.cache_keepalive_pings,
             suggest_shell_commands=args.suggest_shell_commands,
             chat_language=args.chat_language,
             commit_language=args.commit_language,
@@ -1715,8 +1711,6 @@ async def main_async(
         )
         io.tool_output(f"Cur working dir: {Path.cwd()}")
         io.tool_output(f"Git working dir: {git_root}")
-    if args.stream and args.cache_prompts and args.verbose:
-        io.tool_warning("Cost estimates may be inaccurate when using streaming and caching.")
     if args.load:
         await commands.execute("load", args.load)
     if args.message:
@@ -1845,11 +1839,9 @@ async def main_async(
         return await graceful_exit(coder, return_code)
     while True:
         try:
-            coder.ok_to_warm_cache = bool(args.cache_keepalive_pings)
             await coder.run()
             return await graceful_exit(coder)
         except SwitchCoderSignal as switch:
-            coder.ok_to_warm_cache = False
             await coder.auto_save_session(force=True)
 
             if hasattr(switch, "placeholder") and switch.placeholder is not None:
@@ -1859,7 +1851,6 @@ async def main_async(
 
             if "show_announcements" in kwargs:
                 del kwargs["show_announcements"]
-            kwargs["num_cache_warming_pings"] = 0
             kwargs["args"] = coder.args
 
             for tag in [MessageTag.SYSTEM, MessageTag.EXAMPLES, MessageTag.STATIC]:

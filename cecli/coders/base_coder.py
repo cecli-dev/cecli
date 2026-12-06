@@ -290,9 +290,6 @@ class Coder(metaclass=UsageMeta):
     message_tokens_received = 0
     message_cached_tokens = 0
     message_cost_deferred = None
-    add_cache_headers = False
-    cache_warming_thread = None
-    num_cache_warming_pings = 0
     suggest_shell_commands = True
     detect_urls = True
     ignore_mentions = None
@@ -323,8 +320,6 @@ class Coder(metaclass=UsageMeta):
     large_file_token_threshold = (
         25000  # Files larger than this will be truncated when context management is enabled
     )
-
-    ok_to_warm_cache = False
 
     # Weak reference to TUI app instance (when running in TUI mode)
     tui = None
@@ -394,7 +389,6 @@ class Coder(metaclass=UsageMeta):
             use_kwargs.update(kwargs)  # override passed kwargs
 
             kwargs = use_kwargs
-            from_coder.ok_to_warm_cache = False
 
         res = None
         if (
@@ -504,9 +498,7 @@ class Coder(metaclass=UsageMeta):
         map_max_line_length=100,
         commands=None,
         summarizer=None,
-        map_refresh="auto",
-        cache_prompts=False,
-        num_cache_warming_pings=0,
+        map_refresh="files",
         suggest_shell_commands=True,
         chat_language=None,
         commit_language=None,
@@ -590,7 +582,6 @@ class Coder(metaclass=UsageMeta):
         # Init metadata should not persist between initializations
         self.init_metadata = {}
 
-        self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_manager = mcp_manager
         self.enable_context_compaction = enable_context_compaction
 
@@ -672,9 +663,6 @@ class Coder(metaclass=UsageMeta):
         )
 
         self.stream = stream and self.get_active_model().streaming and not self.manual_copy_paste
-
-        if cache_prompts and self.get_active_model().cache_control:
-            self.add_cache_headers = True
 
         self.show_diffs = show_diffs
 
@@ -1025,10 +1013,6 @@ class Coder(metaclass=UsageMeta):
         reasoning_effort = self.get_active_model().get_reasoning_effort()
         if reasoning_effort:
             settings_items.append(f"reasoning {reasoning_effort}")
-
-        # Prompt cache
-        # if self.add_cache_headers or main_model.caches_by_default:
-        #   settings_items.append("prompt cache")
 
         # Infinite output
         # if main_model.info.get("supports_assistant_prefill") and self.verbose:
@@ -2566,62 +2550,6 @@ class Coder(metaclass=UsageMeta):
         chunks = self.format_chat_chunks()
         return chunks
 
-    def warm_cache(self, chunks):
-        if not self.add_cache_headers:
-            return
-        if not self.num_cache_warming_pings:
-            return
-        if not self.ok_to_warm_cache:
-            return
-
-        delay = 5 * 60 - 5
-        delay = float(os.environ.get("CECLI_CACHE_KEEPALIVE_DELAY", delay))
-        self.next_cache_warm = time.time() + delay
-        self.warming_pings_left = self.num_cache_warming_pings
-        self.cache_warming_chunks = chunks
-
-        if self.cache_warming_thread:
-            return
-
-        def warm_cache_worker():
-            while self.ok_to_warm_cache:
-                time.sleep(1)
-                if self.warming_pings_left <= 0:
-                    continue
-                now = time.time()
-                if now < self.next_cache_warm:
-                    continue
-
-                self.warming_pings_left -= 1
-                self.next_cache_warm = time.time() + delay
-
-                kwargs = dict(self.get_active_model().extra_params) or dict()
-                kwargs["max_tokens"] = 1
-
-                try:
-                    completion = litellm.completion(
-                        model=self.get_active_model().name,
-                        messages=ConversationService.get_manager(self).get_messages_dict(),
-                        stream=False,
-                        **kwargs,
-                    )
-                except Exception as err:
-                    self.io.tool_warning(f"Cache warming error: {str(err)}")
-                    continue
-
-                cache_hit_tokens = getattr(
-                    completion.usage, "prompt_cache_hit_tokens", 0
-                ) or getattr(completion.usage, "cache_read_input_tokens", 0)
-
-                if self.verbose:
-                    self.io.tool_output(f"Warmed {format_tokens(cache_hit_tokens)} cached tokens.")
-
-        self.cache_warming_thread = threading.Timer(0, warm_cache_worker)
-        self.cache_warming_thread.daemon = True
-        self.cache_warming_thread.start()
-
-        return chunks
-
     async def check_tokens(self, messages):
         """Check if the messages will fit within the model's token limits."""
         input_tokens = self.get_active_model().token_count(messages)
@@ -3621,10 +3549,6 @@ class Coder(metaclass=UsageMeta):
             self.io.tool_warning(res)
 
         return res
-
-    def __del__(self):
-        """Cleanup when the Coder object is destroyed."""
-        self.ok_to_warm_cache = False
 
     def _release_response_buffers(self):
         """Drop per-turn LLM stream data now that the turn has completed.

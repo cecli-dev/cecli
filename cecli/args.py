@@ -624,21 +624,6 @@ def get_parser(default_config_files, git_root):
     )
 
     ##########
-    group = parser.add_argument_group("Cache settings")
-    group.add_argument(
-        "--cache-prompts",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Enable caching of prompts (default: False)",
-    )
-    group.add_argument(
-        "--cache-keepalive-pings",
-        type=int,
-        default=0,
-        help="Number of times to ping at 5min intervals to keep prompt cache warm (default: 0)",
-    )
-
-    ##########
     group = parser.add_argument_group("Rate limiting")
     group.add_argument(
         "--tokens-per-minute",
@@ -661,10 +646,10 @@ def get_parser(default_config_files, git_root):
     group.add_argument(
         "--map-refresh",
         choices=["auto", "always", "files", "manual"],
-        default="auto",
+        default="files",
         help=(
             "Control how often the repo map is refreshed. Options: auto, always, files, manual"
-            " (default: auto)"
+            " (default: files)"
         ),
     )
     group.add_argument(

@@ -140,7 +140,7 @@ async def test_toc_slugs_round_trip():
 
     assert entry["_"]["type"] == "doc_toc"
     assert entry["_"]["sections"] == 13
-    assert entry["_"]["keys"] == 129
+    assert entry["_"]["keys"] == 127
     assert '<doc_toc path="config/conf.md"' in entry["content"]
     assert "merge-precedence YAML Config File > Merge Precedence (L28-184)" in entry["content"]
 
@@ -161,11 +161,11 @@ async def test_config_key_anchor_reads_the_key_pair():
     assert entry["_"]["type"] == "doc_file"
     assert entry["_"]["key"] == "dark-mode"
     assert entry["_"]["value"] == "false"
-    assert entry["_"]["range"] == [362, 363]
+    assert entry["_"]["range"] == [354, 355]
 
     content = entry["content"]
     assert 'key="dark-mode"' in content
-    assert 'lines="362-363"' in content
+    assert 'lines="354-355"' in content
     assert "## Use colors suitable for a dark terminal background" in content
     assert "#dark-mode: false" in content
 
@@ -178,7 +178,7 @@ async def test_unknown_key_fails_loud():
     error = data["errors"][0]
     assert 'No heading or key matched "dark-modes"' in error
     assert "Closest key: dark-mode" in error
-    assert "129 keys" in error
+    assert "127 keys" in error
 
 
 @pytest.mark.asyncio

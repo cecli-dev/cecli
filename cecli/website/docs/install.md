@@ -97,7 +97,6 @@ model: <model of your choice>
 agent: true
 auto-commits: true
 auto-save: true
-cache-prompts: true
 check-update: true
 
 mcp-servers:

@@ -1040,7 +1040,6 @@ def run_test_real(
         stream=False,
         verbose=verbose,
         # auto_lint=False,  # disabled for code-in-json experiments
-        cache_prompts=True,
         suggest_shell_commands=False,
         ignore_mentions=ignore_files,
         # Reduce repo map contention and size for benchmarks
