@@ -405,6 +405,23 @@
 ## Always say yes to every confirmation
 #yes-always: false
 
+## Approval mode: auto (default), manual, or yolo
+#approval-mode: auto
+
+## Security configuration (URL allowlist and shell command approvals)
+#security-config:
+#  allowed-domains:
+#    - github.com
+#  approvals:
+#    mode: auto        # auto (default), manual, or yolo
+#    behavior: ask     # ask (default) or block
+#    categories:
+#      catastrophe: true
+#      git: true
+#      remote: true
+#      containers: true
+#      compromise: true
+
 ## Enable verbose output
 #verbose: false
 

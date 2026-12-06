@@ -476,6 +476,7 @@ class InputOutput:
             self.pretty = False
 
         self.yes = yes
+        self.approvals = None
         self.group_responses = dict()
 
         self.input_history_file = input_history_file
@@ -1385,7 +1386,14 @@ class InputOutput:
                 else:
                     self.tool_output(subject, bold=True)
 
-            if self.yes is True and not explicit_yes_required:
+            approvals = getattr(self, "approvals", None)
+
+            if approvals is not None:
+                auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)
+            else:
+                auto_yes = self.yes is True and not explicit_yes_required
+
+            if auto_yes:
                 res = "y"
             elif group_response and group_response in self.group_responses:
                 return self.group_responses[group_response]

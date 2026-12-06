@@ -281,6 +281,60 @@ class Tool(BaseTool):
         via _print_tool_call_info) is responsible for displaying the command
         before this runs. Do not print the command here or it will appear twice.
         """
+        policy = getattr(getattr(coder, "args", None), "approvals_policy", None)
+
+        if policy is None:
+            policy = getattr(getattr(coder, "io", None), "approvals", None)
+
+        if policy is not None:
+            from cecli.approvals import ApprovalMode, BlockAction, check_command
+
+            if policy.mode is ApprovalMode.YOLO:
+                return True
+
+            project_root = getattr(coder, "root", None) or os.getcwd()
+
+            if policy.mode is ApprovalMode.AUTO:
+                verdict = check_command(
+                    command_string,
+                    cwd=project_root,
+                    home=os.path.expanduser("~"),
+                    project_root=project_root,
+                )
+
+                if not (verdict.blocked and policy.category_enabled(verdict.category)):
+                    return True
+
+                if policy.behavior is BlockAction.BLOCK:
+                    coder.io.tool_error(
+                        f"Blocked potentially destructive command ({verdict.rule}): "
+                        f"{verdict.reason}"
+                    )
+                    return False
+
+                warning = (
+                    f"Command flagged by approval guard ({verdict.rule}): " f"{verdict.reason}"
+                )
+
+                if hasattr(coder.io, "tool_warning"):
+                    coder.io.tool_warning(warning)
+                else:
+                    coder.io.tool_error(warning)
+
+                if background:
+                    prompt = (
+                        f"Allow execution of this flagged background command " f"({verdict.rule})?"
+                    )
+                else:
+                    prompt = f"Allow execution of this flagged command ({verdict.rule})?"
+
+                return await coder.io.confirm_ask(
+                    prompt,
+                    explicit_yes_required=True,
+                    allow_never=True,
+                    group_response="Shell Tool",
+                )
+
         # Hash command for dict key lookup
         command_hash = cls._hash_command(command_string)
 
@@ -290,7 +344,10 @@ class Tool(BaseTool):
                 return True  # Previously approved for session
             # Previously declined - skip session question, continue to normal confirmation
 
-        if coder.skip_cli_confirmations or getattr(coder.args, "yes_always_commands", False):
+        if coder.skip_cli_confirmations:
+            return True
+
+        if policy is None and getattr(coder.args, "yes_always_commands", False):
             return True
 
         # Check if command matches any allowed_commands patterns

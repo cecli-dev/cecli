@@ -571,7 +571,17 @@ def get_parser(default_config_files, git_root):
         ),
         default=None,
     )
-
+    group.add_argument(
+        "--approval-mode",
+        choices=["manual", "auto", "yolo"],
+        default=None,
+        help=(
+            "Approval mode: auto (default) skips routine prompts and guards risky "
+            "command categories (asks by default; configurable via "
+            "security-config.approvals.behavior), manual asks for every confirmation, "
+            "yolo skips all confirmations and command checks (like --yes-always-commands)"
+        ),
+    )
     ##########
     group = parser.add_argument_group("Context Compaction")
     group.add_argument(

@@ -2,6 +2,7 @@ pytest
 pytest-asyncio
 pytest-env
 pytest-mock
+aiohttp
 pip-tools
 lox
 matplotlib

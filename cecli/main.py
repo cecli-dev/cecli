@@ -992,6 +992,24 @@ async def main_async(
         args.tool_warning_color = "#FFA500"
         args.assistant_output_color = "blue"
         args.code_theme = "default"
+    from cecli.approvals import ApprovalMode, parse_policy
+
+    policy = parse_policy(
+        getattr(args, "security_config", None),
+        mode=getattr(args, "approval_mode", None),
+        yes_always=args.yes_always,
+        yes_always_commands=args.yes_always_commands,
+    )
+    args.approvals_policy = policy
+
+    if policy.mode is ApprovalMode.YOLO:
+        args.yes_always = True
+        args.yes_always_commands = True
+    elif policy.mode is ApprovalMode.AUTO and policy.explicit:
+        args.yes_always = True
+    elif policy.explicit:
+        args.yes_always = False
+        args.yes_always_commands = False
     if return_coder and args.yes_always is None:
         args.yes_always = True
     if args.yes_always_commands:
@@ -1005,7 +1023,7 @@ async def main_async(
         io_class = AcpInputOutput
 
     def get_io(pretty):
-        return io_class(
+        io = io_class(
             pretty,
             args.yes_always,
             args.input_history_file,
@@ -1035,6 +1053,8 @@ async def main_async(
             show_spinner=args.spinner,
             render_markdown=args.markdown,
         )
+        io.approvals = args.approvals_policy
+        return io
 
     validate_tui_args(args)
     output_queue = None
@@ -1054,6 +1074,7 @@ async def main_async(
                 args.tui = True
                 args.linear_output = True
                 io, output_queue, input_queue = create_tui_io(args, editing_mode)
+                io.approvals = args.approvals_policy
                 supress_tui = False
             except ImportError as e:
                 print("Error: --tui requires 'textual' package")

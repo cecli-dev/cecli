@@ -600,7 +600,14 @@ class TextualInputOutput(InputOutput):
                 question += f" [{default}]: "
 
             # Handle self.yes parameter (auto-yes for non-explicit confirmations)
-            if self.yes is True and not explicit_yes_required:
+            approvals = getattr(self, "approvals", None)
+
+            if approvals is not None:
+                auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)
+            else:
+                auto_yes = self.yes is True and not explicit_yes_required
+
+            if auto_yes:
                 res = "y"
                 # Log the auto-response
                 hist = f"{question.strip()} {res}"
