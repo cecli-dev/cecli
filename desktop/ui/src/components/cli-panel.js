@@ -32,7 +32,7 @@ import {
 import { resolve_terminal_state_event } from '../core/terminal-state.js';
 import { get_terminal_logs, push_terminal_log, subscribe_terminal_log } from '../core/log-bus.js';
 import { StoreController, store } from '../core/store.js';
-import { CHEVRON_ICON } from '../core/constants.js';
+import { CHEVRON_ICON, EXPAND_ICON, SHRINK_ICON } from '../core/constants.js';
 
 const COLLAPSE_KEY = 'cecli.cli.collapsed';
 const LEGACY_COLLAPSE_KEY = 'cecli.terminal.collapsed';
@@ -50,12 +50,14 @@ export class CliPanel extends LitElement {
     unread_total: { type: Number, state: true },
     stdin_tab_key: { type: String, state: true },
     notice: { type: String, state: true },
+    fullscreen: { type: Boolean },
   };
 
   constructor() {
     super();
     this._store = new StoreController(this, store);
     this.collapsed = this._read_bool(COLLAPSE_KEY, this._read_bool(LEGACY_COLLAPSE_KEY, true));
+    this.fullscreen = false;
     this.active_key = '';
     this.workspace_key = 'unassigned';
     this.bridge_id = '';
@@ -161,6 +163,13 @@ export class CliPanel extends LitElement {
               ? html`<button class="cli-action" type="button" title="Restart shell" @click=${this._on_restart_click}>Restart</button>`
               : nothing}
           </span>
+          <button
+            class="cli-fullscreen"
+            type="button"
+            aria-label=${this.fullscreen ? 'Exit terminal full screen' : 'Terminal full screen'}
+            aria-pressed=${String(this.fullscreen)}
+            @click=${this._on_fullscreen_click}
+          >${this.fullscreen ? SHRINK_ICON : EXPAND_ICON}</button>
           <button
             class="cli-chevron"
             type="button"
@@ -733,11 +742,26 @@ export class CliPanel extends LitElement {
     this._release_input(this._active_tab());
   }
 
+  _on_fullscreen_click(event) {
+    event.stopPropagation();
+    if (this.collapsed) this._toggle_collapsed();
+    this._dispatch_fullscreen();
+  }
+
+  _dispatch_fullscreen() {
+    document.dispatchEvent(
+      new CustomEvent('cecli:pane-fullscreen', {
+        detail: { pane: 'cli' },
+      }),
+    );
+  }
+
   _toggle_collapsed(event) {
     if (event) event.stopPropagation();
 
     if (!this.collapsed) this._release_input(this._active_tab());
     this.collapsed = !this.collapsed;
+    if (this.collapsed && this.fullscreen) this._dispatch_fullscreen();
     this.toggleAttribute('data-collapsed', this.collapsed);
     this._persist_bool(COLLAPSE_KEY, this.collapsed);
     this._persist_bool(LEGACY_COLLAPSE_KEY, this.collapsed);

@@ -41,3 +41,15 @@
     display: none;
   }
 }
+
+.workspace-shell[data-fullscreen-pane='browser'] .workbench-panel,
+.workspace-shell[data-fullscreen-pane='cli'] .workbench-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.workbench-panel[data-fullscreen-pane='browser'] > cli-panel,
+.workbench-panel[data-fullscreen-pane='cli'] > browser-panel {
+  display: none;
+}

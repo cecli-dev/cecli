@@ -5,6 +5,8 @@ import {
   ARROW_UP_RIGHT_ICON,
   CHEVRON_ICON,
   CLOSE_ICON,
+  EXPAND_ICON,
+  SHRINK_ICON,
 } from '../core/constants.js';
 
 import {
@@ -84,6 +86,10 @@ const GLOBE_ICON = html`
 `;
 
 export class BrowserPanel extends LitElement {
+  static properties = {
+    fullscreen: { type: Boolean },
+  };
+
   constructor() {
     super();
     this._available = null;
@@ -113,6 +119,7 @@ export class BrowserPanel extends LitElement {
     this._launch_on_startup = false;
     this._saving_config = false;
     this._collapsed = false;
+    this.fullscreen = false;
     this._scroll = { x: 0, y: 0, maxX: 0, maxY: 0 };
     this._scroll_known = false;
     this._dialog = null;
@@ -256,6 +263,14 @@ export class BrowserPanel extends LitElement {
             data-state=${status.state}
             title=${this._status_detail()}
           >${status.label}</span>
+          <button
+            type="button"
+            class="browser-fullscreen"
+            title=${this.fullscreen ? 'Exit browser full screen' : 'Browser full screen'}
+            aria-label=${this.fullscreen ? 'Exit browser full screen' : 'Browser full screen'}
+            aria-pressed=${String(this.fullscreen)}
+            @click=${this._on_fullscreen_click}
+          >${this.fullscreen ? SHRINK_ICON : EXPAND_ICON}</button>
           <button
             type="button"
             class="browser-collapse"
@@ -783,10 +798,25 @@ export class BrowserPanel extends LitElement {
     `;
   }
 
+  _on_fullscreen_click(event) {
+    event.stopPropagation();
+    if (this._collapsed) this._toggle_collapsed();
+    this._dispatch_fullscreen();
+  }
+
+  _dispatch_fullscreen() {
+    document.dispatchEvent(
+      new CustomEvent('cecli:pane-fullscreen', {
+        detail: { pane: 'browser' },
+      }),
+    );
+  }
+
   _toggle_collapsed(event) {
     if (event) event.stopPropagation();
     this._collapsed = !this._collapsed;
     this._close_menu();
+    if (this._collapsed && this.fullscreen) this._dispatch_fullscreen();
     if (this._collapsed) {
       this._close_stream();
     } else if (!document.hidden) {

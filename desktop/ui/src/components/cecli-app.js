@@ -26,6 +26,7 @@ export class CecliApp extends LitElement {
     this._chat_collapsed = false;
     this._sidebar_collapsed = false;
     this._workbench_collapsed = false;
+    this._fullscreen_pane = null;
   }
 
   createRenderRoot() {
@@ -36,10 +37,13 @@ export class CecliApp extends LitElement {
     super.connectedCallback();
     this._on_global_keydown = this._on_global_keydown.bind(this);
     document.addEventListener('keydown', this._on_global_keydown);
+    this._on_pane_fullscreen = this._on_pane_fullscreen.bind(this);
+    document.addEventListener('cecli:pane-fullscreen', this._on_pane_fullscreen);
   }
 
   disconnectedCallback() {
     document.removeEventListener('keydown', this._on_global_keydown);
+    document.removeEventListener('cecli:pane-fullscreen', this._on_pane_fullscreen);
     super.disconnectedCallback();
   }
 
@@ -58,6 +62,7 @@ export class CecliApp extends LitElement {
           data-chat-collapsed=${String(this._chat_collapsed)}
           data-sidebar-collapsed=${String(this._sidebar_collapsed)}
           data-workbench-collapsed=${String(this._workbench_collapsed)}
+          data-fullscreen-pane=${this._fullscreen_pane || 'none'}
         >
           <session-sidebar
             @add-workspace=${this._on_add_workspace}
@@ -73,7 +78,9 @@ export class CecliApp extends LitElement {
               </div>
             </div>
           </main>
-          <workbench-panel></workbench-panel>
+          <workbench-panel
+            .fullscreenPane=${this._fullscreen_pane || ''}
+          ></workbench-panel>
         </div>
       </div>
       <toast-stack></toast-stack>
@@ -140,6 +147,8 @@ export class CecliApp extends LitElement {
 
   _on_toggle_pane(event) {
     const pane = event.detail && event.detail.pane;
+    this._fullscreen_pane = null;
+
     if (pane === 'sidebar') {
       this._sidebar_collapsed = !this._sidebar_collapsed;
     } else if (pane === 'chat') {
@@ -149,6 +158,15 @@ export class CecliApp extends LitElement {
       this._workbench_collapsed = !this._workbench_collapsed;
       if (this._workbench_collapsed) this._chat_collapsed = false;
     }
+
+    this.requestUpdate();
+  }
+
+  _on_pane_fullscreen(event) {
+    const pane = event.detail && event.detail.pane;
+    if (pane !== 'browser' && pane !== 'cli') return;
+
+    this._fullscreen_pane = this._fullscreen_pane === pane ? null : pane;
     this.requestUpdate();
   }
 
