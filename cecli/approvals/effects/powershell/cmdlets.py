@@ -213,7 +213,8 @@ def _handle_content_write(name: str, args: PsArgs, cwd: Path, ctx: EvalContext) 
         item_name = args.value("-name")
 
         if item_name and targets:
-            targets = [f"{targets[0].rstrip('/\\\\')}/{item_name}"]
+            base = targets[0].rstrip("/\\")
+            targets = [f"{base}/{item_name}"]
         elif item_name and not targets:
             targets = [item_name]
 
