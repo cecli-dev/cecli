@@ -290,9 +290,6 @@ class Coder(metaclass=UsageMeta):
     message_tokens_received = 0
     message_cached_tokens = 0
     message_cost_deferred = None
-    add_cache_headers = False
-    cache_warming_thread = None
-    num_cache_warming_pings = 0
     suggest_shell_commands = True
     detect_urls = True
     ignore_mentions = None
@@ -323,8 +320,6 @@ class Coder(metaclass=UsageMeta):
     large_file_token_threshold = (
         25000  # Files larger than this will be truncated when context management is enabled
     )
-
-    ok_to_warm_cache = False
 
     # Weak reference to TUI app instance (when running in TUI mode)
     tui = None
@@ -394,7 +389,6 @@ class Coder(metaclass=UsageMeta):
             use_kwargs.update(kwargs)  # override passed kwargs
 
             kwargs = use_kwargs
-            from_coder.ok_to_warm_cache = False
 
         res = None
         if (
@@ -504,9 +498,7 @@ class Coder(metaclass=UsageMeta):
         map_max_line_length=100,
         commands=None,
         summarizer=None,
-        map_refresh="auto",
-        cache_prompts=False,
-        num_cache_warming_pings=0,
+        map_refresh="files",
         suggest_shell_commands=True,
         chat_language=None,
         commit_language=None,
@@ -590,7 +582,6 @@ class Coder(metaclass=UsageMeta):
         # Init metadata should not persist between initializations
         self.init_metadata = {}
 
-        self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_manager = mcp_manager
         self.enable_context_compaction = enable_context_compaction
 
@@ -672,9 +663,6 @@ class Coder(metaclass=UsageMeta):
         )
 
         self.stream = stream and self.get_active_model().streaming and not self.manual_copy_paste
-
-        if cache_prompts and self.get_active_model().cache_control:
-            self.add_cache_headers = True
 
         self.show_diffs = show_diffs
 
@@ -1025,10 +1013,6 @@ class Coder(metaclass=UsageMeta):
         reasoning_effort = self.get_active_model().get_reasoning_effort()
         if reasoning_effort:
             settings_items.append(f"reasoning {reasoning_effort}")
-
-        # Prompt cache
-        # if self.add_cache_headers or main_model.caches_by_default:
-        #   settings_items.append("prompt cache")
 
         # Infinite output
         # if main_model.info.get("supports_assistant_prefill") and self.verbose:
@@ -2096,11 +2080,12 @@ class Coder(metaclass=UsageMeta):
     # Old summarization system removed - using context compaction logic instead
 
     async def compact_context_if_needed(self, force=False, message=""):
+        if self.enable_context_compaction or self.auto_memory:
+            # Trigger background observation/reflection check
+            await ObservationService.get_instance(self).check_and_trigger()
+
         if not self.enable_context_compaction:
             return
-
-        # Trigger background observation/reflection check
-        await ObservationService.get_instance(self).check_and_trigger()
 
         manager = ConversationService.get_manager(self)
         done_messages = manager.get_messages_dict(MessageTag.DONE)
@@ -2285,18 +2270,28 @@ class Coder(metaclass=UsageMeta):
                     for msg in reversed(latest_messages):
                         manager.add_message(msg, tag=tag)
 
-                    # Fire memorizer after successful compaction
-                    if self.auto_memory and self.edit_format not in ["subagent"]:
-                        from cecli.helpers.memory.utils import invoke_memorizer
+                    compaction_summaries.append(f"[{tag}] {text}")
 
-                        coroutines.fire_and_forget(invoke_memorizer(self, additional_context=text))
-
+            compaction_summaries = []
             await self._rate_limit_sleep()
             if done_tokens > self.context_compaction_max_tokens or done_tokens > cur_tokens:
                 await summarize_and_update(done_messages, MessageTag.DONE)
 
             if cur_tokens > self.context_compaction_max_tokens or cur_tokens > done_tokens:
                 await summarize_and_update(cur_messages, MessageTag.CUR)
+
+            # Fire memorizer once with the combined compaction summary
+            if compaction_summaries and self.auto_memory and self.edit_format not in ["subagent"]:
+                from cecli.helpers.memory.utils import invoke_memorizer
+
+                combined_summary = "\n\n".join(compaction_summaries)
+                coroutines.fire_and_forget(
+                    invoke_memorizer(
+                        self,
+                        additional_context=f"Compaction summary:\n{combined_summary}",
+                        force=True,
+                    )
+                )
 
             manager.clear_tag(MessageTag.DIFFS)
             manager.clear_tag(MessageTag.FILE_CONTEXTS)
@@ -2555,62 +2550,6 @@ class Coder(metaclass=UsageMeta):
         chunks = self.format_chat_chunks()
         return chunks
 
-    def warm_cache(self, chunks):
-        if not self.add_cache_headers:
-            return
-        if not self.num_cache_warming_pings:
-            return
-        if not self.ok_to_warm_cache:
-            return
-
-        delay = 5 * 60 - 5
-        delay = float(os.environ.get("CECLI_CACHE_KEEPALIVE_DELAY", delay))
-        self.next_cache_warm = time.time() + delay
-        self.warming_pings_left = self.num_cache_warming_pings
-        self.cache_warming_chunks = chunks
-
-        if self.cache_warming_thread:
-            return
-
-        def warm_cache_worker():
-            while self.ok_to_warm_cache:
-                time.sleep(1)
-                if self.warming_pings_left <= 0:
-                    continue
-                now = time.time()
-                if now < self.next_cache_warm:
-                    continue
-
-                self.warming_pings_left -= 1
-                self.next_cache_warm = time.time() + delay
-
-                kwargs = dict(self.get_active_model().extra_params) or dict()
-                kwargs["max_tokens"] = 1
-
-                try:
-                    completion = litellm.completion(
-                        model=self.get_active_model().name,
-                        messages=ConversationService.get_manager(self).get_messages_dict(),
-                        stream=False,
-                        **kwargs,
-                    )
-                except Exception as err:
-                    self.io.tool_warning(f"Cache warming error: {str(err)}")
-                    continue
-
-                cache_hit_tokens = getattr(
-                    completion.usage, "prompt_cache_hit_tokens", 0
-                ) or getattr(completion.usage, "cache_read_input_tokens", 0)
-
-                if self.verbose:
-                    self.io.tool_output(f"Warmed {format_tokens(cache_hit_tokens)} cached tokens.")
-
-        self.cache_warming_thread = threading.Timer(0, warm_cache_worker)
-        self.cache_warming_thread.daemon = True
-        self.cache_warming_thread.start()
-
-        return chunks
-
     async def check_tokens(self, messages):
         """Check if the messages will fit within the model's token limits."""
         input_tokens = self.get_active_model().token_count(messages)
@@ -2735,6 +2674,7 @@ class Coder(metaclass=UsageMeta):
 
             if self.stream:
                 self.mdstream = True
+                self._markdown_renderer = None
             else:
                 self.mdstream = None
         else:
@@ -2795,6 +2735,7 @@ class Coder(metaclass=UsageMeta):
 
                     if not should_retry:
                         self.mdstream = None
+                        self._markdown_renderer = None
                         await self.check_and_open_urls(err, ex_info.description)
                         break
 
@@ -2835,16 +2776,20 @@ class Coder(metaclass=UsageMeta):
                 except Exception as err:
                     self.error_code = 1
                     self.mdstream = None
+                    self._markdown_renderer = None
                     lines = traceback.format_exception(type(err), err, err.__traceback__)
                     self.io.tool_warning("".join(lines))
                     self.io.tool_error(str(err))
                     return
         finally:
             if self.mdstream:
-                content_to_show = (
-                    "" if self.tui and self.tui() else self.live_incremental_response(True)
-                )
-                self.stream_wrapper(content_to_show, final=True)
+                if self.markdown_output_enabled():
+                    self.update_markdown_stream(final=True)
+                else:
+                    content_to_show = (
+                        "" if self.tui and self.tui() else self.live_incremental_response(True)
+                    )
+                    self.stream_wrapper(content_to_show, final=True)
             self.mdstream = None
 
             # Ensure any waiting spinner is stopped
@@ -3502,14 +3447,10 @@ class Coder(metaclass=UsageMeta):
                     if server_name.lower() == "local":
                         # Apply per-instance tool name filtering
                         tool_name = tool.get("function", {}).get("name", "")
-                        if (
-                            self.registered_tools["excluded"]
-                            and tool_name.lower() in self.registered_tools["excluded"]
-                        ):
-                            continue
-                        if (
-                            self.registered_tools["included"]
-                            and tool_name.lower() not in self.registered_tools["included"]
+                        if not ToolRegistry.is_tool_allowed(
+                            tool_name,
+                            self.registered_tools["included"],
+                            self.registered_tools["excluded"],
                         ):
                             continue
 
@@ -3608,10 +3549,6 @@ class Coder(metaclass=UsageMeta):
             self.io.tool_warning(res)
 
         return res
-
-    def __del__(self):
-        """Cleanup when the Coder object is destroyed."""
-        self.ok_to_warm_cache = False
 
     def _release_response_buffers(self):
         """Drop per-turn LLM stream data now that the turn has completed.
@@ -4100,8 +4037,7 @@ class Coder(metaclass=UsageMeta):
                             and not self.ended_reasoning_content
                         ):
                             if not self.got_reasoning_content:
-                                text += f"<{REASONING_TAG}>\n\n"
-
+                                text += f"<{self.reasoning_tag_name}>\n\n"
                             text += reasoning_content
                             self.got_reasoning_content = True
                             if self.is_meaningful_reasoning(reasoning_content):
@@ -4121,9 +4057,12 @@ class Coder(metaclass=UsageMeta):
                     content_detector.push(text)
 
                 if self.show_pretty():
-                    # Use simplified streaming - just call the method with full content
-                    content_to_show = self.live_incremental_response(False)
-                    self.stream_wrapper(content_to_show, final=False)
+                    if self.markdown_output_enabled():
+                        self.update_markdown_stream(final=False)
+                    else:
+                        # Use simplified streaming - just call the method with full content
+                        content_to_show = self.live_incremental_response(False)
+                        self.stream_wrapper(content_to_show, final=False)
                 elif text:
                     # Apply reasoning tag formatting for non-pretty output
                     if nested.getter(self.args, "show_thinking"):
@@ -4172,8 +4111,12 @@ class Coder(metaclass=UsageMeta):
             and not self.ended_reasoning_content
         ):
             self.partial_response_content += f"\n\n</{self.reasoning_tag_name}>\n\n"
-            content_to_show = self.live_incremental_response(False)
-            self.stream_wrapper(content_to_show, final=False)
+
+            if self.markdown_output_enabled():
+                self.update_markdown_stream(final=False)
+            else:
+                content_to_show = self.live_incremental_response(False)
+                self.stream_wrapper(content_to_show, final=False)
 
         # The stream ran to completion without tripping the detector, so bleed the
         # relaxations back toward the configured limits.
@@ -4477,6 +4420,37 @@ class Coder(metaclass=UsageMeta):
             self._streaming_buffer_length = 0
             self.io.reset_streaming_response()
             return show_resp
+
+    def markdown_output_enabled(self):
+        """Return True when assistant output should be rendered as markdown."""
+
+        if self.tui and self.tui():
+            return False
+
+        return bool(getattr(self.io, "render_markdown_enabled", False))
+
+    def update_markdown_stream(self, final):
+        """Render the accumulated response through the streaming markdown renderer."""
+
+        show_resp = self.render_incremental_response(final)
+
+        if nested.getter(self.args, "show_thinking"):
+            show_resp = replace_reasoning_tags(show_resp, self.reasoning_tag_name)
+
+        renderer = getattr(self, "_markdown_renderer", None)
+
+        if renderer is None:
+            if not show_resp.strip():
+                return
+
+            self.io.stop_spinner()
+            renderer = self.io.get_assistant_mdstream()
+            self._markdown_renderer = renderer
+
+        renderer.update(show_resp, final=final)
+
+        if final:
+            self._markdown_renderer = None
 
     def render_incremental_response(self, final):
         # Just return the current content - the streaming logic will handle incremental updates

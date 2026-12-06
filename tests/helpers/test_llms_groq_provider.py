@@ -271,10 +271,9 @@ def test_pipeline_groq_second_turn_strips_replayed_fields(monkeypatch):
 
 
 def test_http_400_is_non_retryable_bad_request():
-    import httpx
-
     from cecli.exceptions import LiteLLMExceptions
     from cecli.helpers.llms.litellm_compat import BadRequestError, _translate_http_error
+    from cecli.http import httpx
 
     request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
     response = httpx.Response(
@@ -297,12 +296,11 @@ def test_http_400_is_non_retryable_bad_request():
 
 
 def test_http_400_context_error_remains_context_window():
-    import httpx
-
     from cecli.helpers.llms.litellm_compat import (
         ContextWindowExceededError,
         _translate_http_error,
     )
+    from cecli.http import httpx
 
     request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
     response = httpx.Response(

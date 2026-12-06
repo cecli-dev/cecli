@@ -17,6 +17,7 @@ _EXPORTS = {
     "JobLease": "cecli.helpers.scheduler.lock",
     "parse_schedule": "cecli.helpers.scheduler.cron",
     "next_run": "cecli.helpers.scheduler.cron",
+    "derive_project_namespace": "cecli.helpers.scheduler.db",
 }
 
 __all__ = sorted(_EXPORTS)

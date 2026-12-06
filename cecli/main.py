@@ -948,7 +948,10 @@ async def main_async(
         from cecli.helpers.workflows import load_workflows
 
         _workflows = load_workflows(
-            config_arg=args.workflows, merged_config=merged_config, git_root=git_root
+            config_arg=args.workflows,
+            merged_config=merged_config,
+            git_root=git_root,
+            include_defaults=getattr(args, "auto_memory", True),
         )
     except Exception as exc:
         logging.warning("Failed to load workflows config: %s", exc)
@@ -989,6 +992,24 @@ async def main_async(
         args.tool_warning_color = "#FFA500"
         args.assistant_output_color = "blue"
         args.code_theme = "default"
+    from cecli.helpers.approvals import ApprovalMode, parse_policy
+
+    policy = parse_policy(
+        getattr(args, "security_config", None),
+        mode=getattr(args, "approval_mode", None),
+        yes_always=args.yes_always,
+        yes_always_commands=args.yes_always_commands,
+    )
+    args.approvals_policy = policy
+
+    if policy.mode is ApprovalMode.YOLO:
+        args.yes_always = True
+        args.yes_always_commands = True
+    elif policy.mode is ApprovalMode.AUTO and policy.explicit:
+        args.yes_always = True
+    elif policy.explicit:
+        args.yes_always = False
+        args.yes_always_commands = False
     if return_coder and args.yes_always is None:
         args.yes_always = True
     if args.yes_always_commands:
@@ -1002,7 +1023,7 @@ async def main_async(
         io_class = AcpInputOutput
 
     def get_io(pretty):
-        return io_class(
+        io = io_class(
             pretty,
             args.yes_always,
             args.input_history_file,
@@ -1030,7 +1051,10 @@ async def main_async(
             notification_bell=args.notification_bell,
             verbose=args.verbose,
             show_spinner=args.spinner,
+            render_markdown=args.markdown,
         )
+        io.approvals = args.approvals_policy
+        return io
 
     validate_tui_args(args)
     output_queue = None
@@ -1050,6 +1074,7 @@ async def main_async(
                 args.tui = True
                 args.linear_output = True
                 io, output_queue, input_queue = create_tui_io(args, editing_mode)
+                io.approvals = args.approvals_policy
                 supress_tui = False
             except ImportError as e:
                 print("Error: --tui requires 'textual' package")
@@ -1423,8 +1448,6 @@ async def main_async(
         [main_model.weak_model, main_model],
         args.max_chat_history_tokens or main_model.max_chat_history_tokens,
     )
-    if args.cache_prompts and args.map_refresh == "auto":
-        args.map_refresh = "files"
     if not main_model.streaming:
         if args.stream:
             io.tool_warning(
@@ -1500,10 +1523,8 @@ async def main_async(
             commands=commands,
             summarizer=summarizer,
             map_refresh=args.map_refresh,
-            cache_prompts=args.cache_prompts,
             map_mul_no_files=args.map_multiplier_no_files,
             map_max_line_length=args.map_max_line_length,
-            num_cache_warming_pings=args.cache_keepalive_pings,
             suggest_shell_commands=args.suggest_shell_commands,
             chat_language=args.chat_language,
             commit_language=args.commit_language,
@@ -1690,8 +1711,6 @@ async def main_async(
         )
         io.tool_output(f"Cur working dir: {Path.cwd()}")
         io.tool_output(f"Git working dir: {git_root}")
-    if args.stream and args.cache_prompts and args.verbose:
-        io.tool_warning("Cost estimates may be inaccurate when using streaming and caching.")
     if args.load:
         await commands.execute("load", args.load)
     if args.message:
@@ -1820,11 +1839,9 @@ async def main_async(
         return await graceful_exit(coder, return_code)
     while True:
         try:
-            coder.ok_to_warm_cache = bool(args.cache_keepalive_pings)
             await coder.run()
             return await graceful_exit(coder)
         except SwitchCoderSignal as switch:
-            coder.ok_to_warm_cache = False
             await coder.auto_save_session(force=True)
 
             if hasattr(switch, "placeholder") and switch.placeholder is not None:
@@ -1834,7 +1851,6 @@ async def main_async(
 
             if "show_announcements" in kwargs:
                 del kwargs["show_announcements"]
-            kwargs["num_cache_warming_pings"] = 0
             kwargs["args"] = coder.args
 
             for tag in [MessageTag.SYSTEM, MessageTag.EXAMPLES, MessageTag.STATIC]:
@@ -2045,9 +2061,9 @@ async def task(message, setting=None, env=None, force_git_root=None, return_code
         settings_dict["tui"] = False
         settings_dict["yes-always"] = True
 
-        # Add agent-config with skip_cli_confirmations: true as JSON string
+        # Add agent-config with approvals mode yolo as JSON string
         # Merge with existing agent-config if present
-        agent_config = {"skip_cli_confirmations": True}
+        agent_config = {"approvals": {"mode": "yolo"}}
         if "agent-config" in settings_dict:
             try:
                 existing_config = json.loads(settings_dict["agent-config"])

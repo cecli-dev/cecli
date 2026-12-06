@@ -82,7 +82,17 @@ class AcpInputOutput(InputOutput):
         if group:
             allow_never = True
 
-        if self.yes is True and not explicit_yes_required:
+        approvals = kwargs.get("approvals")
+
+        if approvals is None:
+            approvals = getattr(self, "approvals", None)
+
+        if approvals is not None:
+            auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)
+        else:
+            auto_yes = self.yes is True and not explicit_yes_required
+
+        if auto_yes:
             res = "y"
         elif group_response and group_response in self.group_responses:
             return self.group_responses[group_response]

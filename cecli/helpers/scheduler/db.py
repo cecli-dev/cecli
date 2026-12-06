@@ -14,6 +14,7 @@ precision so they compare correctly as plain strings.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import sqlite3
 import threading
@@ -80,6 +81,18 @@ def get_db_path() -> Path:
     return Path.home() / ".cecli" / "scheduler" / f"scheduler.v{SCHEMA_VERSION}" / "scheduler.db"
 
 
+def derive_project_namespace(root: Optional[Any]) -> Optional[str]:
+    """Stable ``proj:<digest>`` namespace for a project root, or ``None``."""
+
+    if not root:
+        return None
+
+    resolved = Path(root).expanduser().resolve()
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
+
+    return f"proj:{digest[:12]}"
+
+
 class SchedulerDB:
     """Multi-process-safe store of job definitions' run state and leases.
 
@@ -87,8 +100,14 @@ class SchedulerDB:
     the ``_``-prefixed sync versions are used directly by tests racing threads.
     """
 
-    def __init__(self, db_path: Optional[Union[Path, str]] = None):
+    def __init__(
+        self,
+        db_path: Optional[Union[Path, str]] = None,
+        *,
+        namespace: Optional[str] = None,
+    ):
         self.db_path = Path(db_path) if db_path is not None else get_db_path()
+        self.namespace = (namespace or "").strip() or None
         self._local = threading.local()
         # Registry of every connection ever handed out (asyncio.to_thread
         # workers get their own); close() drains it so reload cycles in one
@@ -196,6 +215,7 @@ class SchedulerDB:
         lease_timeout: float = 30.0,
         next_run_value: Any = None,
     ) -> None:
+        name = self._qualify_name(name)
         conn = self._get_connection()
         now = self._now_iso()
 
@@ -245,7 +265,8 @@ class SchedulerDB:
 
             def_hash = self._definition_hash(wf)
             row = conn.execute(
-                "SELECT definition_hash, next_run FROM jobs WHERE name = ?", (name,)
+                "SELECT definition_hash, next_run FROM jobs WHERE name = ?",
+                (self._qualify_name(name),),
             ).fetchone()
 
             if row is None or row["definition_hash"] != def_hash:
@@ -265,22 +286,27 @@ class SchedulerDB:
 
         if workflows is not None:
             # An *empty* mapping still means "disable everything else" (the
-            # service passes its enabled-only dict), but `NOT IN ()` is a
-            # syntax error on older SQLite, so branch instead of formatting.
+            # service passes its enabled-only dict); placeholders are only
+            # added when names exist so `NOT IN ()` never appears.
+            scope_sql, scope_params = self._scope_sql("name")
+            clauses = ["enabled = 1"]
+            params: list = [self._now_iso()]
+
+            if scope_sql:
+                clauses.append(scope_sql)
+                params.extend(scope_params)
+
+            if workflows:
+                marks = ",".join("?" for _ in workflows)
+                clauses.append(f"name NOT IN ({marks})")
+                params.extend(self._qualify_name(name) for name in workflows)
+
             with self._write_txn(conn):
-                if workflows:
-                    marks = ",".join("?" for _ in workflows)
-                    conn.execute(
-                        f"UPDATE jobs SET enabled = 0, next_run = NULL, updated_at = ?"
-                        f" WHERE enabled = 1 AND name NOT IN ({marks})",
-                        (self._now_iso(), *workflows),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE jobs SET enabled = 0, next_run = NULL, updated_at = ?"
-                        " WHERE enabled = 1",
-                        (self._now_iso(),),
-                    )
+                conn.execute(
+                    "UPDATE jobs SET enabled = 0, next_run = NULL, updated_at = ?"
+                    " WHERE " + " AND ".join(clauses),
+                    params,
+                )
 
     def _active_leases(self, name: Optional[str] = None) -> List[Dict[str, Any]]:
         """Running rows whose lease has not expired yet (optionally per job)."""
@@ -295,15 +321,21 @@ class SchedulerDB:
 
         if name is not None:
             sql += " AND name = ?"
-            params.append(name)
+            params.append(self._qualify_name(name))
+        else:
+            scope_sql, scope_params = self._scope_sql("name")
 
-        return [dict(r) for r in conn.execute(sql + " ORDER BY name, slot", params)]
+            if scope_sql:
+                sql += " AND " + scope_sql
+                params.extend(scope_params)
+
+        return [self._clean_row(r) for r in conn.execute(sql + " ORDER BY name, slot", params)]
 
     def _due_definitions(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         now_iso = self._to_iso(now) or self._now_iso()
 
-        rows = conn.execute(
+        sql = (
             "SELECT * FROM jobs"
             " WHERE enabled = 1 AND next_run IS NOT NULL AND next_run <= ?"
             "   AND NOT EXISTS ("
@@ -311,11 +343,16 @@ class SchedulerDB:
             "         AND runs.slot = jobs.next_run"
             "         AND runs.status = 'running' AND runs.lease_expires_at > ?"
             "   )"
-            " ORDER BY next_run",
-            (now_iso, now_iso),
-        ).fetchall()
+        )
+        scope_sql, scope_params = self._scope_sql("name")
 
-        return [dict(row) for row in rows]
+        if scope_sql:
+            sql += " AND " + scope_sql
+
+        params = (now_iso, now_iso, *scope_params)
+        rows = conn.execute(sql + " ORDER BY next_run", params).fetchall()
+
+        return [self._clean_row(row) for row in rows]
 
     def _try_acquire(
         self,
@@ -327,6 +364,7 @@ class SchedulerDB:
         attempts: int = 1,
     ) -> Optional[JobLease]:
         conn = self._get_connection()
+        name = self._qualify_name(name)
         now_dt = datetime.now(timezone.utc)
         now = self._iso(now_dt)
         expires = self._iso(now_dt + timedelta(minutes=float(lease_timeout_min)))
@@ -386,7 +424,7 @@ class SchedulerDB:
 
         return JobLease(
             run_id=int(run_id),
-            name=name,
+            name=self._strip_name(name),
             slot=slot,
             instance_id=instance_id,
             lease_expires_at=expires,
@@ -446,7 +484,7 @@ class SchedulerDB:
             if name is not None:
                 conn.execute(
                     "UPDATE jobs SET last_run = ?, last_status = ?, updated_at = ? WHERE name = ?",
-                    (now, status, now, name),
+                    (now, status, now, self._qualify_name(name)),
                 )
 
     def _release(self, lease_or_run_id: Any, instance_id: Optional[str] = None) -> int:
@@ -474,13 +512,14 @@ class SchedulerDB:
             if cur.rowcount and name is not None:
                 conn.execute(
                     "UPDATE jobs SET last_status = 'aborted', updated_at = ? WHERE name = ?",
-                    (now, name),
+                    (now, self._qualify_name(name)),
                 )
 
         return cur.rowcount
 
     def _advance(self, name: str, next_run_value: Any = None) -> None:
         conn = self._get_connection()
+        name = self._qualify_name(name)
         next_iso = self._to_iso(next_run_value)
         now = self._now_iso()
 
@@ -510,7 +549,7 @@ class SchedulerDB:
         with self._write_txn(conn):
             conn.execute(
                 "UPDATE jobs SET enabled = 0, next_run = NULL, updated_at = ? WHERE name = ?",
-                (self._now_iso(), name),
+                (self._now_iso(), self._qualify_name(name)),
             )
 
         if reason:
@@ -524,6 +563,7 @@ class SchedulerDB:
         leave the job permanently dead until its definition was edited.
         """
         conn = self._get_connection()
+        name = self._qualify_name(name)
         now_dt = datetime.now(timezone.utc)
         now = self._iso(now_dt)
 
@@ -556,31 +596,52 @@ class SchedulerDB:
 
     def _get_job(self, name: str) -> Optional[Dict[str, Any]]:
         conn = self._get_connection()
-        row = conn.execute("SELECT * FROM jobs WHERE name = ?", (name,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE name = ?", (self._qualify_name(name),)
+        ).fetchone()
 
-        return dict(row) if row else None
+        return self._clean_row(row) if row else None
 
     def _list_jobs(self, enabled_only: bool = False) -> List[Dict[str, Any]]:
         conn = self._get_connection()
-        sql = "SELECT * FROM jobs"
+        clauses: list = []
+        params: list = []
 
         if enabled_only:
-            sql += " WHERE enabled = 1"
+            clauses.append("enabled = 1")
 
-        return [dict(row) for row in conn.execute(sql + " ORDER BY name")]
+        scope_sql, scope_params = self._scope_sql("name")
+
+        if scope_sql:
+            clauses.append(scope_sql)
+            params.extend(scope_params)
+
+        sql = "SELECT * FROM jobs"
+
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+
+        return [self._clean_row(row) for row in conn.execute(sql + " ORDER BY name", params)]
 
     def _recent_runs(self, name: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
         conn = self._get_connection()
         sql = "SELECT * FROM runs"
-        params: tuple = ()
+        params: list = []
 
         if name is not None:
             sql += " WHERE name = ?"
-            params = (name,)
+            params.append(self._qualify_name(name))
+        else:
+            scope_sql, scope_params = self._scope_sql("name")
+
+            if scope_sql:
+                sql += " WHERE " + scope_sql
+                params.extend(scope_params)
 
         sql += " ORDER BY run_id DESC LIMIT ?"
+        params.append(int(limit))
 
-        return [dict(r) for r in conn.execute(sql, params + (int(limit),))]
+        return [self._clean_row(r) for r in conn.execute(sql, params)]
 
     def _log_task(self, run_id: int, idx: int, label: str, status: str, message: str = "") -> None:
         conn = self._get_connection()
@@ -674,6 +735,46 @@ class SchedulerDB:
             return str(hash_fn())
 
         return str(hash_fn or "")
+
+    def _qualify_name(self, name: str) -> str:
+        """Prefix a job/run name with this namespace; scoped names pass through."""
+
+        if self.namespace is None:
+            return name
+
+        prefix = f"{self.namespace}::"
+
+        if name.startswith(prefix):
+            return name
+
+        return f"{prefix}{name}"
+
+    def _strip_name(self, qualified: str) -> str:
+        """Drop this DB's namespace prefix from a stored name for callers."""
+
+        if self.namespace is None:
+            return qualified
+
+        prefix = f"{self.namespace}::"
+
+        if qualified.startswith(prefix):
+            return qualified[len(prefix) :]
+
+        return qualified
+
+    def _scope_sql(self, column: str = "name") -> tuple:
+        """SQL fragment restricting *column* to this namespace (empty if unset)."""
+
+        if self.namespace is None:
+            return "", ()
+
+        return f"{column} LIKE ?", (f"{self.namespace}::%",)
+
+    def _clean_row(self, row: Any) -> Dict[str, Any]:
+        data = dict(row)
+        data["name"] = self._strip_name(data["name"])
+
+        return data
 
 
 def _run_id_of(lease_or_run_id: Any) -> int:

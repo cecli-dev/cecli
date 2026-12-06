@@ -764,29 +764,15 @@ def test_model_metadata_file(dummy_io, git_temp_dir):
     assert coder.main_model.info["max_input_tokens"] == 1234
 
 
-def test_sonnet_and_cache_options(dummy_io, git_temp_dir, mocker):
+def test_default_map_refresh_is_files(dummy_io, git_temp_dir, mocker):
     MockRepoMap = mocker.patch("cecli.coders.base_coder.RepoMap")
     mock_repo_map = MagicMock()
     mock_repo_map.max_map_tokens = 1000
     MockRepoMap.return_value = mock_repo_map
-    main(["--sonnet", "--cache-prompts", "--exit", "--yes-always"], **dummy_io)
+    main(["--sonnet", "--exit", "--yes-always"], **dummy_io)
     MockRepoMap.assert_called_once()
     call_args, call_kwargs = MockRepoMap.call_args
     assert call_kwargs.get("refresh") == "files"
-
-
-def test_sonnet_and_cache_prompts_options(dummy_io, git_temp_dir):
-    coder = main(
-        ["--sonnet", "--cache-prompts", "--exit", "--yes-always"], **dummy_io, return_coder=True
-    )
-    assert coder.add_cache_headers
-
-
-def test_4o_and_cache_options(dummy_io, git_temp_dir):
-    coder = main(
-        ["--4o", "--cache-prompts", "--exit", "--yes-always"], **dummy_io, return_coder=True
-    )
-    assert not coder.add_cache_headers
 
 
 def test_return_coder(dummy_io, git_temp_dir):

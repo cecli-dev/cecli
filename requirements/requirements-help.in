@@ -1,4 +1,4 @@
-chromadb>=1.5.9
-
-# numpy is pulled in by chromadb's onnxruntime embedding stack
+sqlite-vec>=0.1.6
+onnxruntime>=1.14.1
+tokenizers>=0.15.0
 numpy>=1.26.4

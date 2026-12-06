@@ -716,7 +716,7 @@ async def test_model_override_reaches_the_payload(transport):
 
 
 async def test_request_uses_configured_endpoint_and_headers(monkeypatch):
-    import httpx
+    from cecli.http import httpx
 
     monkeypatch.setenv("SYSTEM_ONE_API_KEY", "secret")
     decisions.configure(
@@ -741,7 +741,7 @@ async def test_request_uses_configured_endpoint_and_headers(monkeypatch):
 
 
 async def test_openai_request_uses_decisions_endpoint(monkeypatch):
-    import httpx
+    from cecli.http import httpx
 
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     decisions.configure(
@@ -767,7 +767,7 @@ async def test_openai_request_uses_decisions_endpoint(monkeypatch):
 
 
 async def test_gemini_request_uses_decisions_endpoint(monkeypatch):
-    import httpx
+    from cecli.http import httpx
 
     monkeypatch.setenv("GEMINI_API_KEY", "secret")
     decisions.configure(
@@ -799,7 +799,7 @@ async def test_gemini_request_uses_decisions_endpoint(monkeypatch):
 async def test_rate_limited_responses_are_retried(monkeypatch):
     import asyncio
 
-    import httpx
+    from cecli.http import httpx
 
     async def _no_sleep(*args, **kwargs):
         return None
@@ -823,7 +823,7 @@ async def test_rate_limited_responses_are_retried(monkeypatch):
 
 
 async def test_missing_api_key_is_named_in_auth_errors(monkeypatch):
-    import httpx
+    from cecli.http import httpx
 
     monkeypatch.delenv("LITELLM_API_KEY", raising=False)
     decisions.configure(
@@ -850,7 +850,7 @@ async def test_missing_api_key_is_named_in_auth_errors(monkeypatch):
 
 
 async def test_error_status_raises_decisions_error(monkeypatch):
-    import httpx
+    from cecli.http import httpx
 
     decisions.configure({"api_base": "http://decide.test:8000", "max_retries": 0})
 

@@ -320,14 +320,6 @@ Below is a sample of the YAML config file, which you can also [download from Git
 ## The target maximum number of tokens for the generated summary. (default: 4096)
 #context-compaction-summary-tokens: 4096
 
-#################
-# Cache settings:
-
-## Enable caching of prompts (default: False)
-#cache-prompts: false
-
-## Number of times to ping at 5min intervals to keep prompt cache warm (default: 0)
-#cache-keepalive-pings: false
 
 ###################
 # Repomap settings:
@@ -335,8 +327,8 @@ Below is a sample of the YAML config file, which you can also [download from Git
 ## Suggested number of tokens to use for repo map, use 0 to disable
 #map-tokens: xxx
 
-## Control how often the repo map is refreshed. Options: auto, always, files, manual (default: auto)
-#map-refresh: auto
+## Control how often the repo map is refreshed. Options: auto, always, files, manual (default: files)
+#map-refresh: files
 
 ## Multiplier for map tokens when no files are specified (default: 2)
 #map-multiplier-no-files: true

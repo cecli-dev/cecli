@@ -5,13 +5,14 @@ description: Security configuration for controlling access to external resources
 ---
 # Security Configuration
 
-Security Configuration in cecli provides a framework for controlling access to external resources and implementing security policies. The initial implementation includes website whitelisting for URL access control, with the architecture designed to support additional security features in the future.
+Security Configuration in cecli provides a framework for controlling access to external resources and protecting shell command execution with deterministic approval policies.
 
 ## Overview
 
-The security configuration system allows you to define security policies that control how cecli interacts with external resources. The first component of this system is website whitelisting, which controls which domains can be accessed when URLs are detected in AI responses or user input.
+The security configuration system currently includes two security policies under `security-config`:
 
-This feature helps prevent accidental or unauthorized access to external websites while providing a foundation for future security enhancements.
+1. **Command Approvals (`approvals`)** — Controls confirmation behavior and guards shell command execution across five risk categories (`catastrophe`, `git`, `remote`, `containers`, `compromise`). By default, cecli runs in **`auto`** mode with all five categories enabled when neither `--yes-always` nor `--yes-always-commands` (`--yolo`) is specified.
+2. **Website Whitelisting (`allowed-domains`)** — Controls which domains can be accessed when URLs are detected in AI responses or user input.
 
 ## Usage
 
@@ -30,11 +31,57 @@ security-config:
   allowed-domains:
     - github.com
     - example.com
+  approvals:
+    mode: auto
+    behavior: block
+    categories:
+      catastrophe: true
+      git: true
+      remote: true
+      containers: true
+      compromise: true
 ```
 
 ## Security Settings Format
 
-The security configuration accepts a JSON object that can contain multiple security policies. The initial implementation includes website whitelisting, with the architecture designed to support additional security features in future releases.
+The security configuration accepts a JSON/YAML object that can contain multiple security policies.
+
+### `approvals` (object, optional)
+
+**Command Approvals & Guardrails** — Configures confirmation mode and deterministic shell-command protection (supporting POSIX shells, multi-command chains, and PowerShell).
+
+#### `approvals.mode` (string, default: `"auto"`)
+
+Controls how cecli handles routine confirmations and shell command checks:
+
+- **`auto`** *(default)* — Auto-approves routine work without prompting, while evaluating shell commands against enabled risk categories. Flagged commands are hard-blocked by default (`behavior: block`) or prompt for explicit confirmation (`behavior: ask`).
+- **`manual`** — Prompts for every confirmation; the command guard is not consulted.
+- **`yolo`** — Skips all confirmations and skips command guard evaluation.
+
+**Precedence** (highest to lowest):
+1. `--approval-mode <manual|auto|yolo>`
+2. `--yes-always-commands` / `--yolo` (maps to `yolo`) and `--yes-always` / `--yes` (maps to `auto`)
+3. `security-config.approvals.mode`
+4. Default: `auto` (when neither `--yes-always` nor `--yes-always-commands` is specified)
+
+#### `approvals.behavior` (string, default: `"block"`)
+
+Controls what happens in `auto` mode when the command guard flags a shell command in an enabled category:
+
+- **`block`** *(default)* — Hard-blocks the command with an error and never prompts.
+- **`ask`** — Warns with the matched rule and reason, then asks for explicit user confirmation before running the command (similar to nah's delegate behavior).
+
+#### `approvals.categories` (mapping of category to boolean, default: all `true`)
+
+Enables or disables each of the five protection categories in `auto` mode:
+
+- **`catastrophe`** — System/home/outside-workspace destructive deletes, disk/filesystem wipes, fork bombs, system halts, and destructive PowerShell/filesystem mutations.
+- **`git`** — Destructive git operations such as `git reset --hard`, force pushes, history rewrites, and discarding uncommitted changes.
+- **`remote`** — Secret exfiltration/uploads, lookalike hosts, and destructive cloud/infrastructure/database operations.
+- **`containers`** — Destructive or privileged container and cluster operations (`docker`, `podman`, `kubectl`).
+- **`compromise`** — Remote script execution (`curl | sh`, multi-command download-extract-execute chains, PowerShell `iwr | iex`), hidden/encoded payloads (`base64 -d`, `powershell -EncodedCommand`), shell profile/startup persistence, and credential reads.
+
+Setting a category to `false` disables guard prompts for that category while keeping all other categories active.
 
 ### `allowed-domains` (array of strings, optional)
 
@@ -104,7 +151,7 @@ security-config:
     - pypi.org
 ```
 
-More comprehensive configuration:
+More comprehensive configuration (customizing approval categories or switching to `manual` mode):
 
 ```yaml
 # Complete configuration with security settings
@@ -117,6 +164,29 @@ security-config:
     - docs.python.org
     - stackoverflow.com
     - pypi.org
+  approvals:
+    mode: auto # auto (default), manual, or yolo
+    behavior: block # block (default) or ask
+    categories:
+      catastrophe: true
+      git: true
+      remote: true
+      containers: true
+      compromise: true
+```
+
+To require manual confirmation for every action instead of the default `auto` mode:
+
+```yaml
+security-config:
+  approvals:
+    mode: manual
+```
+
+Or on the command line:
+
+```bash
+cecli --approval-mode manual
 ```
 
 ## Use Cases
@@ -171,7 +241,21 @@ agent-config:
 security-config:
   allowed-domains:
     - github.com
-    - docs.python.org
+```
+
+`agent-config` also supports the same `approvals` object for per-agent overrides. It is layered over the global `security-config.approvals` policy, so an agent only needs to specify the keys it changes.
+
+```yaml
+security-config:
+  approvals:
+    mode: auto
+    categories:
+      remote: true
+
+agent-config:
+  # This agent never prompts or consults the command guard
+  approvals:
+    mode: yolo
 ```
 
 ### Custom Commands
@@ -208,7 +292,6 @@ The security configuration system is designed to be extensible, with website whi
 
 - **File access controls**: Restrict which files or directories can be read/written
 - **Network access controls**: Limit network connections to specific hosts or ports
-- **Command execution controls**: Restrict which shell commands can be executed
 - **Resource limits**: Set limits on memory, CPU, or other resource usage
 - **Plugin security**: Control which plugins or extensions can be loaded
 

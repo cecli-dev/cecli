@@ -193,7 +193,7 @@ class AgentExecutionEnv:
     Provides:
     - `Agent`  : proxy to look up and call tools and other core agentic utility methods
     - `gather` : safe parallel execution helper
-    - `state`  : persistent dict (survives across Orchestrate calls)
+    - `state`  : persistent dict (survives across Script calls)
     - `print`  : captured output
     - `range`, `len`, `int`, `str`, `list`, `dict`, `bool`, `Exception`
 
@@ -538,16 +538,21 @@ def build_orchestration_context_block(agent_config: dict[str, Any]) -> str | Non
     """
     Build the orchestration context block that explains calling conventions.
 
-    Only returns content if `allow_orchestration` is enabled in agent_config.
+    Only returns content if `allow_scripting` (or its deprecated
+    `allow_orchestration` alias) is enabled in agent_config.
     """
-    if not agent_config.get("allow_orchestration", True):
+    allow_scripting = nested.first_present(
+        agent_config, ["allow_scripting", "allow_orchestration"], True
+    )
+
+    if not allow_scripting:
         return None
 
     orchestration_config = agent_config.get("orchestration", {})
 
     context = wrap_context(
         "orchestration",
-        """The `Orchestrate` tool runs Python in a sandbox where you can script other tools programmatically. 
+        """The `Script` tool runs Python in a sandbox where you can call other tools programmatically.
 Use it for batch, loop-heavy, and repeat-able workflows.
 The sandbox is stateless between calls — variables don't persist. To carry values across calls, use `state` (per-agent) or `shared_state` (cross-agent).
 You may need to explore the below primitives to understand how to use the sandbox effectively.
@@ -563,7 +568,7 @@ You may need to explore the below primitives to understand how to use the sandbo
 | `await tool.call(**params)` | Run a tool; `params` match the tool's JSON schema. Returns `{"result", "errors", "details"}` |
 | `Agent.peek(result)` / `Agent.get_value(result, path, default?)` | Inspect / extract values from tool results. path is dot-separated string |
 | `gather(**tasks)` | Run tasks concurrently; results expose `.key` and `["key"]` |
-| `state` / `shared_state` | Persistent dicts that survive between Orchestrate calls; `state.get(k)` falls back to `shared_state`. Use these for anything you need to reuse in a later call |
+| `state` / `shared_state` | Persistent dicts that survive between Script calls; `state.get(k)` falls back to `shared_state`. Use these for anything you need to reuse in a later call |
 | `print(...)` / `reset(local_vars=True, state=False)` | Emit output / clear namespaces |
 | `typeof(x)`, `isinstance(x, t)`, `hasattr(x, n)`, `repr(x)`, `vars(obj)` | Type inspection and debugging |
 

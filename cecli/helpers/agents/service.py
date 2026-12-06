@@ -727,6 +727,7 @@ class AgentService:
             apply_agent_override,
             apply_hooks_override,
         )
+        from cecli.helpers.approvals.agents import merge_agent_approvals_config
 
         config = self._global_registry.get(name)
         if not config:
@@ -786,11 +787,21 @@ class AgentService:
         if name.startswith(AGENT_INHERIT_PREFIXES):
             inherited = dict(nested.getter(parent_coder, "agent_config", {}) or {})
             incoming = dict(agent_config)
+            merged_config = merge_agent_approvals_config(inherited, incoming)
             inherited.update(incoming)
+            merged_approvals = merged_config.get("approvals")
+
+            if merged_approvals:
+                inherited["approvals"] = merged_approvals
+
+            inherited.pop("yolo", None)
+            inherited.pop("skip_cli_confirmations", None)
+
             if name.startswith("ws:"):
                 inherited["allow_nested_delegation"] = True
             else:
                 inherited.setdefault("allow_nested_delegation", True)
+
             agent_config = inherited
 
         # The creator's per-agent override is the local user's explicit intent,

@@ -543,14 +543,17 @@ mod platform {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         IsWindowEnabled, MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD,
         INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-        MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+        KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
+        MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        IsWindow, SetCursorPos, SetForegroundWindow, ShowWindow, GA_ROOT, SW_MINIMIZE, SW_RESTORE,
+        BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+        GetWindowThreadProcessId, IsIconic, IsWindow, SetCursorPos, SetForegroundWindow,
+        SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE,
+        SW_RESTORE,
     };
 
     use super::parse::{self, KeyBase, KeyStep, Modifiers};
@@ -661,10 +664,11 @@ mod platform {
     fn hover(backend: &WindowsBackend, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
         let point = require_point(request, "hover")?;
         let window = enumerate::resolve_window(&request.window)?;
-        let _ = prepare_window(backend, request, &window, false)?;
+        let prepared = prepare_window(backend, request, &window, false)?;
+        raise_window(prepared.hwnd);
         let mut pointer = PointerGuard::capture();
 
-        move_pointer(point.x, point.y)?;
+        send(&window, &[pointer_position_input(point.x, point.y)])?;
         pointer.expect(point.x, point.y);
 
         let mut result = ActionResult {
@@ -701,8 +705,8 @@ mod platform {
         let window = enumerate::resolve_window(&request.window)?;
         let prepared = prepare_window(backend, request, &window, false)?;
         let mut pointer = PointerGuard::capture();
-        focus_window(&window, prepared.hwnd)?;
-        move_pointer(from.x, from.y)?;
+        let focused = prepare_pointer_window(&window, prepared.hwnd);
+        send(&window, &[pointer_position_input(from.x, from.y)])?;
         pointer.expect(from.x, from.y);
 
         let (down, up) = button_flags(button);
@@ -716,7 +720,7 @@ mod platform {
             let x = from.x as i64 + (to.x as i64 - from.x as i64) * step as i64 / steps as i64;
             let y = from.y as i64 + (to.y as i64 - from.y as i64) * step as i64 / steps as i64;
 
-            if let Err(error) = move_pointer(x as i32, y as i32) {
+            if let Err(error) = send(&window, &[pointer_position_input(x as i32, y as i32)]) {
                 move_error = Some(error);
                 break;
             }
@@ -725,13 +729,16 @@ mod platform {
             sleep(pause);
         }
 
-        let released = send(&window, &[mouse_input(up, 0)]);
+        if let Err(error) = send(&window, &[mouse_input(up, 0)]) {
+            if move_error.is_none() {
+                move_error = Some(error);
+            }
+        }
+
         if let Some(error) = move_error {
             return Err(error);
         }
-        released?;
-
-        if !is_foreground(prepared.hwnd) {
+        if focused && !is_foreground(prepared.hwnd) {
             let mut result = ActionResult::uncertain(
                 request.action.as_str(),
                 "the target window lost the foreground after the drag; the input may have gone elsewhere",
@@ -761,6 +768,12 @@ mod platform {
             )),
             outcome: Some(outcome::POINTER.to_string()),
         };
+        if !focused {
+            append_note(
+                &mut result,
+                "the target window did not take the foreground; it was raised before the pointer event",
+            );
+        }
 
         if !pointer.finish() {
             append_note(&mut result, "the pointer could not be restored");
@@ -826,8 +839,8 @@ mod platform {
         let window = enumerate::resolve_window(&request.window)?;
         let prepared = prepare_window(backend, request, &window, false)?;
         let mut pointer = PointerGuard::capture();
-        focus_window(&window, prepared.hwnd)?;
-        move_pointer(point.x, point.y)?;
+        let focused = prepare_pointer_window(&window, prepared.hwnd);
+        send(&window, &[pointer_position_input(point.x, point.y)])?;
         pointer.expect(point.x, point.y);
 
         let (down, up) = button_flags(button);
@@ -840,7 +853,7 @@ mod platform {
 
         send(&window, &inputs)?;
 
-        if !is_foreground(prepared.hwnd) {
+        if focused && !is_foreground(prepared.hwnd) {
             let mut result = ActionResult::uncertain(
                 request.action.as_str(),
                 "the target window lost the foreground after the click; the click may have opened another window",
@@ -869,6 +882,13 @@ mod platform {
             outcome: Some(outcome::POINTER.to_string()),
         };
 
+        if !focused {
+            append_note(
+                &mut result,
+                "the target window did not take the foreground; it was raised before the pointer event",
+            );
+        }
+
         if !pointer.finish() {
             append_note(&mut result, "the pointer could not be restored");
         }
@@ -890,7 +910,7 @@ mod platform {
             .clamp(1, MAX_SCROLL_AMOUNT);
         let input = wheel_input(direction, amount)?;
 
-        focus_window(&window, prepared.hwnd)?;
+        let focused = prepare_pointer_window(&window, prepared.hwnd);
         // The wheel goes to whatever window sits under the physical pointer,
         // so anchor it on the requested point or the target element.
         let anchor = request
@@ -900,7 +920,7 @@ mod platform {
 
         if let Some(anchor) = anchor {
             let mut pointer = PointerGuard::capture();
-            move_pointer(anchor.x, anchor.y)?;
+            send(&window, &[pointer_position_input(anchor.x, anchor.y)])?;
             pointer.expect(anchor.x, anchor.y);
 
             let sent = send(&window, &[input]);
@@ -910,7 +930,7 @@ mod platform {
             send(&window, &[input])?;
         }
 
-        if !is_foreground(prepared.hwnd) {
+        if focused && !is_foreground(prepared.hwnd) {
             let mut result = ActionResult::uncertain(
                 "scroll",
                 "the target window lost the foreground after the scroll; the wheel events may have gone elsewhere",
@@ -920,7 +940,7 @@ mod platform {
             return Ok(result);
         }
 
-        Ok(ActionResult {
+        let mut result = ActionResult {
             action: "scroll".to_string(),
             delivered: true,
             verified: false,
@@ -928,7 +948,15 @@ mod platform {
             value: None,
             message: Some("wheel scroll sent; synthetic input is not verifiable".to_string()),
             outcome: Some(outcome::POINTER.to_string()),
-        })
+        };
+        if !focused {
+            append_note(
+                &mut result,
+                "the target window did not take the foreground; it was raised before the pointer event",
+            );
+        }
+
+        Ok(result)
     }
 
     /// Wheel fallback for `scroll_to` when the Scroll pattern is missing or
@@ -961,17 +989,17 @@ mod platform {
             .clamp(1, MAX_SCROLL_AMOUNT);
         let input = wheel_input(&direction, amount)?;
 
-        focus_window(&window, prepared.hwnd)?;
+        let focused = prepare_pointer_window(&window, prepared.hwnd);
 
         let mut pointer = PointerGuard::capture();
-        move_pointer(anchor.x, anchor.y)?;
+        send(&window, &[pointer_position_input(anchor.x, anchor.y)])?;
         pointer.expect(anchor.x, anchor.y);
 
         let sent = send(&window, &[input]);
         let _ = pointer.finish();
         sent?;
 
-        if !is_foreground(prepared.hwnd) {
+        if focused && !is_foreground(prepared.hwnd) {
             let mut result = ActionResult::uncertain(
                 "scroll_to",
                 "the target window lost the foreground after the wheel scroll; the events may have gone elsewhere",
@@ -981,7 +1009,7 @@ mod platform {
             return Ok(result);
         }
 
-        Ok(ActionResult {
+        let mut result = ActionResult {
             action: "scroll_to".to_string(),
             delivered: true,
             verified: false,
@@ -991,7 +1019,15 @@ mod platform {
                 "{reason}; sent one wheel scroll ({direction}) anchored on it, so the requested position is not confirmed"
             )),
             outcome: Some(outcome::POINTER.to_string()),
-        })
+        };
+        if !focused {
+            append_note(
+                &mut result,
+                "the target window did not take the foreground; it was raised before the pointer event",
+            );
+        }
+
+        Ok(result)
     }
 
     /// Wheel direction for a fallback scroll.
@@ -1189,6 +1225,69 @@ mod platform {
                 FOCUS_TIMEOUT.as_millis()
             ),
         ))
+    }
+
+    /// Foreground activation fallback for pointer actions.
+    /// Force the window to the foreground through the input queue of the
+    /// current foreground thread, which the foreground lock otherwise denies.
+    fn force_foreground(hwnd: HWND) -> bool {
+        let foreground = unsafe { GetForegroundWindow() };
+        let thread = unsafe { GetWindowThreadProcessId(foreground, None) };
+        let current = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        let attached = thread != 0
+            && thread != current
+            && unsafe {
+                windows::Win32::System::Threading::AttachThreadInput(current, thread, true)
+            }
+            .as_bool();
+
+        unsafe {
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+
+        if attached {
+            let _ = unsafe {
+                windows::Win32::System::Threading::AttachThreadInput(current, thread, false)
+            };
+        }
+
+        let deadline = Instant::now() + FOCUS_TIMEOUT;
+
+        loop {
+            if is_foreground(hwnd) {
+                return true;
+            }
+
+            if Instant::now() >= deadline {
+                return false;
+            }
+
+            sleep(FOCUS_POLL);
+        }
+    }
+
+    /// Pointer events land on whatever is topmost under the cursor. Raising
+    /// handles occlusion, and forcing the foreground makes WinUI controls
+    /// accept the gesture when the foreground lock denied a plain activation.
+    fn prepare_pointer_window(window: &WindowInfo, hwnd: HWND) -> bool {
+        raise_window(hwnd);
+
+        focus_window(window, hwnd).is_ok() || force_foreground(hwnd)
+    }
+
+    fn raise_window(hwnd: HWND) {
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
     }
 
     fn is_foreground(hwnd: HWND) -> bool {
@@ -1575,12 +1674,16 @@ mod platform {
     }
 
     fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
+        mouse_input_at(flags, 0, 0, data)
+    }
+
+    fn mouse_input_at(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
+                    dx,
+                    dy,
                     mouseData: data,
                     dwFlags: flags,
                     time: 0,
@@ -1588,6 +1691,45 @@ mod platform {
                 },
             },
         }
+    }
+
+    /// Position the pointer with an absolute move event.
+    ///
+    /// WinUI controls (including Paint's canvas) ignore `SetCursorPos` for
+    /// pointer gestures because it does not generate the move input they track.
+    /// An absolute `MOUSEEVENTF_MOVE` carries both the position and the event.
+    fn pointer_position_input(x: i32, y: i32) -> INPUT {
+        let (origin_x, origin_y, width, height) = virtual_screen_bounds();
+
+        mouse_input_at(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            normalize_pointer_axis(x, origin_x, width) as i32,
+            normalize_pointer_axis(y, origin_y, height) as i32,
+            0,
+        )
+    }
+
+    fn virtual_screen_bounds() -> (i32, i32, i32, i32) {
+        unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
+    }
+
+    fn normalize_pointer_axis(value: i32, origin: i32, extent: i32) -> u32 {
+        let span = i64::from(extent.max(1) - 1);
+
+        if span <= 0 {
+            return 0;
+        }
+
+        let offset = (i64::from(value) - i64::from(origin)).clamp(0, span);
+
+        ((offset * 65_535 + span - 1) / span) as u32
     }
 
     fn wheel_input(direction: &str, amount: i32) -> Result<INPUT, ErrorInfo> {
@@ -1634,15 +1776,6 @@ mod platform {
         }
     }
 
-    fn move_pointer(x: i32, y: i32) -> Result<(), ErrorInfo> {
-        unsafe { SetCursorPos(x, y) }.map_err(|error| {
-            ErrorInfo::new(
-                error_kind::BACKEND_ERROR,
-                format!("SetCursorPos({x}, {y}) failed: {error}"),
-            )
-        })
-    }
-
     fn button_flags(button: PointerButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
         match button {
             PointerButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
@@ -1660,6 +1793,25 @@ mod platform {
     #[cfg(test)]
     mod wheel_direction_tests {
         use super::*;
+
+        #[test]
+        fn pointer_axis_normalizes_to_the_virtual_desktop() {
+            assert_eq!(normalize_pointer_axis(0, 0, 100), 0);
+            assert_eq!(normalize_pointer_axis(99, 0, 100), 65_535);
+            assert_eq!(normalize_pointer_axis(50, 0, 101), 32_768);
+            assert_eq!(normalize_pointer_axis(-5, 0, 100), 0);
+            assert_eq!(normalize_pointer_axis(500, 0, 100), 65_535);
+            assert_eq!(normalize_pointer_axis(-1920, -1920, 3840), 0);
+            assert_eq!(normalize_pointer_axis(1919, -1920, 3840), 65_535);
+            assert_eq!(
+                (normalize_pointer_axis(1, 0, 1920) as i64 * 1920) / 65_536,
+                1
+            );
+            assert_eq!(
+                (normalize_pointer_axis(500, 0, 1920) as i64 * 1920) / 65_536,
+                500
+            );
+        }
 
         fn args(
             direction: Option<&str>,

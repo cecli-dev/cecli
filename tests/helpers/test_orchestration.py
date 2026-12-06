@@ -24,6 +24,7 @@ from cecli.helpers.orchestration.security import (
     SecurityFilter,
     _security_raise,
 )
+from cecli.tools.utils.registry import ToolRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -709,6 +710,15 @@ def test_agent_proxy_local_tool_lookup():
     assert tool._mcp_server is None, "Local tool should not have _mcp_server"
 
 
+def test_agent_proxy_resolves_deprecated_tool_alias():
+    """AgentProxy.get_tool resolves deprecated names to canonical tools."""
+    proxy = AgentProxy(_make_mock_coder())
+
+    tool = proxy.get_tool("Orchestrate")
+
+    assert tool._tool_module is ToolRegistry.get_tool("script")
+
+
 def test_agent_proxy_get_local_tool_schema_returns_copy():
     """Schema discovery returns a detached JSON schema for local tools."""
     proxy = AgentProxy(_make_mock_coder())
@@ -1307,6 +1317,17 @@ class TestOrchestrationIntegration:
         block = build_orchestration_context_block(config)
         assert block is not None
         assert "Sandbox Configuration Overrides" not in block
+
+    def test_context_block_with_allow_scripting_alias(self):
+        """allow_orchestration is accepted as a deprecated alias."""
+        assert build_orchestration_context_block({"allow_scripting": False}) is None
+        assert build_orchestration_context_block({"allow_orchestration": False}) is None
+        assert (
+            build_orchestration_context_block(
+                {"allow_scripting": True, "allow_orchestration": False}
+            )
+            is not None
+        )
 
     def test_context_block_with_disable_security_warning(self):
         """Context block shows warning for disable_security."""

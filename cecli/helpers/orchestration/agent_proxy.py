@@ -38,7 +38,8 @@ class AgentProxy:
     def get_tool(self, tool_name: str) -> ToolProxy:
         from cecli.tools.utils.registry import ToolRegistry
 
-        name_lower = tool_name.lower()
+        tool_name = ToolRegistry.normalize_tool_name(tool_name)
+        name_lower = tool_name
 
         # 1. Try local tools by exact name (unprefixed)
         tool_module = ToolRegistry.get_tool(name_lower)

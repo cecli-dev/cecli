@@ -20,8 +20,9 @@ class Tool(BaseTool):
         "function": {
             "name": "SearchFacts",
             "description": (
-                "Search the fact database by keyword.  Optional tag filter "
-                "narrows results to facts with at least one matching tag."
+                "Search the project fact database using keyword (FTS5), semantic "
+                "(sqlite-vec), or hybrid retrieval. Supply 'words', 'query', and/or "
+                "'tags' (at least one is required)."
             ),
             "parameters": {
                 "type": "object",
@@ -30,20 +31,38 @@ class Tool(BaseTool):
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Search terms.  Each word is matched as a prefix "
-                            "against the fact text using FTS5."
+                            "Keyword search terms matched as prefixes against "
+                            "fact text using FTS5."
+                        ),
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Natural-language query for semantic/hybrid retrieval "
+                            "across fact embeddings."
                         ),
                     },
                     "tags": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Optional tag filter.  Only facts with at least "
-                            "one of these tags are returned."
+                            "Optional tag filter. Only facts with at least one "
+                            "of these tags are returned."
                         ),
                     },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["hybrid", "keyword", "semantic"],
+                        "description": (
+                            "Retrieval mode: 'hybrid' (default, combines FTS5 "
+                            "and sqlite-vec via RRF), 'keyword', or 'semantic'."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of facts to return (default 20).",
+                    },
                 },
-                "required": ["words"],
             },
         },
     }
@@ -53,26 +72,45 @@ class Tool(BaseTool):
         from cecli.helpers.memory.utils import search_facts
 
         response = ToolResponse(cls.NORM_NAME, result_type=cls.RESULT_TYPE)
-        words = kwargs.get("words", [])
-        tags = kwargs.get("tags")
+        words = kwargs.get("words") or []
+        query = kwargs.get("query") or ""
+        tags = kwargs.get("tags") or None
+        mode = kwargs.get("mode") or "hybrid"
+        limit = kwargs.get("limit") or 20
 
-        if not words or not isinstance(words, list):
-            response.append_error("'words' must be a non-empty array of strings.")
+        if not isinstance(words, list):
+            words = []
+
+        if not words and not query and not tags:
+            response.append_error("Provide at least one of 'words', 'query', or 'tags'.")
 
             return response
 
         try:
-            results = search_facts(coder, words=words, tags=tags)
+            results = search_facts(
+                coder,
+                words=words,
+                tags=tags,
+                limit=int(limit),
+                query=query or None,
+                mode=mode,
+            )
 
             for r in results:
-                response.append_result(
-                    {
-                        "id_fact": r["id_fact"],
-                        "fact": r["fact"],
-                        "date": r["date"],
-                        "tags": r["tags"],
-                    }
-                )
+                entry = {
+                    "id_fact": r["id_fact"],
+                    "fact": r["fact"],
+                    "date": r["date"],
+                    "tags": r["tags"],
+                    "score": r.get("score", 1.0),
+                    "access_count": r.get("access_count", 0),
+                }
+
+                if "similarity" in r and r["similarity"] is not None:
+                    entry["similarity"] = round(float(r["similarity"]), 3)
+
+                response.append_result(entry)
+
         except Exception as exc:
             response.append_error(f"SearchFacts failed: {exc}")
 

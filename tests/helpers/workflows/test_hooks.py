@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cecli.helpers.workflows.hooks import WorkflowRunContext, run_task_hooks
+from cecli.helpers.workflows.hooks import WorkflowRunContext, run_post_run_task_hooks
 from cecli.helpers.workflows.models import WorkflowConfig
 
 STEPS = {"start": "start prompt", "fix": "fix prompt"}
@@ -69,7 +69,7 @@ def test_available_steps_is_a_copy():
 async def test_string_hook_resolves_and_jumps():
     context = _context(f"{__name__}:jump_to_fix")
 
-    result = await run_task_hooks(context.coder, context)
+    result = await run_post_run_task_hooks(context.coder, context)
 
     assert result == ("fix", "only this prompt")
     assert context.directive == ("fix", "only this prompt")
@@ -79,28 +79,28 @@ async def test_string_hook_resolves_and_jumps():
 async def test_hook_can_return_a_tuple_directly():
     context = _context(return_tuple)
 
-    assert await run_task_hooks(context.coder, context) == ("fix", "tuple prompt")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "tuple prompt")
 
 
 @pytest.mark.asyncio
 async def test_false_stops_the_run():
     context = _context(stop_run)
 
-    assert await run_task_hooks(context.coder, context) is False
+    assert await run_post_run_task_hooks(context.coder, context) is False
 
 
 @pytest.mark.asyncio
 async def test_true_continues():
     context = _context(continue_run)
 
-    assert await run_task_hooks(context.coder, context) is None
+    assert await run_post_run_task_hooks(context.coder, context) is None
 
 
 @pytest.mark.asyncio
 async def test_no_hook_continues():
     context = _context(None)
 
-    assert await run_task_hooks(context.coder, context) is None
+    assert await run_post_run_task_hooks(context.coder, context) is None
 
 
 def test_task_level_post_run_is_parsed_from_yaml_shape():
@@ -138,7 +138,7 @@ async def test_python_file_with_post_run_method(tmp_path):
     )
     context = _context(str(hook_file))
 
-    assert await run_task_hooks(context.coder, context) == ("fix", "from file")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from file")
 
 
 @pytest.mark.asyncio
@@ -148,7 +148,7 @@ async def post_run(coder, context):
     return context.jump("fix", "inline def")
 """)
 
-    assert await run_task_hooks(context.coder, context) == ("fix", "inline def")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "inline def")
 
 
 @pytest.mark.asyncio
@@ -160,17 +160,17 @@ if context.status == "error":
 return True
 """)
 
-    assert await run_task_hooks(context.coder, context) is None
+    assert await run_post_run_task_hooks(context.coder, context) is None
 
     context.status = "error"
-    assert await run_task_hooks(context.coder, context) == ("fix", "inline body")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "inline body")
 
 
 @pytest.mark.asyncio
 async def test_bare_method_name_is_not_resolved():
     context = _context("jump_to_fix")
 
-    assert await run_task_hooks(context.coder, context) is None
+    assert await run_post_run_task_hooks(context.coder, context) is None
 
 
 def test_context_exposes_hook_helpers():
@@ -190,7 +190,7 @@ if context.HookHelpers is HookHelpers:
 return True
 """)
 
-    assert await run_task_hooks(context.coder, context) == ("fix", "helpers available")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "helpers available")
 
 
 @pytest.mark.asyncio
@@ -204,4 +204,4 @@ async def test_file_hook_can_use_hook_helpers(tmp_path):
     )
     context = _context(str(hook_file))
 
-    assert await run_task_hooks(context.coder, context) == ("fix", "file helpers")
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "file helpers")

@@ -1,0 +1,28 @@
+name: self_improvement
+description: Review newest and highest-scoring memory facts per topic and update project skills, workflows, or other extensions to persist proven patterns and avoid known failures.
+base_agent: creator
+schedule: "@every 4h"
+catch_up: false
+persist: false
+enabled: true
+preflight: cecli.helpers.memory.hooks:has_facts_for_self_improvement
+metadata:
+  agent-config:
+    tools_excludelist:
+      - delegate
+      - writefile
+      - readfile
+      - script
+      - undochange
+      - replacefacts
+      - injectmemory
+tasks:
+  - name: self-improve-extensions
+    post_run: cecli.helpers.memory.hooks:mark_self_improvement_reviewed
+    prompt: |
+      Review high-signal project memory facts and distill durable lessons into project extensions:
+      1. Call `SampleFacts(mode="by_topic", by_topic={per_topic: 5, only_unreviewed: true, only_accessed: true, use_frequency_filter: true, top_limit: 25})` to inspect only newly learned or newly re-accessed, frequently useful facts grouped by topic (especially `failures`, `preferences`, `decisions`, `structures`, and `relationships`).
+      2. If nothing new needs action or there are too few actionable facts that are clearly durable and reusable, yield immediately without modifying any extensions.
+      3. Call `ManageExtensions(action="list", scope="local")` (and inspect relevant existing skills, workflows, hooks, or app recipes) to see what project extensions already exist.
+      4. For clear, recurring patterns, user conventions, or failure avoidances that belong in an existing skill, workflow, hook, or app recipe, update that extension via `ManageExtensions` (prefer `scope: "local"`). Only create a new extension if there is a strong, cohesive set of reusable facts that does not fit an existing one.
+      5. Keep edits minimal, concrete, and non-duplicative, then yield a brief summary of what was updated (or why no changes were needed).

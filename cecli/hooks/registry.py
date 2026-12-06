@@ -1,4 +1,5 @@
 import inspect
+import logging
 import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -11,6 +12,8 @@ from cecli.helpers.plugin_manager import load_module
 from .base import BaseHook, CommandHook
 from .manager import HookManager
 from .types import HookType
+
+logger = logging.getLogger(__name__)
 
 
 class HookRegistry:
@@ -33,6 +36,7 @@ class HookRegistry:
         self.uuid = coder.uuid
         self.hook_manager = HookManager.get_instance(coder)
         self.loaded_modules = set()
+        self.diagnostics: List[str] = []
 
     @classmethod
     def get_instance(cls, coder) -> "HookRegistry":
@@ -103,6 +107,9 @@ class HookRegistry:
     def load_hooks_from_config(self, config_file: Path) -> List[str]:
         """Load hooks from a YAML configuration file.
 
+        Accepts both the type-keyed list form (``hooks.<hook_type>: [...]``) and
+        the name-keyed mapping form (``hooks.<name>: {...}``).
+
         Args:
             config_file: Path to YAML configuration file.
 
@@ -116,141 +123,53 @@ class HookRegistry:
             with safe_open(config_file, "r") as f:
                 config = yaml.safe_load(f)
         except (yaml.YAMLError, IOError) as e:
-            print(f"Warning: Could not load hook config from {config_file}: {e}")
+            self._record_diagnostic(f"Could not load hook config from {config_file}: {e}")
             return []
 
         if not config:
             return []
 
         if "hooks" not in config:
-            new_config = {"hooks": config}
-            config = new_config
+            config = {"hooks": config}
 
         loaded_hooks = []
         hooks_config = config["hooks"]
 
-        for hook_type_str, hook_defs in hooks_config.items():
-            # Validate hook type
+        if not isinstance(hooks_config, dict):
+            self._record_diagnostic(
+                f"Hooks configuration must be a mapping, got {type(hooks_config).__name__}"
+            )
+            return []
+
+        for key, hook_defs in hooks_config.items():
+            if isinstance(hook_defs, dict):
+                hook = self._create_hook_from_config({"name": key, **hook_defs}, None)
+
+                if hook:
+                    self._register_or_count_hook(hook, loaded_hooks)
+
+                continue
+
+            if not isinstance(hook_defs, list):
+                self._record_diagnostic(
+                    f"Invalid hook entry '{key}' in config: expected a list or mapping, "
+                    f"got {type(hook_defs).__name__}"
+                )
+                continue
+
             try:
-                hook_type = HookType(hook_type_str)
+                hook_type = HookType(key)
             except ValueError:
-                print(f"Warning: Invalid hook type '{hook_type_str}' in config")
+                self._record_diagnostic(f"Invalid hook type '{key}' in config")
                 continue
 
             for hook_def in hook_defs:
                 hook = self._create_hook_from_config(hook_def, hook_type)
+
                 if hook:
-                    try:
-                        self.hook_manager.register_hook(hook)
-                        loaded_hooks.append(hook.name)
-                    except ValueError as e:
-                        # Hook might already be registered (e.g., from _load_hooks_from_python_file)
-                        # Still count it as loaded
-                        if "already exists" in str(e):
-                            loaded_hooks.append(hook.name)
-                        else:
-                            print(f"Warning: Could not register hook '{hook.name}': {e}")
+                    self._register_or_count_hook(hook, loaded_hooks)
 
         return loaded_hooks
-
-    def _load_hooks_from_python_file(self, file_path: Path) -> List[str]:
-        """Load hooks from a Python file."""
-        try:
-            # Load the module using centralized plugin manager
-            module = load_module(file_path)
-
-            # Find all BaseHook subclasses in the module
-            hooks = []
-            for name, obj in inspect.getmembers(module):
-                if (
-                    inspect.isclass(obj)
-                    and issubclass(obj, BaseHook)
-                    and obj != BaseHook
-                    and obj != CommandHook
-                ):
-                    try:
-                        # Instantiate the hook
-                        hook = obj()
-                        self.hook_manager.register_hook(hook)
-                        hooks.append(hook.name)
-                    except ValueError as e:
-                        # Hook might already be registered; still count as loaded
-                        if "already exists" in str(e):
-                            hooks.append(hook.name)
-                        else:
-                            print(f"Warning: Could not register hook '{name}': {e}")
-                    except Exception as e:
-                        print(f"Warning: Could not instantiate hook {name}: {e}")
-
-            # Track loaded module
-            self.loaded_modules.add(module.__name__)
-
-            return hooks
-
-        except Exception as e:
-            print(f"Warning: Could not load hooks from {file_path}: {e}")
-            return []
-
-    def _create_hook_from_config(
-        self, hook_def: Dict[str, Any], hook_type: HookType
-    ) -> Optional[BaseHook]:
-        """Create a hook instance from configuration definition."""
-        if not isinstance(hook_def, dict):
-            print(f"Warning: Hook definition must be a dictionary, got {type(hook_def)}")
-            return None
-
-        # Get hook name
-        name = hook_def.get("name")
-        if not name:
-            print("Warning: Hook definition missing 'name' field")
-            return None
-
-        # Get priority, enabled state, and description
-        priority = hook_def.get("priority", 10)
-        enabled = hook_def.get("enabled", True)
-        description = hook_def.get("description")
-
-        # Check if it's a file-based hook or command hook
-        if "file" in hook_def:
-            # Python file hook
-            file_path = Path(hook_def["file"]).expanduser()
-            if not file_path.exists():
-                print(f"Warning: Hook file not found: {file_path}")
-                return None
-
-            # Load the module and find the hook class
-            hooks = self._load_hooks_from_python_file(file_path)
-            if not hooks:
-                print(f"Warning: No hooks found in file: {file_path}")
-                return None
-
-            # The hook should have been registered by _load_hooks_from_python_file
-            # We need to find it and update its priority/enabled state
-            if self.hook_manager.hook_exists(name):
-                hook = self.hook_manager._hooks_by_name[name]
-                hook.priority = priority
-                hook.enabled = enabled
-                if description is not None:
-                    hook.description = description
-                return hook
-            else:
-                print(f"Warning: Hook '{name}' not found in file {file_path}")
-                return None
-
-        elif "command" in hook_def:
-            # Command hook
-            command = hook_def["command"]
-            hook = CommandHook(
-                command=command, name=name, priority=priority, enabled=enabled, hook_type=hook_type
-            )
-            hook.type = hook_type
-            if description is not None:
-                hook.description = description
-            return hook
-
-        else:
-            print(f"Warning: Hook '{name}' must have either 'file' or 'command' field")
-            return None
 
     def load_default_hooks(self) -> List[str]:
         """Load hooks from default locations."""
@@ -304,19 +223,18 @@ class HookRegistry:
             return loaded_hooks
 
         except json_module.JSONDecodeError as e:
-            print(f"Error: Invalid JSON string for hooks configuration: {e}")
+            self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
             return []
         except Exception as e:
-            print(f"Error loading hooks from JSON: {e}")
+            self._record_diagnostic(f"Error loading hooks from JSON: {e}")
             return []
 
     def reload_hooks(self) -> List[str]:
         """Reload all hooks from default locations."""
-        # Clear existing hooks
         self.hook_manager.clear()
         self.loaded_modules.clear()
+        self.diagnostics.clear()
 
-        # Clear module cache from plugin_manager
         try:
             from cecli.helpers.plugin_manager import module_cache
 
@@ -324,5 +242,170 @@ class HookRegistry:
         except ImportError:
             pass
 
-        # Load hooks again
         return self.load_default_hooks()
+
+    def _record_diagnostic(self, message: str) -> None:
+        """Record a loader warning/error for callers and emit it to the logger."""
+        self.diagnostics.append(message)
+        logger.warning(message)
+
+    def _register_or_count_hook(self, hook: BaseHook, loaded_hooks: List[str]) -> None:
+        """Register a hook or count it when already registered."""
+        try:
+            self.hook_manager.register_hook(hook)
+            loaded_hooks.append(hook.name)
+        except ValueError as e:
+            if "already exists" in str(e):
+                loaded_hooks.append(hook.name)
+            else:
+                self._record_diagnostic(f"Could not register hook '{hook.name}': {e}")
+
+    def _instantiate_hooks_from_python_file(self, file_path: Path) -> List[BaseHook]:
+        """Load a Python file and instantiate all BaseHook subclasses found inside."""
+        try:
+            module = load_module(file_path)
+            hooks: List[BaseHook] = []
+
+            for name, obj in inspect.getmembers(module):
+                if (
+                    inspect.isclass(obj)
+                    and issubclass(obj, BaseHook)
+                    and obj != BaseHook
+                    and obj != CommandHook
+                ):
+                    try:
+                        hooks.append(obj())
+                    except Exception as e:
+                        self._record_diagnostic(f"Could not instantiate hook {name}: {e}")
+
+            self.loaded_modules.add(module.__name__)
+            return hooks
+        except Exception as e:
+            self._record_diagnostic(f"Could not load hooks from {file_path}: {e}")
+            return []
+
+    def _load_hooks_from_python_file(self, file_path: Path) -> List[str]:
+        """Load and register hooks from a Python file."""
+        loaded: List[str] = []
+
+        for hook in self._instantiate_hooks_from_python_file(file_path):
+            self._register_or_count_hook(hook, loaded)
+
+        return loaded
+
+    def _create_hook_from_config(
+        self, hook_def: Dict[str, Any], hook_type: Optional[HookType]
+    ) -> Optional[BaseHook]:
+        """Create a hook instance from a configuration definition.
+
+        Accepts ``path`` as an alias for ``file`` and allows ``hook_type=None``
+        so name-keyed definitions can infer the hook type from the Python class
+        (or an explicit ``type`` field for command hooks).
+        """
+        if not isinstance(hook_def, dict):
+            self._record_diagnostic(
+                f"Hook definition must be a dictionary, got {type(hook_def).__name__}"
+            )
+            return None
+
+        name = hook_def.get("name")
+
+        if not name:
+            self._record_diagnostic("Hook definition missing 'name' field")
+            return None
+
+        declared_type = None
+        raw_type = hook_def.get("type")
+
+        if raw_type is not None:
+            try:
+                declared_type = (
+                    raw_type if isinstance(raw_type, HookType) else HookType(str(raw_type))
+                )
+            except ValueError:
+                self._record_diagnostic(f"Invalid hook type '{raw_type}' for hook '{name}'")
+                return None
+
+            if hook_type is not None and declared_type != hook_type:
+                self._record_diagnostic(
+                    f"Hook '{name}' declares type '{declared_type.value}' which conflicts "
+                    f"with container type '{hook_type.value}'"
+                )
+                return None
+
+        effective_type = hook_type or declared_type
+        priority = hook_def.get("priority", 10)
+        enabled = hook_def.get("enabled", True)
+        description = hook_def.get("description")
+
+        raw_file = hook_def.get("file") or hook_def.get("path")
+
+        if raw_file:
+            file_path = Path(raw_file).expanduser()
+
+            if not file_path.exists():
+                self._record_diagnostic(f"Hook file not found: {file_path}")
+                return None
+
+            candidates = self._instantiate_hooks_from_python_file(file_path)
+
+            if not candidates:
+                self._record_diagnostic(f"No hooks found in file: {file_path}")
+                return None
+
+            hook = next((h for h in candidates if h.name == name), None)
+
+            if hook is None and len(candidates) == 1:
+                hook = candidates[0]
+
+            if hook is None:
+                self._record_diagnostic(f"Hook '{name}' not found in file {file_path}")
+                return None
+
+            if effective_type is not None and hook.type != effective_type:
+                self._record_diagnostic(
+                    f"Hook '{hook.name}' has class type '{hook.type.value}' which conflicts "
+                    f"with expected type '{effective_type.value}'"
+                )
+                return None
+
+            already_registered = self.hook_manager.hook_exists(hook.name)
+
+            if already_registered:
+                hook = self.hook_manager._hooks_by_name[hook.name]
+
+            hook.priority = priority
+            hook.enabled = enabled
+
+            if description is not None:
+                hook.description = description
+
+            if already_registered:
+                self.hook_manager.resort_hooks(hook.type.value)
+
+            return hook
+
+        if "command" in hook_def:
+            if effective_type is None:
+                self._record_diagnostic(
+                    f"Command hook '{name}' must specify a 'type' when configured by name"
+                )
+                return None
+
+            command = hook_def["command"]
+            hook = CommandHook(
+                command=command,
+                name=name,
+                priority=priority,
+                enabled=enabled,
+                hook_type=effective_type,
+            )
+            hook.type = effective_type
+
+            if description is not None:
+                hook.description = description
+
+            return hook
+
+        self._record_diagnostic(f"Hook '{name}' must have a 'file', 'path', or 'command' field")
+        return None

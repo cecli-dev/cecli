@@ -147,6 +147,17 @@ class ConfStore:
             Path(desktop_path).expanduser() if desktop_path else _default_desktop_path()
         )
 
+    def ensure_files(self) -> None:
+        """Create empty global and desktop config files when they are missing."""
+        for path in (self.global_path, self.desktop_path):
+            if path.exists():
+                continue
+
+            try:
+                _atomic_dump(path, {})
+            except OSError:
+                pass
+
     def config(self) -> dict[str, Any]:
         """The shallow-merged config, project values replacing global ones."""
         merged = _read_yaml(self.global_path)

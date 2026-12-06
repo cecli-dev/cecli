@@ -66,8 +66,6 @@ class HelpCommand(BaseCommand):
             kwargs["main_model"] = editor_model
             kwargs["args"] = coder.args
             kwargs["suggest_shell_commands"] = False
-            kwargs["cache_prompts"] = False
-            kwargs["num_cache_warming_pings"] = 0
 
             help_coder = await Coder.create(**kwargs)
             user_msg = help_instance.ask(args)

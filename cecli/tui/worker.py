@@ -222,7 +222,6 @@ class CoderWorker:
             kwargs.update(switch.kwargs)
             if "show_announcements" in kwargs:
                 del kwargs["show_announcements"]
-            kwargs["num_cache_warming_pings"] = 0
             kwargs["args"] = target_coder.args
             # Skip summarization to avoid blocking LLM calls during mode switch
             kwargs["summarize_from_coder"] = False

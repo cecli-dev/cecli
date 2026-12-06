@@ -4403,6 +4403,9 @@ async def run_server(
     handle_signals: bool = True,
 ) -> None:
     """Bind the HTTP server, spawn the default session and serve until signalled."""
+
+    conf = ConfStore(config.workspace)
+    conf.ensure_files()
     root = (
         Path(config.static_root).resolve()
         if config.static_root
@@ -4416,7 +4419,6 @@ async def run_server(
         token=config.token,
         connection_factory=connection_factory,
     )
-    conf = ConfStore(config.workspace)
     conf.ensure_browser_settings()
     onboarding = OnboardingService(manager, conf)
     browser = BrowserBridge(theme=conf.theme())

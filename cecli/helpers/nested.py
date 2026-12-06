@@ -107,6 +107,18 @@ def getter(
     return default
 
 
+def first_present(
+    data: Union[List[Any], Dict[str, Any], Any], keys: List[str], default: Any = None
+) -> Any:
+    """Return the first present, non-None value among alias ``keys``."""
+    for key in keys:
+        value = arg_resolver(data, key, default=None)
+        if value is not None:
+            return value
+
+    return default
+
+
 __all__ = [
     "DEEP_MERGE_JSON_FIELDS",
     "DEEP_MERGE_LIST_FIELDS",
@@ -118,5 +130,6 @@ __all__ = [
     "is_cecli_conf_file",
     "read_and_merge_all_configs",
     "arg_resolver",
+    "first_present",
     "getter",
 ]

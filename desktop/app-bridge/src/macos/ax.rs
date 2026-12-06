@@ -804,7 +804,7 @@ pub fn snapshot_window(
         &mut state,
     );
 
-    Ok(Snapshot {
+    let mut snapshot = Snapshot {
         window: info,
         total_elements: state.records.len() as u32,
         elements: state.records,
@@ -813,7 +813,15 @@ pub fn snapshot_window(
         children_cut: 0,
         max_depth,
         max_elements,
-    })
+    };
+
+    if request.actionable || request.collapse {
+        crate::observe::apply_actionable(&mut snapshot, request.collapse);
+    }
+
+    crate::observe::annotate_capabilities(&mut snapshot);
+
+    Ok(snapshot)
 }
 
 /// Resolve an action target inside a window. Only runtime ids and name/role
@@ -1196,7 +1204,9 @@ fn walk(
         enabled: is_enabled(element),
         offscreen: !attribute_bool(element, "AXVisible").unwrap_or(true),
         bounds: frame(element),
+        focusable: is_attribute_settable(element, "AXFocused").unwrap_or(false),
         patterns,
+        verbs: Vec::new(),
         sensitive,
         scroll: scroll_state(element, role.as_deref()),
         path: None,

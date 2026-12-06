@@ -579,3 +579,102 @@ async def test_interrupted_run_resumes_at_recorded_step(coder):
     assert [t.status for t in result.tasks] == ["ok", "ok", "ok"]
     saved = json.loads(session_path.read_text(encoding="utf-8"))
     assert saved["workflow"]["status"] == "resumed"
+
+
+@pytest.mark.asyncio
+async def test_task_pre_run_false_skips_step_and_continues(coder):
+    worker = make_worker()
+    service = FakeService(worker)
+    post_run_called = []
+
+    async def should_skip(c, ctx):
+        assert ctx.step_name == "middle"
+        return False
+
+    async def track_post_run(c, ctx):
+        post_run_called.append(ctx.step_name)
+        return True
+
+    wf = _wf(
+        TaskConfig(prompt="start", name="start"),
+        TaskConfig(
+            prompt="middle",
+            name="middle",
+            pre_run=should_skip,
+            post_run=track_post_run,
+        ),
+        TaskConfig(prompt="end", name="end", pre_run=lambda ctx: True),
+    )
+
+    result = await _execute(service, wf, coder)
+
+    assert worker.received == ["start", "end"]
+    assert post_run_called == []
+    assert [t.status for t in result.tasks] == ["ok", "skipped", "ok"]
+    assert result.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_task_pre_run_error_fails_open(coder):
+    worker = make_worker()
+    service = FakeService(worker)
+
+    def boom(c, ctx):
+        raise RuntimeError("pre_run exploded")
+
+    wf = _wf(
+        TaskConfig(prompt="only", name="only", pre_run=boom),
+    )
+
+    result = await _execute(service, wf, coder)
+
+    assert worker.received == ["only"]
+    assert [t.status for t in result.tasks] == ["ok"]
+    assert result.status == "ok"
+
+
+def test_task_pre_run_config_roundtrip_and_validation():
+    from cecli.helpers.workflows.config import validate_workflow_config
+
+    raw_ok = {
+        "name": "pre-run-task-test",
+        "tasks": [
+            {
+                "name": "step-1",
+                "prompt": "do thing",
+                "pre_run": "cecli.helpers.memory.hooks:has_facts_for_maintenance",
+            }
+        ],
+    }
+    wf = WorkflowConfig.from_dict(raw_ok)
+    warnings = validate_workflow_config(wf, raw=raw_ok)
+    assert warnings == []
+    assert wf.tasks[0].pre_run == "cecli.helpers.memory.hooks:has_facts_for_maintenance"
+    assert wf.tasks[0].to_dict()["pre_run"] == (
+        "cecli.helpers.memory.hooks:has_facts_for_maintenance"
+    )
+
+    raw_bad = {
+        "name": "pre-run-bad",
+        "tasks": [{"name": "step-1", "prompt": "do thing", "pre_run": 123}],
+    }
+    bad_wf = WorkflowConfig.from_dict(raw_bad)
+    with pytest.raises(ValueError, match="pre_run"):
+        validate_workflow_config(bad_wf, raw=raw_bad)
+
+
+@pytest.mark.asyncio
+async def test_task_pre_run_inline_python(coder):
+    worker = make_worker()
+    service = FakeService(worker)
+
+    wf = _wf(
+        TaskConfig(prompt="skip-me", name="skip-me", pre_run="return False"),
+        TaskConfig(prompt="run-me", name="run-me", pre_run="return context.step_name == 'run-me'"),
+    )
+
+    result = await _execute(service, wf, coder)
+
+    assert worker.received == ["run-me"]
+    assert [t.status for t in result.tasks] == ["skipped", "ok"]
+    assert result.status == "ok"

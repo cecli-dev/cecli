@@ -3,12 +3,24 @@
 import io
 import time
 
-from rich import box
+from pygments.token import (
+    Comment,
+    Error,
+    Generic,
+    Keyword,
+    Literal,
+    Name,
+    Number,
+    Operator,
+    Punctuation,
+    String,
+)
+from pygments.token import Text as TokenText
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import CodeBlock, Heading, Markdown
-from rich.panel import Panel
-from rich.syntax import Syntax
+from rich.style import Style
+from rich.syntax import Syntax, SyntaxTheme
 from rich.text import Text
 
 from cecli.decoding import safe_open
@@ -55,32 +67,38 @@ class NoInsetCodeBlock(CodeBlock):
 
     def __rich_console__(self, console, options):
         code = str(self.text).rstrip()
-        syntax = Syntax(code, self.lexer_name, theme=self.theme, word_wrap=True, padding=(1, 0))
+
+        if self.lexer_name in ("markdown", "md"):
+            yield NoInsetMarkdown(code, code_theme=self.theme or "default")
+            return
+
+        theme = TerminalSyntaxTheme() if self.theme in (None, "", "default") else self.theme
+        syntax = Syntax(
+            code,
+            self.lexer_name,
+            theme=theme,
+            word_wrap=True,
+            padding=(0, 0),
+            background_color="default",
+        )
         yield syntax
 
 
 class LeftHeading(Heading):
-    """A heading class that renders left-justified."""
+    """A heading class that underlines headers without adding a border."""
 
     def __rich_console__(self, console, options):
-        text = self.text
-        text.justify = "left"  # Override justification
+        text = Text(str(self.text), style="bold underline")
+
         if self.tag == "h1":
-            # Draw a border around h1s, but keep text left-aligned
-            yield Panel(
-                text,
-                box=box.HEAVY,
-                style="markdown.h1.border",
-            )
-        else:
-            # Styled text for h2 and beyond
-            if self.tag == "h2":
-                yield Text("")  # Keep the blank line before h2
-            yield text
+            # Full-width underline for top-level headings
+            text.justify = "left"
+
+        yield text
 
 
 class NoInsetMarkdown(Markdown):
-    """Markdown with code blocks that have no padding and left-justified headings."""
+    """Markdown with background-free code blocks and compact headings."""
 
     elements = {
         **Markdown.elements,
@@ -88,6 +106,48 @@ class NoInsetMarkdown(Markdown):
         "code_block": NoInsetCodeBlock,
         "heading_open": LeftHeading,
     }
+
+
+class TerminalSyntaxTheme(SyntaxTheme):
+    """Syntax theme that uses the terminal's ANSI palette and paints no background."""
+
+    _styles = {
+        TokenText: Style(),
+        Comment: Style(color="bright_black", italic=True),
+        Error: Style(color="red"),
+        Keyword: Style(color="bright_blue", bold=True),
+        Keyword.Type: Style(color="bright_cyan"),
+        Operator: Style(color="bright_cyan"),
+        Punctuation: Style(color="bright_black"),
+        Name: Style(),
+        Name.Attribute: Style(color="bright_yellow"),
+        Name.Builtin: Style(color="bright_blue"),
+        Name.Class: Style(color="bright_yellow", bold=True),
+        Name.Decorator: Style(color="bright_magenta"),
+        Name.Function: Style(color="bright_green"),
+        Name.Tag: Style(color="bright_blue"),
+        Literal: Style(),
+        Number: Style(color="bright_cyan"),
+        String: Style(color="green"),
+        String.Doc: Style(color="green", italic=True),
+        Generic.Heading: Style(bold=True, underline=True),
+        Generic.Subheading: Style(bold=True),
+        Generic.Strong: Style(bold=True),
+        Generic.Emph: Style(italic=True),
+        Generic.Deleted: Style(color="red"),
+        Generic.Inserted: Style(color="green"),
+    }
+
+    def get_style_for_token(self, token_type):
+        """Walk up the token tree until a styled token type is found."""
+
+        while token_type not in self._styles and token_type.parent is not None:
+            token_type = token_type.parent
+
+        return self._styles.get(token_type, Style())
+
+    def get_background_style(self):
+        return Style()
 
 
 class MarkdownStream:
@@ -184,30 +244,28 @@ class MarkdownStream:
         # Set min_delay to render time plus a small buffer
         self.min_delay = min(max(render_time * 10, 1.0 / 20), 2)
 
-        num_lines = len(lines)
+        total_lines = len(lines)
+        num_lines = total_lines
 
-        # How many lines have "left" the live window and are now considered stable?
-        # Or if final, consider all lines to be stable.
+        # Only treat complete blocks (terminated by a blank line) as stable: the
+        # last block may still be receiving tokens, so any line in it can change
+        # after it has been printed.
         if not final:
-            num_lines -= self.live_window
+            stable_limit = total_lines - self.live_window
 
-        # If we have stable content to display...
-        if final or num_lines > 0:
-            # How many stable lines do we need to newly show above the live window?
-            num_printed = len(self.printed)
-            show = num_lines - num_printed
+            for index in range(min(stable_limit, total_lines) - 1, -1, -1):
+                if not lines[index].strip():
+                    num_lines = index + 1
+                    break
+            else:
+                num_lines = 0
 
-            # Skip if no new lines to show above live window
-            if show <= 0:
-                return
+        num_printed = len(self.printed)
+        show = num_lines - num_printed
 
-            # Get the new lines and display them
-            show = lines[num_printed:num_lines]
-            show = "".join(show)
-            show = Text.from_ansi(show)
-            self.live.console.print(show)  # to the console above the live area
-
-            # Update our record of printed lines
+        if show > 0:
+            show_lines = "".join(lines[num_printed:num_lines])
+            self.live.console.print(Text.from_ansi(show_lines))
             self.printed = lines[:num_lines]
 
         # Handle final update cleanup
@@ -218,10 +276,8 @@ class MarkdownStream:
             return
 
         # Update the live window with remaining lines
-        rest = lines[num_lines:]
-        rest = "".join(rest)
-        rest = Text.from_ansi(rest)
-        self.live.update(rest)
+        rest = "".join(lines[num_lines:])
+        self.live.update(Text.from_ansi(rest))
 
     def find_minimal_suffix(self, text, match_lines=50):
         """

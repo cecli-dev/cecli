@@ -36,6 +36,51 @@ Every action returns an `ActionResult` with `delivered`, `verified`, `outcome`,
 `message`, and `value`. Synthetic keystrokes cannot be verified
 server-side; call `wait_for_value` or read the control back after a short pause.
 
+## Raising a window
+
+`app-harness raise --window "<title>"` (also `app-harness activate`) brings a
+window to the foreground and gives it focus. Inside a script, call `activate()`.
+The delivery modes already handle focus: `"foreground"` raises the target and
+leaves it in front, while `"background"` (the default) raises it for the action
+and restores the previous foreground window afterwards.
+
+## Screenshot scale
+
+`app-harness screenshot` reports the PNG dimensions, the matched window bounds,
+and `scale_x`/`scale_y` (image pixels per screen unit) so pointer coordinates
+read from an image can be mapped back to accessibility bounds. Pass `--rescale`
+to resize the PNG to the window bounds when the capture and bounds differ.
+
+## Scoping to a subtree
+
+`snapshot --root "<selector>"` resolves one element in the snapshot and keeps
+only its subtree. Indentation is rebased so the root prints at column 0, and
+`--subtree-depth N` limits how many levels below the root to keep (`0` = root
+only; the default keeps everything). The JSON payload adds a `root` object with
+the matched element's `id`, `control_type`, `name`, and `path`.
+
+```bash
+app-harness snapshot --window "Book1 - Excel" --root "Pane[name='Sheet1']" --subtree-depth 2
+```
+
+Scoping is client-side, after the bridge walk:
+
+- Ids and `parent` links are snapshot-scoped; do not reuse them after another
+  snapshot or after `--actionable` reparents children.
+- `--max-elements` and `--max-depth` cut the walk before filtering. A subtree
+  removed by the bridge budget cannot be recovered with `--root`; re-snapshot
+  with larger limits.
+- `--actionable` prunes containers and reparents their children, so the subtree
+  structure can differ from the raw tree.
+- Virtualized, offscreen, or collapsed children may be absent until scrolled
+  into view.
+- `--name` and `--role` filter the selected subtree; `--exclude-role` runs
+  bridge-side and may drop nodes before the subtree is chosen.
+
+In scripts, `Snapshot` provides `subtree(root, max_depth=None)`,
+`descendants(root)`, `ancestors(element)`, and `children(element)` for the same
+client-side walk.
+
 ## Exit codes
 
 | Code | Meaning |

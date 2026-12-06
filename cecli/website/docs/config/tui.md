@@ -48,6 +48,7 @@ tui-config:
     dark: true
     input-cursor-text-style: "underline"
     use_terminal_background: false
+    render_markdown: false
   key_bindings:
     newline: "shift+enter"
     submit: "enter"

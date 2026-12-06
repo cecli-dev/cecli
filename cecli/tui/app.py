@@ -178,7 +178,7 @@ class TUI(App):
     @property
     def render_markdown(self):
         """Return whether markdown rendering is enabled."""
-        return self.tui_config.get("other", {}).get("render_markdown", True)
+        return self.tui_config.get("other", {}).get("render_markdown", False)
 
     def _get_config(self):
         """
@@ -1311,10 +1311,24 @@ class TUI(App):
         output_container = self._get_visible_container()
         output_container.action_page_down()
 
+    def on_key(self, event) -> None:
+        """Copy selected log text on cancel even when InputArea is unfocused or disabled."""
+        if self.is_key_for("cancel", event.key):
+            selected = self.get_selected_log_text()
+            if selected is not None:
+                self.copy_to_clipboard(selected)
+                self.clear_selected_log_text()
+                event.stop()
+                event.prevent_default()
+
     def action_interrupt(self):
         """
         Interrupt the current task, or copy selected text to clipboard.
         """
+        if self.get_selected_log_text() is not None:
+            self.copy_selected_log_text()
+            return
+
         if self._panel_is_visible():
             self.action_close_panel()
             return

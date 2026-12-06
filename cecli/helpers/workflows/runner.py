@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, List, Optional
 
-from cecli.helpers.workflows import checkpoint
+from cecli.helpers.workflows import checkpoint, hooks
 from cecli.helpers.workflows.models import RunResult, TaskResult, WorkflowConfig
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,10 @@ async def execute_workflow(
         if not wf.tasks:
             result.status = "error"
             result.error_message = "workflow has no tasks"
+            return result
+
+        if not await hooks.run_preflight_hook(coder, wf):
+            result.status = "skipped"
             return result
 
         texts = [_expand(task.prompt, wf=wf, run_id=run_id) for task in wf.tasks]
@@ -404,7 +408,11 @@ async def _drive_steps(
         SubAgentStatus,
         _subagent_event,
     )
-    from cecli.helpers.workflows.hooks import WorkflowRunContext, run_task_hooks
+    from cecli.helpers.workflows.hooks import (
+        WorkflowRunContext,
+        run_post_run_task_hooks,
+        run_pre_run_task_hooks,
+    )
 
     statuses = state["statuses"]
     info.status = SubAgentStatus.RUNNING
@@ -436,6 +444,20 @@ async def _drive_steps(
                 prompt=prompt,
                 statuses=statuses,
             )
+            if task is not None and getattr(task, "pre_run", None) is not None:
+                pre_context = WorkflowRunContext(
+                    coder=worker,
+                    workflow=wf,
+                    task=task,
+                    steps=MappingProxyType(dict(steps)),
+                    step_name=name,
+                    prompt=prompt,
+                    status="pending",
+                )
+
+                if not await run_pre_run_task_hooks(worker, pre_context):
+                    statuses[name] = ("skipped", "")
+                    continue
             status, message = "ok", ""
 
             try:
@@ -466,7 +488,7 @@ async def _drive_steps(
                 status=status,
                 error=message or None,
             )
-            directive = await run_task_hooks(worker, context)
+            directive = await run_post_run_task_hooks(worker, context)
 
             if directive is False:
                 command_queue.clear_queue(worker)

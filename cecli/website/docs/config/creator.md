@@ -171,7 +171,7 @@ With `apply_to`, the `mcp-servers.<name>` definition stays shared and only filte
 
 #### `hook`
 
-Merges the hook definition under `hooks.<name>`. When `content` is supplied, it is written to `<scope>/hooks/<name>.py` and that path is recorded as the hook's `path` unless the payload already sets one.
+Merges the hook definition under `hooks.<name>`. When `content` is supplied, it is written to `<scope>/hooks/<name>.py` and that path is recorded as the hook's `path` unless the payload already sets one. Python file hooks infer their event type from the class's `type` attribute; command hooks configured under `hooks.<name>` must include a `type` field (for example, `type: pre_tool`).
 
 ```yaml
 hooks:

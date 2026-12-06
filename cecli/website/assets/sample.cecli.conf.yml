@@ -119,14 +119,6 @@
 ## Soft limit on tokens for chat history, after which summarization begins. If unspecified, defaults to the model's max_chat_history_tokens.
 #max-chat-history-tokens: xxx
 
-#################
-# Cache settings:
-
-## Enable caching of prompts (default: False)
-#cache-prompts: false
-
-## Number of times to ping at 5min intervals to keep prompt cache warm (default: 0)
-#cache-keepalive-pings: false
 
 ###################
 # Repomap settings:
@@ -134,8 +126,8 @@
 ## Suggested number of tokens to use for repo map, use 0 to disable
 #map-tokens: xxx
 
-## Control how often the repo map is refreshed. Options: auto, always, files, manual (default: auto)
-#map-refresh: auto
+## Control how often the repo map is refreshed. Options: auto, always, files, manual (default: files)
+#map-refresh: files
 
 ## Multiplier for map tokens when no files are specified (default: 2)
 #map-multiplier-no-files: true
@@ -404,6 +396,23 @@
 
 ## Always say yes to every confirmation
 #yes-always: false
+
+## Approval mode: auto (default), manual, or yolo
+#approval-mode: auto
+
+## Security configuration (URL allowlist and shell command approvals)
+#security-config:
+#  allowed-domains:
+#    - github.com
+#  approvals:
+#    mode: auto        # auto (default), manual, or yolo
+#    behavior: ask     # ask (default) or block
+#    categories:
+#      catastrophe: true
+#      git: true
+#      remote: true
+#      containers: true
+#      compromise: true
 
 ## Enable verbose output
 #verbose: false

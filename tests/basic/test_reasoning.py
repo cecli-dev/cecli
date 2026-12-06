@@ -10,6 +10,7 @@ from cecli.models import Model
 from cecli.reasoning_tags import (
     REASONING_END,
     REASONING_START,
+    REASONING_TAG,
     remove_reasoning_content,
 )
 
@@ -407,6 +408,52 @@ class TestReasoning:
             reasoning_pos = final_text.find("My step-by-step reasoning process")
             main_pos = final_text.find("Final answer after reasoning")
             assert reasoning_pos < main_pos, "Reasoning content should appear before main content"
+
+    async def test_streaming_reasoning_uses_model_tag(self):
+        """Streaming reasoning must use the model's reasoning_tag, not the default tag."""
+        io = InputOutput(pretty=False)
+        io.stream_output = MagicMock()
+
+        model = Model("gpt-3.5-turbo")
+        model.reasoning_tag = "think"
+
+        mock_args = MagicMock()
+        mock_args.debug = False
+        mock_args.show_thinking = True
+
+        coder = await Coder.create(model, None, io=io, stream=True, args=mock_args)
+
+        chunks = [
+            MockStreamingChunk(reasoning_content="Let me think "),
+            MockStreamingChunk(reasoning_content="about the offset"),
+            MockStreamingChunk(content="The answer."),
+            MockStreamingChunk(finish_reason="stop"),
+        ]
+
+        async def async_chunks():
+            for chunk in chunks:
+                yield chunk
+
+        mock_hash = MagicMock()
+        mock_hash.hexdigest.return_value = "mock_hash_digest"
+
+        with (
+            patch.object(model, "send_completion", return_value=(mock_hash, async_chunks())),
+            patch("cecli.llm.litellm.stream_chunk_builder", return_value=None),
+        ):
+            messages = [{"role": "user", "content": "test prompt"}]
+            [item async for item in coder.send(messages)]
+
+        output = "".join(
+            call.args[0] if call.args else str(call.kwargs.get("text", ""))
+            for call in io.stream_output.call_args_list
+        )
+
+        assert REASONING_TAG not in output
+        assert "<think>" not in output
+        assert REASONING_START in output
+        assert REASONING_END in output
+        assert "Let me think about the offset" in output
 
     def test_remove_reasoning_content(self):
         """Test the remove_reasoning_content function from reasoning_tags module."""

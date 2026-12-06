@@ -301,3 +301,170 @@ class TestHelp:
 
         basic_help.assert_awaited_once()
         assert result is not None
+
+    def test_sqlite_help_index_hybrid_rrf(self, tmp_path, monkeypatch):
+        """SQLiteHelpIndex indexes chunks into FTS5 + sqlite-vec and ranks via RRF."""
+        import numpy as np
+
+        import cecli.help as help_module
+        from cecli.helpers.embeddings import EMBEDDING_DIM
+
+        def fake_embed(text):
+            vec = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+            lower = text.lower()
+            if "subagent" in lower or "yaml" in lower:
+                vec[0] = 1.0
+            elif "model" in lower or "anthropic" in lower:
+                vec[1] = 1.0
+            else:
+                vec[2] = 1.0
+            return vec
+
+        monkeypatch.setattr(
+            help_module, "embed_texts", lambda texts: [fake_embed(t) for t in texts]
+        )
+        monkeypatch.setattr(help_module, "embed_text", fake_embed)
+
+        db_path = tmp_path / "help.test.db"
+        index = help_module.SQLiteHelpIndex(db_path, build_if_empty=False)
+
+        try:
+            index.add_chunks(
+                ids=["subagents.md#0", "models.md#0", "git.md#0"],
+                documents=[
+                    "Configure subagents with YAML frontmatter and tool permissions.",
+                    "Configure LLM models and API keys for Anthropic and OpenAI.",
+                    "Automatic git commits and dirty repository handling.",
+                ],
+                metadatas=[
+                    {
+                        "filename": "subagents.md",
+                        "url": "https://cecli.dev/docs/config/subagents/",
+                        "chunk": 0,
+                    },
+                    {"filename": "models.md", "url": "https://cecli.dev/docs/llms/", "chunk": 0},
+                    {"filename": "git.md", "url": "https://cecli.dev/docs/git/", "chunk": 0},
+                ],
+            )
+
+            assert index.count() == 3
+            assert index._has_vec is True
+
+            monkeypatch.setattr(help_module, "get_index", lambda coder=None: index)
+            docs = Help().retrieve("how do I configure subagents with yaml", n_results=2)
+
+            assert len(docs) == 2
+            assert docs[0]["id"] == "subagents.md#0"
+            assert docs[0]["url"] == "https://cecli.dev/docs/config/subagents/"
+            assert docs[0]["metadata"]["filename"] == "subagents.md"
+            assert isinstance(docs[0]["distance"], float)
+
+            # Respects exclude_ids
+            next_docs = Help().retrieve(
+                "how do I configure subagents with yaml",
+                exclude_ids={"subagents.md#0"},
+                n_results=2,
+            )
+            assert all(doc["id"] != "subagents.md#0" for doc in next_docs)
+
+            # Falls back seamlessly to FTS5-only when embeddings are unavailable
+            monkeypatch.setattr(help_module, "embed_text", lambda text: None)
+            fts_docs = Help().retrieve("anthropic openai models", n_results=2)
+            assert fts_docs
+            assert fts_docs[0]["id"] == "models.md#0"
+        finally:
+            index.close()
+
+    def test_get_index_cold_start_atomic_swap_and_concurrent_queries(self, tmp_path, monkeypatch):
+        """Cold-start get_index builds atomically via temp file and supports concurrent readers."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        import numpy as np
+
+        import cecli.help as help_module
+        from cecli.helpers.embeddings import EMBEDDING_DIM
+
+        docs_dir = tmp_path / "website" / "docs"
+        docs_dir.mkdir(parents=True)
+        doc_files = [
+            docs_dir / "subagents.md",
+            docs_dir / "models.md",
+            docs_dir / "git.md",
+        ]
+        doc_files[0].write_text(
+            "# Subagents\n\nConfigure subagents with YAML frontmatter and tool permissions.\n",
+            encoding="utf-8",
+        )
+        doc_files[1].write_text(
+            "# Models\n\nConfigure LLM models and API keys for Anthropic and OpenAI.\n",
+            encoding="utf-8",
+        )
+        doc_files[2].write_text(
+            "# Git\n\nAutomatic git commits and dirty repository handling.\n",
+            encoding="utf-8",
+        )
+
+        def fake_embed(text):
+            vec = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+            lower = text.lower()
+            if "subagent" in lower or "yaml" in lower:
+                vec[0] = 1.0
+            elif "model" in lower or "anthropic" in lower:
+                vec[1] = 1.0
+            else:
+                vec[2] = 1.0
+
+            return vec
+
+        monkeypatch.setattr(help_module, "get_package_files", lambda: doc_files)
+        monkeypatch.setattr(
+            help_module, "embed_texts", lambda texts: [fake_embed(t) for t in texts]
+        )
+        monkeypatch.setattr(help_module, "embed_text", fake_embed)
+        monkeypatch.setattr(help_module.Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(help_module, "_help_index_cache", {})
+
+        index = help_module.get_index()
+        readers = []
+
+        try:
+            cache_dir = index.db_path.parent
+            assert index.db_path.exists()
+            assert index.count() == 3
+            assert not list(cache_dir.glob("*.tmp*"))
+
+            initial = index.query(["subagents yaml"], n_results=2)
+            assert initial["ids"][0]
+            assert initial["metadatas"][0][0]["filename"] == "subagents.md"
+
+            queries = [
+                "subagents yaml",
+                "anthropic openai models",
+                "git commits dirty",
+                "tool permissions subagents",
+            ]
+            readers = [
+                help_module.SQLiteHelpIndex(index.db_path, build_if_empty=False) for _ in range(4)
+            ]
+
+            def run_reader(reader_idx):
+                reader = readers[reader_idx]
+                results = []
+                for query_text in queries:
+                    res = reader.query([query_text], n_results=2)
+                    results.append(res["ids"][0])
+
+                return results
+
+            with ThreadPoolExecutor(max_workers=len(readers)) as executor:
+                all_results = list(executor.map(run_reader, range(len(readers))))
+
+            assert len(all_results) == len(readers)
+            for reader_results in all_results:
+                assert len(reader_results) == len(queries)
+                assert all(ids for ids in reader_results)
+        finally:
+            for reader in readers:
+                reader.close()
+
+            index.close()

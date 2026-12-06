@@ -28,6 +28,7 @@ class TaskConfig:
     timeout: Optional[float] = None  # minutes
     continue_on_error: Optional[bool] = None
     save_to: Optional[str] = None
+    pre_run: Any = None
     post_run: Any = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -40,6 +41,8 @@ class TaskConfig:
             data["continue_on_error"] = self.continue_on_error
         if self.save_to is not None:
             data["save_to"] = self.save_to
+        if self.pre_run is not None:
+            data["pre_run"] = self.pre_run
         if self.post_run is not None:
             data["post_run"] = self.post_run
         return data
@@ -57,6 +60,7 @@ class WorkflowConfig:
     timezone: str = "local"
     lease_timeout: float = 30.0  # minutes
     model: Optional[str] = None
+    base_agent: Optional[str] = None
     root: Optional[str] = None
     repo: Optional[str] = None
     worktree: Optional[Dict[str, Any]] = None
@@ -67,6 +71,7 @@ class WorkflowConfig:
     persist: bool = True
     on_failure: str = "stop"
     catch_up: Optional[bool] = None  # None: use the scheduler default
+    preflight: Optional[Any] = None
     source_path: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -109,6 +114,12 @@ class WorkflowConfig:
         if self.worktree is not None:
             data["worktree"] = self.worktree
 
+        if self.base_agent is not None:
+            data["base_agent"] = self.base_agent
+
+        if self.preflight is not None:
+            data["preflight"] = self.preflight
+
         return data
 
     def definition_hash(self) -> str:
@@ -139,6 +150,7 @@ class WorkflowConfig:
             prompt = task_data.get("prompt")
             if prompt is None:
                 raise ValueError(f"workflow task requires a 'prompt' key: {task_data!r}")
+            pre_run = task_data.get("pre_run")
             post_run = task_data.get("post_run")
 
             tasks.append(
@@ -151,6 +163,7 @@ class WorkflowConfig:
                     ),
                     timeout=task_data.get("timeout"),
                     continue_on_error=task_data.get("continue_on_error"),
+                    pre_run=pre_run,
                     post_run=post_run,
                     save_to=(
                         _interp(interpolate_env_vars, task_data["save_to"])
@@ -180,6 +193,11 @@ class WorkflowConfig:
                 if data.get("model") is not None
                 else None
             ),
+            base_agent=(
+                _interp(interpolate_env_vars, data["base_agent"])
+                if data.get("base_agent") is not None
+                else None
+            ),
             root=(
                 _interp(interpolate_env_vars, data["root"])
                 if data.get("root") is not None
@@ -198,6 +216,7 @@ class WorkflowConfig:
             persist=_as_bool(data.get("persist"), default=True),
             on_failure=str(data.get("on_failure") or "stop"),
             catch_up=None if data.get("catch_up") is None else bool(data.get("catch_up")),
+            preflight=data.get("preflight"),
             source_path=str(source_path) if source_path else None,
         )
 

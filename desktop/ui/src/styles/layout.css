@@ -34,6 +34,20 @@
   display: none;
 }
 
+.workspace-shell[data-fullscreen-pane='browser'] .session-sidebar,
+.workspace-shell[data-fullscreen-pane='cli'] .session-sidebar,
+.workspace-shell[data-fullscreen-pane='browser'] .chat-panel,
+.workspace-shell[data-fullscreen-pane='cli'] .chat-panel {
+  display: none;
+}
+
+.workspace-shell[data-fullscreen-pane='browser'] .workbench-panel,
+.workspace-shell[data-fullscreen-pane='cli'] .workbench-panel {
+  flex: 1 1 100%;
+  min-width: 0;
+  border-left: 0;
+}
+
 .workspace-shell[data-workbench-collapsed='true'] .chat-panel {
   flex: 1 1 0;
   max-width: 960px;

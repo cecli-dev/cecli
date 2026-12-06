@@ -48,7 +48,7 @@ Agent Mode uses a centralized local tool registry. The standard tools include:
 
 - **Discovery and inspection**: `ExploreCode`, `Grep`, and `ReadFile`
 - **Context and editing**: `ManageResources`, `WriteFile`, `UndoChange`, and `UpdateTodoList`
-- **Execution and orchestration**: `Shell` and `Orchestrate`
+- **Execution and orchestration**: `Shell` and `Script`
 - **Sub-agent coordination**: `Delegate` and `Yield`
 - **Optional memory tools**: `SearchFacts` and `ReplaceFacts`
 
@@ -123,8 +123,8 @@ Arguments: {"edits": [{"file_path": "main.py", "operation": "replace", "start_li
 Changes are verified with the available tools:
 
 ```text
-Tool Call: GitDiff
-Arguments: {}
+Tool Call: Shell
+Arguments: {"command": "git diff"}
 
 Tool Call: ReadFile
 Arguments: {"read": [{"file_path": "main.py", "range_start": "@000", "range_end": "000@"}]}
@@ -133,7 +133,7 @@ Tool Call: UndoChange
 Arguments: {"change_id": "..."}
 ```
 
-`GitDiff` is available when enabled in the configuration; it is excluded by default.
+`Shell` can run any verification command, including `git diff`.
 
 #### 5. Completion Phase
 
@@ -155,7 +155,7 @@ Agent Mode can also be configured directly in your configuration file. See the [
 #### Configuration Options
 
 - **`large_file_token_threshold`**: Maximum token threshold for large file warnings (default: `8192`)
-- **`skip_cli_confirmations`**: YOLO mode; `yolo` is accepted as an alias (default: `false`)
+- **`approvals`**: The canonical per-agent approval policy for confirmations and the shell command guard. Mirrors `security-config.approvals` with `mode`, `behavior`, and `categories`, layered on top of the global policy (see [Approval Configuration](#agent-mode-how-agent-mode-works-agent-configuration-approval-configuration))
 - **`allowed_commands`**: Array of glob patterns for commands that can be executed without prompting. Example: `["wc -l*"]` (default: `[]`)
 - **`tools_includelist`**: Array of tool names to allow. When non-empty, only these tools are available; `yield` is automatically retained.
 - **`tools_excludelist`**: Array of tool names to exclude
@@ -171,13 +171,35 @@ Agent Mode can also be configured directly in your configuration file. See the [
 - **`hot_reload`**: When enabled, skills configuration is hot-reloaded automatically (default: `false`)
 - **`command_timeout`**: Seconds used when waiting for background command completion (default: `30`)
 - **`diff_colors`**: When enabled, edit diffs use color-coded removed, added, and context lines (default: `true`)
-- **`allow_orchestration`**: Enables the `Orchestrate` tool and its context block (default: `true`)
+- **`allow_scripting`**: Enables the `Script` tool and its context block (default: `true`). `allow_orchestration` is accepted as a deprecated alias; when both are set, `allow_scripting` wins.
 
-- **`orchestration`**: A nested configuration object for the Orchestrate tool's Python sandbox. When absent or empty, the sandbox runs with default restrictions. See [Orchestration Configuration](#agent-mode-how-agent-mode-works-agent-configuration-orchestration-configuration) below for details.
+- **`orchestration`**: A nested configuration object for the Script tool's Python sandbox. When absent or empty, the sandbox runs with default restrictions. See [Orchestration Configuration](#agent-mode-how-agent-mode-works-agent-configuration-orchestration-configuration) below for details.
+
+#### Approval Configuration
+
+The `approvals` object accepts the same keys as `security-config.approvals`:
+
+- **`mode`**: `auto` *(default)*, `manual`, or `yolo`. `auto` auto-approves routine work but runs flagged shell commands through the guard; `yolo` skips confirmations and guard evaluation entirely.
+- **`behavior`**: `block` *(default)* or `ask` — what to do when the guard flags a command in an enabled category in `auto` mode.
+- **`categories`**: Mapping of `catastrophe`, `git`, `remote`, `containers`, and `compromise` to booleans. A category set to `false` disables its guard prompts.
+
+`approvals` is the canonical way to configure agent confirmations; runtime code reads only the resolved `ApprovalsPolicy`. The per-agent policy is layered over the global policy, so it only needs to specify the keys it changes. For example, setting `mode: yolo` keeps the global category toggles but skips confirmations and guard evaluation.
+
+
+```yaml
+agent-config:
+  approvals:
+    mode: auto
+    behavior: block
+    categories:
+      git: false
+```
+
+To disable confirmations for this agent, use `approvals.mode: yolo`.
 
 #### Orchestration Configuration
 
-The `Orchestrate` tool runs user code in a secure Python sandbox with the following restrictions:
+The `Script` tool runs user code in a secure Python sandbox with the following restrictions:
 - **No imports** — only pre-imported modules (`re`, `math`, `itertools`, `collections`,
   `datetime`, `traceback`, `json`, `pathlib`) are available
 - **No private/dunder access** — attributes starting with `_` are blocked
@@ -306,7 +328,7 @@ The following context blocks are available and can be customized using `include_
 - **`skills`**: Available skills and their configuration
 - **`servers`**: Connected, filtered, and disconnected MCP servers
 - **`sub_agents`**: Registered sub-agents (shown to the primary agent; nested agents require nested delegation to see child-agent context)
-- **`orchestration`**: Orchestrate guidance when `allow_orchestration` is enabled
+- **`orchestration`**: Script guidance when `allow_scripting` is enabled
 
 **Available when explicitly included:**
 
@@ -355,12 +377,21 @@ agent-config:
   # Performance and behavior settings
   large_file_token_threshold: 8192
   command_timeout: 30
-  skip_cli_confirmations: false
   allowed_commands: ["wc -l*"]
   show_lint_errors: false
   hot_reload: false
-  diff_colors: true
-  allow_orchestration: true
+  # Per-agent approval policy (overrides security-config.approvals)
+  approvals:
+    mode: auto
+    behavior: block
+    categories:
+      catastrophe: true
+      git: true
+      remote: true
+      containers: true
+      compromise: true
+  # allow_orchestration is accepted as a deprecated alias for allow_scripting
+  allow_scripting: true
 
   # Orchestration sandbox configuration
   orchestration:
@@ -438,7 +469,7 @@ for error in output["errors"]:
 first_content = output.result[0].content
 ```
 
-The same `ToolResult` is returned by `Agent.get_tool(...).call(...)` inside the `Orchestrate` sandbox and by `HookHelpers.call_tool()` in [hooks](hooks.html#hooks-hook-helpers), so result-parsing code can be reused across both.
+The same `ToolResult` is returned by `Agent.get_tool(...).call(...)` inside the `Script` sandbox and by `HookHelpers.call_tool()` in [hooks](hooks.html#hooks-hook-helpers), so result-parsing code can be reused across both.
 
 ### Benefits
 - **Autonomous operation**: Reduces need for manual file management

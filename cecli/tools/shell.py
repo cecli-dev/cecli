@@ -1,5 +1,4 @@
 # Import necessary functions
-import fnmatch
 import os
 import platform
 import re
@@ -281,6 +280,67 @@ class Tool(BaseTool):
         via _print_tool_call_info) is responsible for displaying the command
         before this runs. Do not print the command here or it will appear twice.
         """
+        from cecli.helpers import nested
+        from cecli.helpers.approvals import is_command_allowed
+        from cecli.helpers.approvals.agents import get_coder_approval_policy
+
+        allowed_commands = nested.getter(coder, "agent_config.allowed_commands", []) or []
+
+        if allowed_commands and is_command_allowed(command_string, allowed_commands):
+            return True
+
+        policy = get_coder_approval_policy(coder)
+
+        if policy is not None:
+            from cecli.helpers.approvals import ApprovalMode, BlockAction, check_command
+
+            if policy.mode is ApprovalMode.YOLO:
+                return True
+
+            project_root = getattr(coder, "root", None) or os.getcwd()
+
+            if policy.mode is ApprovalMode.AUTO:
+                verdict = check_command(
+                    command_string,
+                    cwd=project_root,
+                    home=os.path.expanduser("~"),
+                    project_root=project_root,
+                    allowed_commands=allowed_commands,
+                )
+
+                if not (verdict.blocked and policy.category_enabled(verdict.category)):
+                    return True
+
+                if policy.behavior is BlockAction.BLOCK:
+                    coder.io.tool_error(
+                        f"Blocked potentially destructive command ({verdict.rule}): "
+                        f"{verdict.reason}"
+                    )
+                    return False
+
+                warning = (
+                    f"Command flagged by approval guard ({verdict.rule}): " f"{verdict.reason}"
+                )
+
+                if hasattr(coder.io, "tool_warning"):
+                    coder.io.tool_warning(warning)
+                else:
+                    coder.io.tool_error(warning)
+
+                if background:
+                    prompt = (
+                        f"Allow execution of this flagged background command " f"({verdict.rule})?"
+                    )
+                else:
+                    prompt = f"Allow execution of this flagged command ({verdict.rule})?"
+
+                return await coder.io.confirm_ask(
+                    prompt,
+                    explicit_yes_required=True,
+                    allow_never=True,
+                    group_response="Shell Tool",
+                )
+
         # Hash command for dict key lookup
         command_hash = cls._hash_command(command_string)
 
@@ -290,16 +350,8 @@ class Tool(BaseTool):
                 return True  # Previously approved for session
             # Previously declined - skip session question, continue to normal confirmation
 
-        if coder.skip_cli_confirmations or getattr(coder.args, "yes_always_commands", False):
+        if policy is None and getattr(coder.args, "yes_always_commands", False):
             return True
-
-        # Check if command matches any allowed_commands patterns
-        if hasattr(coder, "agent_config"):
-            allowed_commands = coder.agent_config.get("allowed_commands", [])
-            if allowed_commands:
-                for pattern in allowed_commands:
-                    if fnmatch.fnmatch(command_string, pattern):
-                        return True
 
         if background:
             prompt = "Allow execution of this background command?"

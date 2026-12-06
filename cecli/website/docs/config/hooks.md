@@ -53,9 +53,10 @@ The following hook types are available:
 
 Each hook entry supports the following options:
 
-- `name`: (Required) A unique name for the hook. For Python file hooks, this **must match the hook class name** (or the class's `name` attribute).
+- `name`: (Required in type-keyed lists; implied by the key in `hooks.<name>` mappings) A unique name for the hook. For Python file hooks, this should match the hook class name (or the class's `name` attribute).
 - `command`: The shell command to execute (for Command Hooks).
-- `file`: The path to a Python file (for Python Hooks).
+- `file` / `path`: The path to a Python file (for Python Hooks).
+- `type`: (Required for name-keyed Command Hooks; optional for Python Hooks, which infer it from the class) Hook event type such as `pre_tool` or `post_tool`.
 - `priority`: (Optional) Execution order (lower numbers run first). Default is 10.
 - `enabled`: (Optional) Whether the hook is active. Default is true.
 - `description`: (Optional) A brief description of what the hook does.
@@ -70,8 +71,10 @@ Command hooks are simple shell commands. You can use placeholders in the command
 |-----------|------------------------|
 | `start`, `end` | `{timestamp}` `{coder_type}` |
 | `on_message` `end_message` | `{timestamp}` `{message}` `{message_length}` |
-| `pre_tool` | `{timestamp}` `{tool_name}` `{arg_string}` |
-| `post_tool` | `{timestamp}` `{tool_name}` `{arg_string}` `{output}` |
+| `pre_tool` | `{timestamp}` `{tool_name}` `{tool_name_normalized}` `{tool_args}` `{arg_string}` |
+| `post_tool` | `{timestamp}` `{tool_name}` `{tool_name_normalized}` `{tool_args}` `{arg_string}` `{output}` |
+
+For `pre_tool` and `post_tool` Python hooks, `metadata["tool_args"]` is always a parsed `dict`, `metadata["arg_string"]` is always a JSON string (falling back to the raw string if malformed), and `metadata["tool_name_normalized"]` is the unprefixed, lowercase tool name (e.g. `shell`).
 
 ### Example: Aborting Tool Execution
 If a `pre_tool` command hook returns a non-zero exit code, the tool execution will be aborted.
@@ -119,7 +122,7 @@ hooks:
       file: .cecli/hooks/my_hook.py
 ```
 
-For Python file hooks, the `name` **must match the hook class name** defined in the file (here `MyCustomHook`). `cecli` imports the file, instantiates every `BaseHook` subclass, and registers each one under its class name, then applies this entry's `priority`, `enabled`, and `description`. If `name` does not match a class in the file, the hook is skipped with a `Hook '<name>' not found in file` warning.
+For Python file hooks, `cecli` imports the file and selects the `BaseHook` subclass matching `name` (or the sole `BaseHook` subclass in the file if only one is defined), verifies that its class `type` does not conflict with the configured hook type, and applies `priority`, `enabled`, and `description`. If multiple hooks are defined in the file and none match `name`, the entry is skipped with a `Hook '<name>' not found in file` diagnostic. (Directory auto-loading from `~/.cecli/hooks/*.py` still registers every `BaseHook` subclass in each file.)
 
 ## Hook Helpers
 

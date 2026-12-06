@@ -7,8 +7,19 @@ optional data and older bridges answer with a subset of the fields.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+_VERB_CODES = {
+    "invoke": "i",
+    "toggle": "t",
+    "select": "s",
+    "expand": "e",
+    "set_text": "v",
+    "set_range": "r",
+    "scroll": "c",
+}
 
 
 @dataclass(frozen=True)
@@ -169,6 +180,8 @@ class Element:
     offscreen: bool = False
     bounds: Rect | None = None
     patterns: list[str] = field(default_factory=list)
+    verbs: list[str] = field(default_factory=list)
+    focusable: bool = False
     sensitive: bool = False
     depth: int = 0
     parent: int | None = None
@@ -192,6 +205,8 @@ class Element:
             offscreen=_as_bool(data.get("offscreen")),
             bounds=_as_rect(data.get("bounds")),
             patterns=_as_str_list(data.get("patterns")),
+            verbs=_as_str_list(data.get("verbs")),
+            focusable=_as_bool(data.get("focusable")),
             sensitive=_as_bool(data.get("sensitive")),
             depth=_as_int(data.get("depth")),
             parent=_as_optional_int(data.get("parent")),
@@ -204,6 +219,19 @@ class Element:
         """Alias for :attr:`control_type` used by selector arguments."""
 
         return self.control_type
+
+    @property
+    def caps(self) -> str:
+        """Compact capability flags for the lean record.
+
+        ``F`` marks a focusable control, then one letter per canonical verb:
+        ``i`` invoke, ``t`` toggle, ``s`` select, ``e`` expand, ``v`` set_text,
+        ``r`` set_range, ``c`` scroll.
+        """
+
+        codes = "".join(code for verb, code in _VERB_CODES.items() if verb in self.verbs)
+
+        return ("F" if self.focusable else "") + codes
 
     def bind(self, client: Any, window: Any) -> Element:
         """Attach the client and window used by action methods."""
@@ -366,7 +394,7 @@ class Element:
 
         A lean record keeps only what is needed to choose and drive a control:
         identity, tree position, role, label, value, state flags and compact
-        geometry strings. Runtime ids and pattern lists stay behind
+        geometry strings and capability verbs. Runtime ids and raw pattern lists stay behind
         ``--verbose``.
         """
 
@@ -385,6 +413,7 @@ class Element:
             "enabled": data["enabled"],
             "offscreen": data["offscreen"],
             "sensitive": data["sensitive"],
+            "caps": self.caps,
             "bounds": _format_bounds(self.bounds),
             "center": _format_point(self.center),
             "scroll": _format_scroll(self.scroll),
@@ -557,6 +586,83 @@ class Snapshot:
             return element
 
         return None
+
+    def subtree(
+        self,
+        root: Element | int,
+        max_depth: int | None = None,
+    ) -> list[Element]:
+        """Return ``root`` and its descendants in document order.
+
+        ``root`` may be an :class:`Element` or an element id. ``max_depth`` is
+        relative to the root: ``0`` keeps only the root, ``1`` adds direct
+        children, and ``None`` keeps the whole subtree. Absolute
+        ``Element.depth`` values are left untouched.
+        """
+
+        root_element = self._require_element(root)
+
+        walked = _walk_subtree(root_element, _children_index(self.elements), max_depth)
+        order = {element.id: index for index, element in enumerate(self.elements)}
+
+        return sorted(walked, key=lambda element: order.get(element.id, len(order)))
+
+    def descendants(self, root: Element | int) -> list[Element]:
+        """Return the descendants of ``root`` in document order, excluding it."""
+
+        root_element = self._require_element(root)
+
+        return [element for element in self.subtree(root_element) if element.id != root_element.id]
+
+    def ancestors(self, element: Element | int) -> list[Element]:
+        """Return the ancestors of ``element`` ordered root to parent.
+
+        The element itself is excluded. Returns an empty list when the element
+        or one of its parent links is not part of this snapshot.
+        """
+
+        by_id = self._index()
+        element_id = element.id if isinstance(element, Element) else element
+        current = by_id.get(element_id).parent if element_id in by_id else None
+        seen = {element_id}
+        ordered: list[Element] = []
+
+        while current is not None and current not in seen:
+            seen.add(current)
+            parent = by_id.get(current)
+
+            if parent is None:
+                break
+
+            ordered.append(parent)
+            current = parent.parent
+
+        ordered.reverse()
+
+        return ordered
+
+    def children(self, element: Element | int) -> list[Element]:
+        """Return the direct children of ``element`` in document order."""
+
+        element_id = element.id if isinstance(element, Element) else element
+
+        return [child for child in self.elements if child.parent == element_id]
+
+    def _index(self) -> dict[int, Element]:
+        """Map element ids to elements for tree walks."""
+
+        return {element.id: element for element in self.elements}
+
+    def _require_element(self, root: Element | int) -> Element:
+        """Return the snapshot element for ``root`` or raise ``ValueError``."""
+
+        element_id = root.id if isinstance(root, Element) else root
+        element = self._index().get(element_id)
+
+        if element is None:
+            raise ValueError(f"root {root!r} is not part of this snapshot")
+
+        return element
 
     @property
     def summary(self) -> str:
@@ -829,7 +935,18 @@ def _as_element(data: Any) -> Element:
 
 
 def _matches_role(control_type: str, role: str) -> bool:
-    return control_type.strip().lower() == role.strip().lower()
+    return normalize_role(control_type) == normalize_role(role)
+
+
+def normalize_role(value: str) -> str:
+    """Normalize a control type or role name for comparison."""
+
+    lowered = value.strip().casefold()
+
+    if lowered.startswith("ax"):
+        lowered = lowered[2:]
+
+    return re.sub(r"[^a-z0-9]", "", lowered)
 
 
 def error_details(value: Any) -> dict[str, Any] | None:
@@ -890,3 +1007,44 @@ def _as_str_list(value: Any) -> list[str]:
 
 def _as_element_dict(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
+
+
+def _children_index(elements: list[Element]) -> dict[int, list[Element]]:
+    """Map element ids to their direct children in document order."""
+
+    index: dict[int, list[Element]] = {element.id: [] for element in elements}
+
+    for element in elements:
+        if element.parent is not None:
+            index.setdefault(element.parent, []).append(element)
+
+    return index
+
+
+def _walk_subtree(
+    root: Element,
+    children_by_id: dict[int, list[Element]],
+    max_depth: int | None,
+) -> list[Element]:
+    """Walk ``root`` down to ``max_depth`` levels, skipping cycles and orphans."""
+
+    ordered: list[Element] = []
+    seen: set[int] = set()
+    stack = [(root, 0)]
+
+    while stack:
+        element, depth = stack.pop()
+
+        if element.id in seen:
+            continue
+
+        seen.add(element.id)
+        ordered.append(element)
+
+        if max_depth is not None and depth >= max_depth:
+            continue
+
+        for child in reversed(children_by_id.get(element.id, [])):
+            stack.append((child, depth + 1))
+
+    return ordered

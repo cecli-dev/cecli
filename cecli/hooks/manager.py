@@ -89,6 +89,12 @@ class HookManager:
             # Sort hooks by priority (lower = higher priority)
             self._hooks_by_type[hook.type.value].sort(key=lambda h: h.priority)
 
+    def resort_hooks(self, hook_type: str) -> None:
+        """Re-sort registered hooks of *hook_type* by priority."""
+        with self._lock:
+            if hook_type in self._hooks_by_type:
+                self._hooks_by_type[hook_type].sort(key=lambda h: h.priority)
+
     def get_hooks(self, hook_type: str) -> List[BaseHook]:
         """Return hooks of specific type, sorted by priority.
 

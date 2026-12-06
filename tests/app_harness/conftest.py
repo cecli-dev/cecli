@@ -188,6 +188,7 @@ class FakeBridge:
         self.include_dialog_in_windows = False
         self.set_value_mode = "ok"
         self.last_set_value: str | None = None
+        self.screenshot_png: bytes = PNG_BYTES
         self.requests: list[dict[str, Any]] = []
         self.action_requests: list[dict[str, Any]] = []
         self.bridge_path = directory / "bridge.json"
@@ -374,7 +375,7 @@ class _Handler(BaseHTTPRequestHandler):
 
                 return
 
-            self._send_bytes(200, PNG_BYTES, "image/png")
+            self._send_bytes(200, fake.screenshot_png, "image/png")
         elif self.path == "/api/app/shutdown":
             self._send_json(200, envelope("shutdown", {"ok": True}))
         else:

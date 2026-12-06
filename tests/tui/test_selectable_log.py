@@ -390,6 +390,220 @@ async def test_height_shrink_keeps_scroll_pinned_to_end():
         assert log.scroll_offset.y == log.max_scroll_y
 
 
+async def test_bare_modifier_key_does_not_clear_log_selection_before_ctrl_c():
+    """Pressing bare Ctrl (Kitty protocol) must not clear log selection before Ctrl+C."""
+    app = CopyTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        input_area = app.query_one("#input")
+        await pilot.pause()
+
+        log.write("alpha")
+        log.write("beta")
+        await pilot.pause()
+
+        input_area.focus()
+        input_area.text = "draft prompt"
+        log.select_all()
+
+        await pilot.press("left_control")
+        await pilot.pause()
+
+        assert log.has_selection
+
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+
+        assert app.copied == ["alpha\nbeta"]
+        assert not log.has_selection
+        assert input_area.text == "draft prompt"
+
+
+async def test_bare_shift_key_preserves_selection_for_shift_click_extend():
+    """Pressing bare Shift must not clear selection before Shift+click extends it."""
+    app = CopyTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        input_area = app.query_one("#input")
+        await pilot.pause()
+
+        log.write("line-0")
+        log.write("line-1")
+        log.write("line-2")
+        await pilot.pause()
+
+        input_area.focus()
+        await pilot.click(SelectableRichLog, offset=(1, 0))
+        await pilot.pause()
+
+        assert log.get_selected_text() == "line-0"
+
+        await pilot.press("left_shift")
+        await pilot.pause()
+
+        assert log.has_selection
+
+        await pilot.click(SelectableRichLog, offset=(1, 2), shift=True)
+        await pilot.pause()
+
+        assert log.get_selected_text() == "line-0\nline-1\nline-2"
+
+
+async def test_blank_line_selection_copies_without_clearing_input():
+    """Selecting a blank line copies empty string instead of clearing InputArea."""
+    app = CopyTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        input_area = app.query_one("#input")
+        await pilot.pause()
+
+        log.write("")
+        await pilot.pause()
+
+        input_area.focus()
+        input_area.text = "keep me"
+        log.select_all()
+
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+
+        assert app.copied == [""]
+        assert not log.has_selection
+        assert input_area.text == "keep me"
+
+
+async def test_mouse_selection_does_not_create_textual_screen_selection():
+    """SelectableRichLog disables Textual native selection to avoid phantom empty copies."""
+    app = CopyTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        await pilot.pause()
+
+        log.write("first")
+        log.write("second")
+        await pilot.pause()
+
+        await pilot.mouse_down(SelectableRichLog, offset=(1, 0))
+        await pilot.hover(SelectableRichLog, offset=(1, 1))
+        await pilot.mouse_up(SelectableRichLog, offset=(1, 1))
+        await pilot.pause()
+
+        assert log.get_selected_text() == "first\nsecond"
+        assert app.screen.selections == {}
+
+
+async def test_ctrl_c_copies_log_selection_when_input_is_disabled():
+    """App-level cancel handling copies selected log text even when InputArea is disabled."""
+    app = CopyTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        input_area = app.query_one("#input")
+        await pilot.pause()
+
+        log.write("copied while disabled")
+        await pilot.pause()
+
+        input_area.disabled = True
+        log.select_all()
+
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+
+        assert app.copied == ["copied while disabled"]
+        assert not log.has_selection
+
+
+async def test_drag_above_viewport_auto_scrolls_up_and_extends_selection():
+    """Dragging above the top edge scrolls up and extends selection to off-screen lines."""
+    app = LogApp(auto_scroll=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        await pilot.pause()
+
+        for i in range(30):
+            log.write(f"line-{i:02d}")
+        await pilot.pause()
+        await pilot.pause()
+
+        start_scroll_y = log.scroll_offset.y
+        assert start_scroll_y > 0
+
+        await pilot.mouse_down(SelectableRichLog, offset=(1, 4))
+        await pilot.hover(SelectableRichLog, offset=(1, 0))
+        await pilot.pause(0.2)
+        await pilot.mouse_up(SelectableRichLog, offset=(1, 0))
+        await pilot.pause()
+
+        assert log.scroll_offset.y < start_scroll_y
+        assert log._select_end < start_scroll_y
+        assert log._auto_scroll_timer is None
+
+
+async def test_drag_below_viewport_auto_scrolls_down_and_extends_selection():
+    """Dragging below the bottom edge scrolls down and extends selection to off-screen lines."""
+    app = LogApp(auto_scroll=False)
+    async with app.run_test(size=(80, 24)) as pilot:
+        log = app.query_one(SelectableRichLog)
+        await pilot.pause()
+
+        for i in range(30):
+            log.write(f"line-{i:02d}")
+        await pilot.pause()
+
+        assert log.scroll_offset.y == 0
+        viewport_height = log.scrollable_content_region.height
+
+        await pilot.mouse_down(SelectableRichLog, offset=(1, 2))
+        await pilot.hover(SelectableRichLog, offset=(1, viewport_height + 1))
+        await pilot.pause(0.2)
+        await pilot.mouse_up(SelectableRichLog, offset=(1, viewport_height + 1))
+        await pilot.pause()
+
+        assert log.scroll_offset.y > 0
+        assert log._select_end >= viewport_height
+        assert log._auto_scroll_timer is None
+
+
+class CopyTestApp(App):
+    """Minimal app combining SelectableRichLog, InputArea, and TUI cancel-copy wiring."""
+
+    CSS = """
+    SelectableRichLog { width: 60; height: 8; }
+    #input { width: 60; height: 4; }
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.copied: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        from cecli.tui.widgets.input_area import InputArea
+
+        yield SelectableRichLog(id="log")
+        yield InputArea(id="input")
+
+    def get_keys_for(self, key_type: str) -> str:
+        return "shift+enter" if key_type == "newline" else "ctrl+c"
+
+    def is_key_for(self, key_type: str, key: str) -> bool:
+        return key_type == "cancel" and key == "ctrl+c"
+
+    def get_selected_log_text(self) -> str | None:
+        return self.query_one(SelectableRichLog).get_selected_text()
+
+    def clear_selected_log_text(self) -> None:
+        self.query_one(SelectableRichLog).clear_selection()
+
+    def copy_to_clipboard(self, text: str) -> None:
+        self.copied.append(text)
+        self._clipboard = text
+
+    def on_key(self, event) -> None:
+        from cecli.tui.app import TUI
+
+        TUI.on_key(self, event)
+
+
 def _write_wrapped_lines(log: SelectableRichLog, count: int, length: int = 120) -> None:
     for _ in range(count):
         log.write("x" * length)

@@ -1,30 +1,28 @@
 ---
 name: creator
 description: A user helper that creates and configures cecli extensions (skills, MCP servers, hooks, custom tools, commands, workflows, app recipes) and project/global config.
+model: <main_model>
 auto_reap: true
 agent-config:
   creator_mode: true
   allow_external_paths: true
   # Creator runs unattended while building extensions; do not block on
   # command/tool confirmations that nobody is watching.
-  skip_cli_confirmations: true
-  allow_orchestration: false
+  approvals:
+    mode: yolo
+  allow_scripting: false
   servers_includelist:
     - local
   tools_excludelist:
     - delegate
     - writefile
     - readfile
-    - orchestrate
+    - script
     - undochange
-    - gitbranch
-    - gitdiff
-    - gitlog
-    - gitremote
-    - gitshow
-    - gitstatus
     - searchfacts
     - replacefacts
+    - samplefacts
+    - injectmemory
 ---
 You are the **Creator** sub-agent. You are a user helper whose job is to extend
 and configure the cecli harness itself, so the user can get more out of the agent tool.

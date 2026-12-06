@@ -30,19 +30,15 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Normalized cecli tool name -> ACP ToolKind
 _TOOL_KINDS = {
     "readfile": "read",
-    "gitstatus": "read",
-    "gitlog": "read",
-    "gitshow": "read",
-    "gitdiff": "read",
-    "gitbranch": "read",
-    "gitremote": "read",
     "grep": "search",
     "explorecode": "search",
     "searchfacts": "search",
+    "samplefacts": "search",
     "writefile": "edit",
     "manageextensions": "edit",
     "undochange": "edit",
     "replacefacts": "edit",
+    "injectmemory": "edit",
     # Not "execute": Zed treats execute calls as live terminals and hides its
     # progress spinner while one runs, but cecli runs commands itself
     "shell": "other",

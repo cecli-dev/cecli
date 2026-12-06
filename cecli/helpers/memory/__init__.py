@@ -1,19 +1,67 @@
-"""Memory module – SQLite-backed fact database for the Memorizer sub-agent."""
+"""Memory module – SQLite + sqlite-vec fact store for the Memorizer sub-agent."""
 
-from cecli.helpers.memory.db import get_db_path, get_schema_version, init_db
+from cecli.helpers.memory.db import (
+    get_db_path,
+    get_meta,
+    get_schema_version,
+    init_db,
+    is_vec_enabled,
+    set_meta,
+)
 from cecli.helpers.memory.utils import (
     add_fact,
+    clear_injected_memory_facts,
+    decay_stale_fact_scores,
+    find_relevant_memories_for_observation,
+    get_facts_by_ids,
+    get_top_facts_by_topic,
+    inject_memory_facts,
     invoke_memorizer,
+    invoke_memorizer_for_injection,
+    mark_facts_reviewed,
+    recent_tags,
     remove_facts,
+    reset_fact_access_tracking,
+    sample_facts,
     search_facts,
+    sync_vector_store,
+    touch_facts,
+)
+from cecli.helpers.memory.vector_store import (
+    delete_fact_vectors,
+    find_similar_neighbors,
+    reset_cache,
+    sync_missing_vectors,
+    upsert_fact_vector,
 )
 
 __all__ = [
     "add_fact",
+    "decay_stale_fact_scores",
+    "delete_fact_vectors",
+    "find_relevant_memories_for_observation",
+    "find_similar_neighbors",
     "get_db_path",
+    "get_facts_by_ids",
+    "get_meta",
     "get_schema_version",
+    "get_top_facts_by_topic",
     "init_db",
+    "inject_memory_facts",
     "invoke_memorizer",
+    "invoke_memorizer_for_injection",
+    "is_vec_enabled",
+    "mark_facts_reviewed",
+    "recent_tags",
     "remove_facts",
+    "reset_cache",
+    "sample_facts",
     "search_facts",
+    "set_meta",
+    "sync_missing_vectors",
+    "sync_vector_store",
+    "touch_facts",
+    "clear_injected_memory_facts",
+    "reset_fact_access_tracking",
+    "upsert_fact_vector",
 ]

@@ -283,6 +283,32 @@ def test_snapshot_omits_actionable_by_default(fake_bridge):
     assert "actionable" not in snapshots[-1]["body"]
 
 
+def test_snapshot_collapse_implies_actionable(fake_bridge):
+    AppClient().snapshot("Excel", collapse=True)
+
+    snapshots = [
+        request for request in fake_bridge.requests if request["path"] == "/api/app/snapshot"
+    ]
+
+    assert snapshots[-1]["body"]["collapse"] is True
+    assert snapshots[-1]["body"]["actionable"] is True
+
+
+def test_snapshot_cache_treats_collapse_as_actionable(fake_bridge):
+    client = AppClient()
+    client.enable_snapshot_cache()
+
+    collapsed = client.snapshot("Excel", collapse=True)
+    actionable = client.snapshot("Excel", actionable=True, collapse=True)
+
+    snapshots = [
+        request for request in fake_bridge.requests if request["path"] == "/api/app/snapshot"
+    ]
+
+    assert len(snapshots) == 1
+    assert collapsed is actionable
+
+
 def test_error_details_are_parsed(fake_bridge):
     fake_bridge.find_miss_error = True
 

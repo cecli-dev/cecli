@@ -500,6 +500,7 @@ impl ServerState {
         match call {
             CallResult::Done(mut snapshot) => {
                 let notes = snapshot_notes(&snapshot);
+                crate::observe::annotate_capabilities(&mut snapshot);
                 crate::observe::annotate_paths(&mut snapshot);
                 lock_unpoisoned(&self.observation).record(snapshot.clone());
                 Response::json(
@@ -906,6 +907,7 @@ impl ServerState {
             max_elements: None,
             exclude_roles: Vec::new(),
             actionable: false,
+            collapse: false,
         };
         let call = self.call_serialized(move || backend.snapshot(&request));
 

@@ -223,6 +223,9 @@ class Tool(BaseTool):
         for message in await config_helpers.reload_for_type(coder, entry_type):
             response.append_result(message)
 
+        if entry_type == "hook" and action != "remove":
+            response.append_result(cls._verify_hook_registered(coder, target, name))
+
         if entry_type == "skill":
             if action == "remove":
                 scope_dir = Path(target).parent
@@ -396,6 +399,42 @@ class Tool(BaseTool):
             ]
 
         return []
+
+    @classmethod
+    def _verify_hook_registered(cls, coder, target, name) -> str:
+        """Confirm that a newly added or updated hook loaded into the live registry."""
+        import inspect
+
+        from cecli.hooks import HookService
+
+        try:
+            registry = HookService.get_registry(coder)
+        except Exception as exc:
+            return f"Hook '{name}' verification failed: {exc}"
+
+        manager = registry.hook_manager
+
+        if manager.hook_exists(name):
+            hook = manager._hooks_by_name[name]
+            return f"Registered {hook.name} ({hook.type.value})"
+
+        expected_file = hook_helpers.default_file(Path(target).parent, name).resolve()
+
+        for hook in manager._hooks_by_name.values():
+            try:
+                source_file = inspect.getsourcefile(hook.__class__)
+            except TypeError:
+                source_file = None
+
+            if source_file and Path(source_file).resolve() == expected_file:
+                return f"Registered {hook.name} ({hook.type.value})"
+
+        diagnostics = getattr(registry, "diagnostics", [])
+
+        if diagnostics:
+            return f"Hook '{name}' did not load: {'; '.join(diagnostics)}"
+
+        return f"Hook '{name}' did not load"
 
     @classmethod
     def _remaining_references(cls, data, entry_type, name) -> list:
