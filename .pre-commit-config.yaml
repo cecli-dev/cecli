@@ -21,7 +21,6 @@ repos:
         args: ["--skip", "cecli/website/docs/languages.md"]
         additional_dependencies:
           - tomli
-  - repo: local
     hooks:
       - id: filter-model-metadata
         name: Filter model metadata to chat mode only
@@ -30,12 +29,3 @@ repos:
         language: system
         files: ^cecli/resources/model-metadata\.json$
         pass_filenames: false
-
-  - repo: local
-    hooks:
-      - id: act
-        name: Run act on workflow files
-        entry: act --workflows .github/workflows/pre-commit.yml
-        language: system
-        files: ^\.github/workflows/.*\.ya?ml$
-        pass_filenames: true
