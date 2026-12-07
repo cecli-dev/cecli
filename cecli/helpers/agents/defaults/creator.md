@@ -9,7 +9,7 @@ agent-config:
   # Creator runs unattended while building extensions; do not block on
   # command/tool confirmations that nobody is watching.
   approvals:
-    mode: yolo
+    mode: auto
   allow_scripting: false
   servers_includelist:
     - local
