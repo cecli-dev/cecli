@@ -71,76 +71,52 @@ class Tool(BaseTool):
         "type": "function",
         "function": {
             "name": "Shell",
-            "description": "Execute a shell command or interact with background processes.",
+            "description": "Run a shell command or interact with background processes.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": (
-                            "The shell command to execute. "
-                            "Required unless background_key is provided."
-                        ),
+                        "description": "Required unless background_key set.",
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "Run command in background (non-blocking).",
                         "default": False,
+                        "description": "Non-blocking.",
                     },
                     "background_key": {
                         "type": "string",
-                        "description": (
-                            "Key of an existing background command to interact with. "
-                            "Use with 'action' (stdin/stop/tail)."
-                        ),
+                        "description": "Existing background key; pair with action.",
                     },
                     "action": {
                         "type": "string",
                         "enum": ["stdin", "stop", "tail"],
-                        "description": (
-                            "Action on a background command. Requires background_key: "
-                            "'stdin' to send input, 'stop' to terminate, 'tail' to read "
-                            "the latest output."
-                        ),
+                        "description": "Requires background_key.",
                     },
                     "stdin": {
                         "type": "string",
                         "description": (
-                            "Input to send. Use with background=True to send at "
-                            "start time, or with background_key + action='stdin'. "
-                            "End the input with a newline to submit a line to an "
-                            "interactive prompt."
+                            "Input for background=true or action='stdin' (end with '\\n' to submit)."
                         ),
                     },
                     "pty": {
                         "type": "boolean",
-                        "description": (
-                            "Use a pseudo-terminal (PTY). Auto-enabled on Unix "
-                            "when omitted; set false to force pipe mode. A PTY lets "
-                            "you send stdin to long-running background commands."
-                        ),
                         "default": None,
+                        "description": (
+                            "Auto on Unix (false=pipe); enables stdin to background jobs."
+                        ),
                     },
                     "user_input_required": {
                         "type": "boolean",
-                        "description": (
-                            "When True, runs the command interactively using a "
-                            "pseudo-terminal (PTY), allowing the user to provide "
-                            "inputs like passwords or navigate terminal interfaces. "
-                        ),
                         "default": False,
+                        "description": "Interactive PTY for user input (passwords/TUIs).",
                     },
                     "timeout": {
                         "type": "integer",
-                        "description": (
-                            "Timeout in seconds for command execution. "
-                            "Default is 30 seconds. Maximum 300 seconds. "
-                            "If the command exceeds this time, it will continue in the background."
-                        ),
                         "default": 30,
+                        "description": "Seconds (max 300); continues in background on timeout.",
                     },
                 },
-                "required": [],
             },
         },
     }

@@ -20,26 +20,20 @@ class Tool(BaseTool):
         "function": {
             "name": "Broadcast",
             "description": (
-                "Broadcast a message to one or more sub-agent instances."
-                "This tool is useful for collaboration and coordination. Sends the message to the "
-                "specified target sub-agents, or to every active sub-agent when empty/omitted. "
-                "The message is queued into the target's context if it is actively generating, "
-                "and delivered immediately if the target is idle, waking them."
+                "Send a message to sub-agents "
+                "(queued if generating; delivered immediately & wakes if idle). "
+                "Useful for collaboration and coordination."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "message": {
-                        "type": "string",
-                        "description": "The message to broadcast to the target sub-agent(s).",
-                    },
+                    "message": {"type": "string"},
                     "targets": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Optional array of sub-agent IDs (UUIDs, UUID prefixes, or "
-                            "agent names) to send the message to, or 'primary' for the primary agent. "
-                            "Set as an empty string to broadcast to all active sub-agents."
+                            "UUIDs, prefixes, names, or 'primary'. "
+                            "Omit/empty for all active sub-agents."
                         ),
                     },
                 },

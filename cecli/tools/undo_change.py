@@ -10,10 +10,7 @@ class Tool(BaseTool):
         "type": "function",
         "function": {
             "name": "UndoChange",
-            "description": (
-                "Revert a previous edit that corrupted a file or introduced errors."
-                " Use change_id or file_path."
-            ),
+            "description": "Revert a previous edit using change_id or file_path.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -17,8 +17,7 @@ class Tool(BaseTool):
         "function": {
             "name": "UpdateTodoList",
             "description": (
-                "Maintain a todo list to plan and track phased, multi-step work. Update it as"
-                " tasks complete and mark the current task."
+                "Plan and track phased multi-step work; mark completed and current tasks."
             ),
             "parameters": {
                 "type": "object",
@@ -28,29 +27,20 @@ class Tool(BaseTool):
                         "items": {
                             "type": "object",
                             "properties": {
-                                "task": {"type": "string", "description": "The task description."},
-                                "done": {
-                                    "type": "boolean",
-                                    "description": "Whether the task is completed.",
-                                },
+                                "task": {"type": "string"},
+                                "done": {"type": "boolean", "description": "Task completed."},
                                 "current": {
                                     "type": "boolean",
-                                    "description": (
-                                        "Whether this is the current task being worked on. Current"
-                                        " tasks are marked with '→' in the todo list."
-                                    ),
+                                    "description": "Mark active task ('→').",
                                 },
                             },
                             "required": ["task", "done"],
                         },
-                        "description": "Array of task items to update the todo list with.",
                     },
                     "append": {
                         "type": "boolean",
-                        "description": (
-                            "Whether to append to existing content instead of replacing it."
-                            " Defaults to False."
-                        ),
+                        "default": False,
+                        "description": "Append instead of replacing.",
                     },
                 },
                 "required": ["tasks"],

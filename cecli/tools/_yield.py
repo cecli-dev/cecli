@@ -20,8 +20,7 @@ class Tool(BaseTool):
         "function": {
             "name": "Yield",
             "description": (
-                "Yield control to subagents, to await their results or back to the user,"
-                " indicating all sub-goals are complete."
+                "Yield control to sub-agents (await results) or back to the user when done."
             ),
             "parameters": {
                 "type": "object",
@@ -29,22 +28,15 @@ class Tool(BaseTool):
                     "summary": {
                         "type": "string",
                         "description": (
-                            "Optional summary of what was accomplished. "
-                            "When called by a sub-agent, this summary is captured "
-                            "and returned to the parent agent."
+                            "Detailed account, returned to parent when called by a sub-agent."
                         ),
                     },
                     "wait": {
                         "type": "integer",
-                        "description": (
-                            "Optional time in seconds (between 15 and 300, default 60) to wait "
-                            "before returning. When provided, the tool simply sleeps "
-                            "for the specified duration and returns, "
-                            "allowing for other tasks to proceed."
-                        ),
+                        "default": 60,
+                        "description": "Sleep seconds (15-300) before returning.",
                     },
                 },
-                "required": [],
             },
         },
     }
