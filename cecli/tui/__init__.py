@@ -59,6 +59,7 @@ def create_tui_io(args, editing_mode):
         notification_bell=args.notification_bell,
         verbose=args.verbose,
         show_spinner=args.spinner,
+        render_markdown=args.markdown,
     )
 
     return io, output_queue, input_queue

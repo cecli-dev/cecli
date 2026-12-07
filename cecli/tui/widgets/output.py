@@ -11,6 +11,12 @@ from rich.text import Text
 from textual import events, on
 from textual.message import Message
 
+from cecli.tui.markdown import (
+    MarkdownStreamBuffer,
+    SegmentKind,
+    render_markdown_lines,
+)
+
 from .selectable_log import SelectableRichLog
 from .thin_scrollbar import ThinScrollBarRenderer
 
@@ -44,6 +50,7 @@ class OutputContainer(SelectableRichLog):
         self._line_buffer = ""
         # Track if we're on the first line of the current response
         self._first_line_of_response = True
+        self._markdown_buffer = MarkdownStreamBuffer()
 
         # Per-instance duplicate-check state (do not share across containers)
         self._write_history = []
@@ -72,6 +79,7 @@ class OutputContainer(SelectableRichLog):
         self._line_buffer = ""
         # Reset first line flag
         self._first_line_of_response = True
+        self._markdown_buffer.reset()
 
     def _wrap_text_with_prefix(self, text: str, prefix: str = "• ") -> str:
         """Wrap text with prefix and proper indentation.
@@ -106,6 +114,11 @@ class OutputContainer(SelectableRichLog):
         self.set_last_write_type("assistant")
         # Check for cost updates in the text
         self._check_cost(text)
+
+        if self._markdown_enabled():
+            self._emit_markdown_segments(self._markdown_buffer.feed(text))
+            return
+
         # Add text to line buffer
         self._line_buffer += text
 
@@ -141,6 +154,11 @@ class OutputContainer(SelectableRichLog):
 
     async def _stop_stream(self):
         """Stop the current markdown stream."""
+        if self._markdown_enabled():
+            self._emit_markdown_segments(self._markdown_buffer.flush())
+            self._line_buffer = ""
+            return
+
         # Flush any remaining buffer content
         if self._line_buffer.rstrip():
             # Format remaining content based on whether it's first line or not
@@ -330,6 +348,8 @@ class OutputContainer(SelectableRichLog):
     def clear_output(self):
         """Clear all output."""
         self._line_buffer = ""
+        self._markdown_buffer.reset()
+        self._first_line_of_response = True
         # Reset tracking state so a fresh screen starts with no write-type
         # context or duplicate-check history.
         self._write_history = []
@@ -423,3 +443,54 @@ class OutputContainer(SelectableRichLog):
         # Check if scrolled to the bottom (allowing for minor floating point inaccuracies)
         if scroll_top + view_height >= content_height - 32:
             self.auto_scroll = True
+
+    def _markdown_enabled(self) -> bool:
+        """Return whether streamed assistant output should render markdown."""
+        return bool(getattr(self.app, "render_markdown", False))
+
+    def _emit_markdown_segments(self, segments):
+        """Render buffered segments through the markdown-to-ANSI pipeline."""
+        for segment in segments:
+            if segment.kind is SegmentKind.BLANK:
+                if not self._first_line_of_response:
+                    self.output("")
+
+                continue
+
+            if segment.kind is SegmentKind.RAW:
+                self.output(self._prefix_line(Text(segment.text)))
+                continue
+
+            preserve_blank = segment.kind in (
+                SegmentKind.MARKDOWN,
+                SegmentKind.QUOTE,
+            )
+
+            for line in self._render_markdown_segment(segment):
+                if not preserve_blank and not line.plain.strip():
+                    continue
+
+                self.output(self._prefix_line(line))
+
+    def _render_markdown_segment(self, segment):
+        """Render one segment to styled lines at the current widget width."""
+        # Reserve the two-cell prefix and the stable scrollbar gutter.
+        width = self.content_size.width - 4 if self.content_size.width else 76
+
+        return render_markdown_lines(segment.text.rstrip(), width, **self._markdown_render_args())
+
+    def _markdown_render_args(self) -> dict:
+        """Collect the Rich markdown options shared with the non-TUI renderer."""
+        args = getattr(self.app, "args", None)
+
+        return {
+            "code_theme": getattr(args, "code_theme", None),
+            "style": getattr(args, "assistant_output_color", None),
+        }
+
+    def _prefix_line(self, line: Text) -> Text:
+        """Apply the assistant bullet/indent to a rendered line."""
+        prefix = "• " if self._first_line_of_response else "  "
+        self._first_line_of_response = False
+
+        return Text(prefix) + line

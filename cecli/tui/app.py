@@ -178,7 +178,7 @@ class TUI(App):
     @property
     def render_markdown(self):
         """Return whether markdown rendering is enabled."""
-        return self.tui_config.get("other", {}).get("render_markdown", False)
+        return bool(getattr(self.args, "markdown", False))
 
     def _get_config(self):
         """
@@ -267,7 +267,6 @@ class TUI(App):
 
         # Default settings for the "other" section
         default_other = {
-            "render_markdown": False,
             "use_terminal_background": False,
         }
 
