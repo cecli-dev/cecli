@@ -1,8 +1,6 @@
 """Tests for the /workflows command (tests.md cases 25-29)."""
 
 import asyncio
-import sys
-import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -284,32 +282,23 @@ async def test_enable_disable_flip_and_sync(mock_io):
 
 @pytest.mark.asyncio
 async def test_reload_reregisters_and_keeps_cached_names(mock_io):
-    import cecli.helpers.workflows.config as wf_config
-
     from_file = _wf("from-file")
     cached = _wf("inline-only")
     coder = _coder_with(cached)
 
-    real_config = wf_config
-    stub = types.ModuleType("cecli.helpers.workflows.config")
-    stub.load_workflows = MagicMock(return_value=[from_file])
-    sys.modules["cecli.helpers.workflows.config"] = stub
-    try:
-        with (
-            patch("cecli.helpers.workflows.subagents.get_workflow_configs", return_value=[cached]),
-            patch(
-                "cecli.helpers.workflows.subagents.unregister_workflow_subagents",
-                return_value=["wf:inline-only"],
-            ),
-            patch(
-                "cecli.helpers.workflows.subagents.register_workflow_subagents",
-                return_value=["wf:from-file"],
-            ) as reg,
-        ):
-            await WorkflowCommand.execute(mock_io, coder, "reload")
-    finally:
-        if real_config is not None:
-            sys.modules["cecli.helpers.workflows.config"] = real_config
+    with (
+        patch("cecli.helpers.workflows.config.load_workflows", return_value=[from_file]),
+        patch("cecli.helpers.workflows.subagents.get_workflow_configs", return_value=[cached]),
+        patch(
+            "cecli.helpers.workflows.subagents.unregister_workflow_subagents",
+            return_value=["wf:inline-only"],
+        ),
+        patch(
+            "cecli.helpers.workflows.subagents.register_workflow_subagents",
+            return_value=["wf:from-file"],
+        ) as reg,
+    ):
+        await WorkflowCommand.execute(mock_io, coder, "reload")
 
     registered = reg.call_args.args[0]
     assert {w.name for w in registered} == {"from-file", "inline-only"}
@@ -318,19 +307,11 @@ async def test_reload_reregisters_and_keeps_cached_names(mock_io):
 
 @pytest.mark.asyncio
 async def test_reload_error_path(mock_io, mock_coder):
-    stub = types.ModuleType("cecli.helpers.workflows.config")
-
     def boom(**kwargs):
         raise RuntimeError("bad yaml")
 
-    stub.load_workflows = boom
-    real_config = sys.modules.get("cecli.helpers.workflows.config")
-    sys.modules["cecli.helpers.workflows.config"] = stub
-    try:
+    with patch("cecli.helpers.workflows.config.load_workflows", side_effect=boom):
         await WorkflowCommand.execute(mock_io, mock_coder, "reload")
-    finally:
-        if real_config is not None:
-            sys.modules["cecli.helpers.workflows.config"] = real_config
 
     assert "bad yaml" in mock_io.tool_error.call_args.args[0]
 

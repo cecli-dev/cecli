@@ -498,8 +498,8 @@ async def test_remove_workflow_assets_only_reports_directory(coder, creator_path
 @pytest.mark.asyncio
 async def test_reload_workflows_invalidates_asset_module_cache(tmp_path, monkeypatch):
     """Reloading workflows drops cached modules for bare and nested asset scripts."""
-    import cecli.helpers.workflows as workflows_module
     from cecli.helpers import plugin_manager
+    from cecli.helpers.workflows import config as workflows_config
     from cecli.helpers.workflows import subagents
 
     assets_dir = tmp_path / ".cecli" / "workflows" / "assets" / "nightly"
@@ -511,7 +511,7 @@ async def test_reload_workflows_invalidates_asset_module_cache(tmp_path, monkeyp
 
     workflow = SimpleNamespace(name="nightly", assets_dir=assets_dir, enabled=True)
 
-    monkeypatch.setattr(workflows_module, "load_workflows", lambda **kwargs: [workflow])
+    monkeypatch.setattr(workflows_config, "load_workflows", lambda **kwargs: [workflow])
     monkeypatch.setattr(subagents, "get_workflow_configs", lambda: [])
     monkeypatch.setattr(subagents, "register_workflow_subagents", lambda workflows: workflows)
     monkeypatch.setattr(subagents, "unregister_workflow_subagents", lambda workflows: None)
