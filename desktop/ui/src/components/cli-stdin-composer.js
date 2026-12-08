@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 
 const HISTORY_LIMIT = 50;
+const HISTORY_TABS = 24;
 
 export class CliStdinComposer extends LitElement {
   static properties = {
@@ -25,6 +26,10 @@ export class CliStdinComposer extends LitElement {
     this.querySelector('.cli-stdin-input')?.focus();
   }
 
+  willUpdate(changed) {
+    if (changed.has('tab')) this._prune_history();
+  }
+
   clear({ remember = true, secret = false } = {}) {
     const input = this.querySelector('.cli-stdin-input');
     if (!input) return;
@@ -35,6 +40,7 @@ export class CliStdinComposer extends LitElement {
       history.push(text);
       while (history.length > HISTORY_LIMIT) history.shift();
       this._history.set(this.tab.key, history);
+      this._prune_history();
     }
 
     input.value = '';
@@ -141,6 +147,16 @@ export class CliStdinComposer extends LitElement {
     this._history_index = Math.max(0, Math.min(history.length, this._history_index + direction));
     input.value = this._history_index >= history.length ? '' : history[this._history_index];
     input.setSelectionRange?.(input.value.length, input.value.length);
+  }
+
+  _prune_history() {
+    if (this._history.size <= HISTORY_TABS) return;
+
+    for (const key of this._history.keys()) {
+      if (key === this.tab?.key) continue;
+      this._history.delete(key);
+      if (this._history.size <= HISTORY_TABS) break;
+    }
   }
 }
 

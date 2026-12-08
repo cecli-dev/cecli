@@ -1,4 +1,7 @@
 import { get_desktop_token } from './token.js';
+
+const REQUEST_TIMEOUT_MS = 30 * 1000;
+
 /** Command-only WebSocket channel; SSE remains the server-to-client delta stream. */
 export class BridgeSocket {
   constructor() {
@@ -59,11 +62,17 @@ export class BridgeSocket {
     this.sequence += 1;
     const id = `c${this.sequence}`;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('WebSocket command timed out'));
+      }, REQUEST_TIMEOUT_MS);
+
+      this.pending.set(id, { resolve, reject, timer });
       try {
         this.socket.send(JSON.stringify({ id, command, params }));
       } catch (error) {
         this.pending.delete(id);
+        clearTimeout(timer);
         reject(error);
       }
     });
@@ -81,13 +90,17 @@ export class BridgeSocket {
     const entry = this.pending.get(message.id);
     if (!entry) return;
     this.pending.delete(message.id);
+    clearTimeout(entry.timer);
 
     if (message.ok) entry.resolve(message.result);
     else entry.reject(new Error(message.error || 'WebSocket command failed'));
   }
 
   _reject_pending(message) {
-    for (const entry of this.pending.values()) entry.reject(new Error(message));
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+    }
     this.pending.clear();
   }
 }

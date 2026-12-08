@@ -43,6 +43,8 @@ export class ComposerBar extends LitElement {
 
   disconnectedCallback() {
     document.removeEventListener('keydown', this._on_global_keydown);
+    clearTimeout(this._completion_timer);
+    this._completion_timer = null;
     super.disconnectedCallback();
   }
 

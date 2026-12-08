@@ -116,6 +116,8 @@ export class Store {
     }
     if (Number.isFinite(max_sessions)) this._max_sessions = max_sessions;
 
+    this._prune_views();
+
     if (!this._active_bridge_id && this._sessions.length) {
       this.set_active(this._sessions[0].bridgeId);
       return;
@@ -133,6 +135,7 @@ export class Store {
 
   remove_session(bridge_id) {
     this._views.delete(bridge_id);
+    this._revisions.delete(bridge_id);
     this._sessions = this._sessions.filter((item) => item.bridgeId !== bridge_id);
     if (this._active_bridge_id === bridge_id) {
       this._active_bridge_id = this._sessions[0]?.bridgeId || null;
@@ -210,6 +213,19 @@ export class Store {
     }
 
     if (view_changed || connection_changed) this.emit();
+  }
+
+  _prune_views() {
+    const live = new Set(this._sessions.map((item) => item.bridgeId).filter(Boolean));
+    if (this._active_bridge_id) live.add(this._active_bridge_id);
+
+    for (const key of [...this._views.keys()]) {
+      if (key && !live.has(key)) this._views.delete(key);
+    }
+
+    for (const key of [...this._revisions.keys()]) {
+      if (key && !live.has(key)) this._revisions.delete(key);
+    }
   }
 
   _same_view(left, right) {

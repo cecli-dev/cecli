@@ -85,6 +85,7 @@ export class Session {
 
       if (payload.type === 'sessions') {
         this.store.set_sessions(payload.sessions, payload.maxSessions);
+        this._prune_state_generations();
         this._sync_active_summary();
         return;
       }
@@ -150,6 +151,7 @@ export class Session {
         get_workspaces().catch(() => null),
       ]);
       this.store.set_sessions(payload.sessions, payload.maxSessions);
+      this._prune_state_generations();
       if (workspace_payload) {
         this.store.set_workspaces(workspace_payload.workspaces || []);
         this.store.set_key_bindings(workspace_payload.keyBindings || {});
@@ -844,6 +846,15 @@ export class Session {
     document.dispatchEvent(
       new CustomEvent('cecli:open-session-panels', { detail: { tab: 'asides' } }),
     );
+  }
+
+  _prune_state_generations() {
+    const live = new Set(this.store.sessions.map((item) => item.bridgeId).filter(Boolean));
+    if (this.store.active_bridge_id) live.add(this.store.active_bridge_id);
+
+    for (const key of [...this.state_generations.keys()]) {
+      if (!live.has(key)) this.state_generations.delete(key);
+    }
   }
 }
 

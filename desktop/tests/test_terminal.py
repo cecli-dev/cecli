@@ -66,6 +66,23 @@ class TerminalManagerTests(unittest.IsolatedAsyncioTestCase):
             await manager.close("pipe")
         self.assertIsNone(manager.get("pipe"))
 
+    async def test_close_stops_every_terminal_for_bridge(self) -> None:
+        manager = TerminalManager(enabled=True, shell="/bin/sh")
+        first = manager.create("s1", os.getcwd())
+        second = manager.create("s1", os.getcwd())
+        await first.start()
+        await second.start()
+        try:
+            await manager.close("s1")
+        finally:
+            await manager.shutdown()
+        self.assertEqual(manager.terminals("s1"), [])
+        self.assertIsNone(manager.get_by_id(first.id))
+        self.assertIsNone(manager.get_by_id(second.id))
+        self.assertNotIn("s1", manager._generation)
+        self.assertFalse(first.running)
+        self.assertFalse(second.running)
+
     async def _wait_for(
         self, session: TerminalSession, needle: bytes, timeout: float = 3.0
     ) -> None:
