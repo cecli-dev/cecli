@@ -281,3 +281,43 @@ async def test_allowed_safe_subcommand_still_prompts_in_manual():
 
     assert confirmed is False
     assert coder.io.asks == 1
+
+
+async def test_execute_auto_block_returns_reason_in_tool_errors():
+    import json
+
+    coder = FakeCoder(policy("auto"))
+
+    response = await Tool.execute(coder, command="rm -rf /")
+    payload = json.loads(str(response))
+
+    assert payload["result"] == []
+    assert len(payload["errors"]) == 1
+    assert "machine/system-files-modify" in payload["errors"][0]
+    assert "Blocked potentially destructive command" in payload["errors"][0]
+
+
+async def test_execute_auto_ask_decline_returns_reason_in_tool_errors():
+    import json
+
+    coder = FakeCoder(policy("auto", behavior="ask"), confirm_result=False)
+
+    response = await Tool.execute(coder, command="git reset --hard")
+    payload = json.loads(str(response))
+
+    assert payload["result"] == []
+    assert len(payload["errors"]) == 1
+    assert "work/changes-discard" in payload["errors"][0]
+    assert "declined by user" in payload["errors"][0]
+
+
+async def test_execute_manual_decline_keeps_generic_skip_message():
+    import json
+
+    coder = FakeCoder(policy("manual"), confirm_result=False)
+
+    response = await Tool.execute(coder, command="echo hi")
+    payload = json.loads(str(response))
+
+    assert payload["errors"] == []
+    assert payload["result"][0]["content"] == "Command execution skipped by user."

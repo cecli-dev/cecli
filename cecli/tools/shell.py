@@ -212,10 +212,14 @@ class Tool(BaseTool):
         if cls._requires_user_input(command):
             user_input_required = True
 
-        # Get user confirmation
-        confirmed = await cls._get_confirmation(coder, command, background)
+        confirmed, block_reason = await cls._check_confirmation(coder, command, background)
+
         if not confirmed:
-            response.append_result("Command execution skipped by user.")
+            if block_reason:
+                response.append_error(block_reason)
+            else:
+                response.append_result("Command execution skipped by user.")
+
             return response
 
         browser_command = command
@@ -250,7 +254,18 @@ class Tool(BaseTool):
 
     @classmethod
     async def _get_confirmation(cls, coder, command_string, background):
-        """Get user confirmation for command execution.
+        """Return whether command execution is confirmed."""
+        confirmed, _ = await cls._check_confirmation(coder, command_string, background)
+
+        return confirmed
+
+    @classmethod
+    async def _check_confirmation(cls, coder, command_string, background):
+        """Check approval policy and user confirmation for command execution.
+
+        Returns ``(confirmed, block_reason)`` where ``block_reason`` is populated
+        when the approval guard blocks or flags a command so the tool response
+        can report the exact rule and reason back to the model.
 
         NOTE: This does NOT print the command itself. The caller (format_output
         via _print_tool_call_info) is responsible for displaying the command
@@ -263,7 +278,7 @@ class Tool(BaseTool):
         allowed_commands = nested.getter(coder, "agent_config.allowed_commands", []) or []
 
         if allowed_commands and is_command_allowed(command_string, allowed_commands):
-            return True
+            return True, None
 
         policy = get_coder_approval_policy(coder)
 
@@ -271,7 +286,7 @@ class Tool(BaseTool):
             from cecli.helpers.approvals import ApprovalMode, BlockAction, check_command
 
             if policy.mode is ApprovalMode.YOLO:
-                return True
+                return True, None
 
             project_root = getattr(coder, "root", None) or os.getcwd()
 
@@ -285,18 +300,18 @@ class Tool(BaseTool):
                 )
 
                 if not (verdict.blocked and policy.category_enabled(verdict.category)):
-                    return True
+                    return True, None
 
                 if policy.behavior is BlockAction.BLOCK:
-                    coder.io.tool_error(
+                    message = (
                         f"Blocked potentially destructive command ({verdict.rule}): "
                         f"{verdict.reason}"
                     )
-                    return False
+                    coder.io.tool_error(message)
 
-                warning = (
-                    f"Command flagged by approval guard ({verdict.rule}): " f"{verdict.reason}"
-                )
+                    return False, message
+
+                warning = f"Command flagged by approval guard ({verdict.rule}): {verdict.reason}"
 
                 if hasattr(coder.io, "tool_warning"):
                     coder.io.tool_warning(warning)
@@ -304,30 +319,30 @@ class Tool(BaseTool):
                     coder.io.tool_error(warning)
 
                 if background:
-                    prompt = (
-                        f"Allow execution of this flagged background command " f"({verdict.rule})?"
-                    )
+                    prompt = f"Allow execution of this flagged background command ({verdict.rule})?"
                 else:
                     prompt = f"Allow execution of this flagged command ({verdict.rule})?"
 
-                return await coder.io.confirm_ask(
+                confirmed = await coder.io.confirm_ask(
                     prompt,
                     explicit_yes_required=True,
                     allow_never=True,
                     group_response="Shell Tool",
                 )
 
-        # Hash command for dict key lookup
+                if not confirmed:
+                    return False, f"{warning}. Execution declined by user."
+
+                return True, None
+
         command_hash = cls._hash_command(command_string)
 
-        # Check if command is already handled for this session
         if command_hash in cls.ALLOWED_SESSION_COMMANDS:
             if cls.ALLOWED_SESSION_COMMANDS[command_hash]:
-                return True  # Previously approved for session
-            # Previously declined - skip session question, continue to normal confirmation
+                return True, None
 
         if policy is None and getattr(coder.args, "yes_always_commands", False):
-            return True
+            return True, None
 
         if background:
             prompt = "Allow execution of this background command?"
@@ -342,14 +357,13 @@ class Tool(BaseTool):
         )
 
         if confirmed:
-            # Ask if user wants to allow for the entire session (only once per command)
             if command_hash not in cls.ALLOWED_SESSION_COMMANDS:
                 session_allowed = await coder.io.confirm_ask(
                     "Allow this command for the rest of the session?",
                 )
                 cls.ALLOWED_SESSION_COMMANDS[command_hash] = session_allowed
 
-        return confirmed
+        return confirmed, None
 
     @classmethod
     async def _execute_background(
