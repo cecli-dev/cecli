@@ -306,7 +306,7 @@ class OnboardingApp(App):
         self.run_worker(worker, thread=True)
 
     def _finish_fetch(self, models) -> None:
-        if self.screen is not None:
+        if isinstance(self.screen, LoadingScreen):
             self.pop_screen()
         self._on_models(models)
 
