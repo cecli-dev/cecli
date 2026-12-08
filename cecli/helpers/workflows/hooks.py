@@ -7,6 +7,11 @@ queued action: ``True`` continues, ``False`` stops the run, and
 ``(step, prompt)`` jumps to another step with an optional replacement prompt.
 ``HookHelpers`` is available to a hook as ``context.HookHelpers`` and as a
 module global in file and inline hooks.
+
+Bare file names resolve first against the workflow's ``assets/<name>/``
+folder, then the worker root, then the workflow file's directory. Only values
+that look like a short file path are treated as paths, so long inline Python
+is never mistaken for a filename.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import hashlib
 import inspect
 import logging
 import re
+import sys
 import tempfile
 import textwrap
 from dataclasses import dataclass
@@ -242,13 +248,16 @@ def _resolve_spec(
     path = _file_hook_path(text, coder, workflow)
 
     if path is not None:
-        module = _load_module(path)
+        module = _load_module(path, workflow)
         return getattr(module, attr_name, None) if module is not None else None
 
     fn = _resolve_callable(text, coder, workflow)
 
     if fn is not None:
         return fn
+
+    if _is_file_specifier(text):
+        return None
 
     if _looks_inline(text):
         return _resolve_inline(text, attr_name=attr_name, second_arg_name=second_arg_name)
@@ -267,12 +276,12 @@ def _resolve_callable(spec: str, coder: Any, workflow: Any = None) -> Optional[C
     if not module_part or not attr:
         return None
 
-    if module_part.endswith(".py") or "/" in module_part or "\\" in module_part:
+    if _is_file_specifier(module_part):
         path = _resolve_path(module_part, coder, workflow)
         if not path.is_file():
             return None
 
-        module = _load_module(path)
+        module = _load_module(path, workflow)
         if module is None:
             return None
     else:
@@ -284,24 +293,57 @@ def _resolve_callable(spec: str, coder: Any, workflow: Any = None) -> Optional[C
     return getattr(module, attr, None)
 
 
+def _is_file_specifier(text: str) -> bool:
+    """Return True only for short, path-shaped file references.
+
+    Inline Python can be arbitrarily long and contain quotes, punctuation and
+    code tokens. Paths may contain spaces, but only when they still look like a
+    ``.py`` file, so single-line statements such as ``return True`` never match.
+    """
+    if not text or len(text) > 260 or "\n" in text or "\r" in text:
+        return False
+
+    if not re.fullmatch(r"[A-Za-z0-9_@%+.,:~/\\ -]+", text):
+        return False
+
+    module_part = text if re.match(r"^[A-Za-z]:[\\/]", text) else text.rsplit(":", 1)[0]
+
+    if " " in module_part and not module_part.endswith(".py"):
+        return False
+
+    return module_part.endswith(".py") or "/" in module_part or "\\" in module_part
+
+
 def _file_hook_path(text: str, coder: Any, workflow: Any) -> Optional[Path]:
     """Treat a whole ``.py`` path as a module exposing ``post_run``."""
-    if not text.endswith(".py"):
+    if not text.endswith(".py") or not _is_file_specifier(text):
         return None
 
     path = _resolve_path(text, coder, workflow)
     return path if path.is_file() else None
 
 
-def _load_module(path: Path):
+def _load_module(path: Path, workflow: Any = None):
     """Load a Python hook file through the plugin module cache."""
     from cecli.helpers.plugin_manager import load_module
+
+    assets_entry = _assets_sys_path_entry(path, workflow)
+    added_entry = assets_entry is not None and assets_entry not in sys.path
+
+    if added_entry:
+        sys.path.insert(0, assets_entry)
 
     try:
         module = load_module(path)
     except Exception:
         logger.warning("could not load workflow task hook %s", path, exc_info=True)
         return None
+    finally:
+        if added_entry:
+            try:
+                sys.path.remove(assets_entry)
+            except ValueError:
+                pass
 
     if module is not None:
         _install_helper_namespace(module)
@@ -368,19 +410,50 @@ def _resolve_inline(
 
 
 def _resolve_path(value: str, coder: Any, workflow: Any = None) -> Path:
+    """Resolve a relative hook file path.
+
+    Relative paths prefer the workflow's ``assets/<name>/`` folder so each
+    workflow can ship its own helper scripts without colliding with the worker
+    root; nested paths such as ``lib/checks.py`` resolve there too. Explicit
+    dot-prefixed paths skip the asset folder and fall back to the worker root
+    and then the workflow file's directory.
+    """
     path = Path(value).expanduser()
     if path.is_absolute():
         return path
 
     root = getattr(coder, "root", None)
-    candidate = Path(root).expanduser() / path if root else Path.cwd() / path
-    if candidate.exists() or workflow is None:
-        return candidate
+    root_candidate = Path(root).expanduser() / path if root else Path.cwd() / path
+
+    candidates = []
+    assets_dir = getattr(workflow, "assets_dir", None)
+    if assets_dir is not None and not value.startswith("."):
+        candidates.append(Path(assets_dir) / path)
+
+    candidates.append(root_candidate)
 
     source = getattr(workflow, "source_path", None)
     if source:
-        sibling = Path(source).expanduser().parent / path
-        if sibling.exists():
-            return sibling
+        candidates.append(Path(source).expanduser().parent / path)
 
-    return candidate
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+
+    return candidates[0]
+
+
+def _assets_sys_path_entry(path: Path, workflow: Any) -> Optional[str]:
+    """Return the asset folder to put on ``sys.path`` while loading *path*."""
+    assets_dir = getattr(workflow, "assets_dir", None)
+    if assets_dir is None:
+        return None
+
+    assets_root = Path(assets_dir).expanduser().resolve()
+
+    try:
+        path.resolve().relative_to(assets_root)
+    except ValueError:
+        return None
+
+    return str(assets_root)

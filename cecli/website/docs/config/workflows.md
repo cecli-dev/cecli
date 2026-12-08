@@ -87,7 +87,7 @@ Field meanings:
 | `persist` | true | Keep the worker sub-agent (and its TUI container) after the run finishes. The next run reuses the same worker after clearing its conversation, file context and prompt queue. Set to `false` to reap the worker after each run. Persistent workers are never auto-reaped |
 | `on_failure` | `stop` | What to do after a task errors: `stop` drops the remaining tasks, `continue` runs them anyway |
 | `catch_up` | scheduler default | Per-workflow override of the [scheduler's](scheduler.html) `catch_up` (replay of slots missed while cecli was closed) |
-| `preflight` | none | Optional workflow-level gate (`module:function`, `path.py:function`, a `.py` file exposing `preflight`, or a callable) evaluated before a worker is spawned. Receives `(coder, workflow)` or `(coder)`; returning `False` skips the entire run with `status="skipped"`. Missing or failing hooks fail open (`True`) |
+| `preflight` | none | Optional workflow-level gate (`module:function`, `path.py:function`, a `.py` file exposing `preflight`, a bare file resolved under `assets/<workflow>/`, or a callable) evaluated before a worker is spawned. Receives `(coder, workflow)` or `(coder)`; returning `False` skips the entire run with `status="skipped"`. Missing or failing hooks fail open (`True`) |
 
 Task fields:
 
@@ -96,8 +96,8 @@ Task fields:
 | `prompt` | — | Required. A list entry may also be a bare string, which is taken as the prompt. Slash commands (`/mcp load`, `/model`, …) work exactly as if typed |
 | `name` | `task-N` | Label used in run logs and status output |
 | `save_to` | none | On success, writes the run's final summary to a persistent per-run file under `~/.cecli/workflows/outputs/{workflow}/{run}/` (named after the key; the path is recorded in the run log) |
-| `pre_run` | none | Optional task-level gate (`module:function`, `path.py:function`, a `.py` file exposing `pre_run`, or a callable) evaluated right before this step runs. Receives `(coder, context)`, `(context)`, or `(coder)` (sync or async); returning `False` marks the step `skipped` without running it or its `post_run` hook, and continues to the next queued step. Missing or failing hooks fail open (`True`) |
-| `post_run` | none | One async `post_run(coder, context)` hook: a callable, a `.py` file, inline Python (a whole `async def post_run(...)` or just its body), or a `module:function` reference. It can continue, stop, or jump to another step; `context.HookHelpers` adds tool calls, model calls and decision verdicts |
+| `pre_run` | none | Optional task-level gate (`module:function`, `path.py:function`, a `.py` file exposing `pre_run`, a bare file resolved under `assets/<workflow>/`, or a callable) evaluated right before this step runs. Receives `(coder, context)`, `(context)`, or `(coder)` (sync or async); returning `False` marks the step `skipped` without running it or its `post_run` hook, and continues to the next queued step. Missing or failing hooks fail open (`True`) |
+| `post_run` | none | One async `post_run(coder, context)` hook: a callable, a `.py` file (bare names first resolve under `assets/<workflow>/`), inline Python (a whole `async def post_run(...)` or just its body), or a `module:function` reference. It can continue, stop, or jump to another step; `context.HookHelpers` adds tool calls, model calls and decision verdicts |
 
 Run-time placeholders are expanded in task prompts in addition to load-time env interpolation: `{date}` (today as `YYYY-MM-DD`), `{workflow}` (the workflow name) and `{run_id}` (the scheduler run id, empty for manual runs). Other braces are left verbatim. A complete annotated sample is in the repository at `examples/workflows/check-pipeline.yml` — copy it to `~/.cecli/workflows/` or pass it via `--workflows` to try it.
 
@@ -218,23 +218,53 @@ A forward jump drops every queued step before the target, so `run-tests -> fix-f
 
 ### Python file hooks
 
-Point `post_run` at a `.py` file and define `async def post_run(coder, context)` inside it. Relative paths resolve against the worker root, then against the workflow file's directory:
+Point `post_run` at a `.py` file and define `async def post_run(coder, context)` inside it. Bare filenames such as `hooks.py` resolve first against the workflow's `assets/<workflow>/` folder, then the worker root, then the workflow file's directory:
 
 ```yaml
 tasks:
   - name: run-tests
     prompt: Run the test suite and report failures.
-    post_run: ".cecli/workflows/hooks.py"
+    post_run: "hooks.py"
 ```
 
 ```python
-# .cecli/workflows/hooks.py
+# .cecli/workflows/assets/nightly/hooks.py
 async def post_run(coder, context):
     if context.status == "error":
         return context.jump("fix-failures", "Fix only the first failure.")
 
     return True
 ```
+
+### Workflow asset files
+
+Keep per-workflow helper scripts in an `assets/<workflow>/` folder next to the workflow YAML:
+
+```
+.cecli/workflows/
+    nightly.yml
+    assets/
+        nightly/
+            hooks.py
+            checks.py
+```
+
+`pre_run`, `post_run`, and `preflight` accept a bare filename (`hooks.py`) or a bare file plus function (`checks.py:has_ui_changes`). Bare names resolve first against the workflow's `assets/<workflow>/` folder, then the worker root, then the workflow file's directory. That keeps hook scripts scoped to their workflow and avoids colliding with same-named project files.
+
+The creator can write these files for you. The `ManageExtensions` tool accepts an `assets` mapping on `type: workflow`, where keys are paths relative to `assets/<workflow>/`, as an example it will call:
+
+```json
+{
+  "action": "add",
+  "type": "workflow",
+  "name": "nightly",
+  "content": "name: nightly\ntasks:\n  - name: check\n    prompt: Run checks.\n    pre_run: checks.py\n",
+  "assets": {
+    "checks.py": "async def pre_run(coder, context):\n    return True\n"
+  }
+}
+```
+
 
 ### Inline Python
 

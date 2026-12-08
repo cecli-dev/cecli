@@ -105,6 +105,16 @@ class Tool(BaseTool):
                             "app recipe YAML/JSON document."
                         ),
                     },
+                    "assets": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": (
+                            "For type 'workflow': mapping of relative asset paths to file "
+                            "content, written under <scope>/workflows/assets/<workflow>/. "
+                            "A task's pre_run/post_run can then reference a bare name such "
+                            "as 'hooks.py' or 'gate.py:check'."
+                        ),
+                    },
                     "apply_to": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -132,6 +142,7 @@ class Tool(BaseTool):
         name=None,
         config=None,
         content=None,
+        assets=None,
         apply_to=None,
         **kwargs,
     ):
@@ -154,6 +165,10 @@ class Tool(BaseTool):
             Payload to deep-merge for the entry.
         content: str
             Optional full file content for file-backed entries.
+        assets: dict
+            Mapping of relative asset paths to contents for type 'workflow'.
+            Files are written under <scope>/workflows/assets/<name>/ and can be
+            referenced from pre_run/post_run by bare filename.
         apply_to: list
             Agent names or fnmatch patterns to scope the change to. Empty means
             the shared config; unsupported for custom_tool/custom_command/workflow/
@@ -197,6 +212,8 @@ class Tool(BaseTool):
 
         apply_to = config_helpers.validate_apply_to(apply_to, entry_type, name)
 
+        assets = cls._normalize_assets(assets, entry_type)
+
         coder.io.tool_output(
             f"✚ Creator extension update: {action} {entry_type} '{name}' ({scope})",
             type="tool-result",
@@ -205,7 +222,9 @@ class Tool(BaseTool):
         if action == "remove":
             notes = cls._remove_entry(target, entry_type, name, config, apply_to)
         else:
-            notes = cls._add_entry(coder, target, entry_type, name, config, content, apply_to)
+            notes = cls._add_entry(
+                coder, target, entry_type, name, config, content, apply_to, assets
+            )
 
         notes.extend(cls._refresh_agent_overrides(coder))
 
@@ -298,10 +317,19 @@ class Tool(BaseTool):
             for line in str(content).splitlines():
                 coder.io.tool_output(f"  {line}")
 
+        assets = params.get("assets")
+        if isinstance(assets, dict) and assets:
+            coder.io.tool_output("")
+            coder.io.tool_output(f"{color_start}assets:{color_end}")
+            for asset_name in assets:
+                coder.io.tool_output(f"  {asset_name}")
+
         tool_footer(coder=coder, tool_response=tool_response, params=params)
 
     @classmethod
-    def _add_entry(cls, coder, path, entry_type, name, config, content, apply_to=None) -> list:
+    def _add_entry(
+        cls, coder, path, entry_type, name, config, content, apply_to=None, assets=None
+    ) -> list:
         """Build the fragment for an add/update, write any backing files, merge it in."""
         scope_dir = Path(path).parent
         notes = []
@@ -315,6 +343,13 @@ class Tool(BaseTool):
             fragment, notes = _EXTENSION_MODULES[entry_type].build_fragment(
                 coder, scope_dir, name, config, content, apply_to
             )
+        elif entry_type == "workflow":
+            try:
+                fragment, notes = _EXTENSION_MODULES[entry_type].build_fragment(
+                    coder, scope_dir, name, config, content, assets
+                )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
         else:
             fragment, notes = _EXTENSION_MODULES[entry_type].build_fragment(
                 coder, scope_dir, name, config, content
@@ -351,7 +386,13 @@ class Tool(BaseTool):
             file_path = module.default_file(Path(path).parent, name)
 
         file_exists = file_path is not None and file_path.exists()
-        if not entry_removed and not file_exists:
+        assets_path = (
+            workflow_helpers.assets_dir(Path(path).parent, name)
+            if entry_type == "workflow"
+            else None
+        )
+        assets_exist = assets_path is not None and assets_path.is_dir()
+        if not entry_removed and not file_exists and not assets_exist:
             return [f"No {entry_type} entry referencing '{name}' found in {path}."]
 
         if entry_removed:
@@ -374,6 +415,13 @@ class Tool(BaseTool):
                     notes.append(f"Deleted {file_path}")
             else:
                 notes.append(f"File {file_path} left on disk (config-only removal)")
+
+        if entry_type == "workflow" and assets_exist:
+            if delete_files:
+                shutil.rmtree(assets_path)
+                notes.append(f"Deleted {assets_path}")
+            else:
+                notes.append(f"Directory {assets_path} left on disk (config-only removal)")
 
         if entry_removed:
             config_helpers.write_yml(path, data)
@@ -435,6 +483,43 @@ class Tool(BaseTool):
             return f"Hook '{name}' did not load: {'; '.join(diagnostics)}"
 
         return f"Hook '{name}' did not load"
+
+    @classmethod
+    def _normalize_assets(cls, assets, entry_type) -> dict:
+        """Validate the workflow asset mapping supplied with a ManageExtensions call."""
+        if assets is None:
+            return {}
+
+        if isinstance(assets, str):
+            assets = config_helpers.parse_mapping(assets)
+
+        if not isinstance(assets, dict):
+            raise ToolError("'assets' must be a mapping of relative paths to file content.")
+
+        if assets and entry_type != "workflow":
+            raise ToolError("'assets' is only supported for type 'workflow'.")
+
+        normalized = {}
+        for relative, body in assets.items():
+            raw = str(relative or "").strip()
+            relative = raw.replace("\\", "/")
+            parts = Path(relative).parts
+            has_drive_prefix = len(relative) >= 2 and relative[0].isalpha() and relative[1] == ":"
+            invalid = (
+                not relative
+                or relative.startswith("/")
+                or relative.endswith("/")
+                or has_drive_prefix
+                or not parts
+                or ".." in parts
+            )
+
+            if invalid:
+                raise ToolError(f"Invalid workflow asset path: {raw!r}")
+
+            normalized[relative] = "" if body is None else str(body)
+
+        return normalized
 
     @classmethod
     def _remaining_references(cls, data, entry_type, name) -> list:
