@@ -552,36 +552,19 @@ def build_orchestration_context_block(agent_config: dict[str, Any]) -> str | Non
 
     context = wrap_context(
         "orchestration",
-        """The `Script` tool runs Python in a sandbox where you can call other tools programmatically.
-Use it for batch, loop-heavy, and repeat-able workflows.
-The sandbox is stateless between calls — variables don't persist. To carry values across calls, use `state` (per-agent) or `shared_state` (cross-agent).
-You may need to explore the below primitives to understand how to use the sandbox effectively.
+        """`Script` sandbox is stateless between calls; persist values in `state` (per-agent) or `shared_state` (cross-agent; `state.get(k)` falls back to it).
 
-### Primitives
+Primitives:
+- `Agent.allowed_methods()` / `Agent.allowed_tools()` — list helpers / available tools
+- `Agent.get_tool(name)` — tool proxy (case-insensitive; `Local--` / `{{Server Name}}--` prefixes ok)
+- `Agent.get_tool_schema(name)` / `Agent.get_tool_signature(name)` — JSON schema / Python signature (`= ...` = optional without default)
+- `await tool.call(**params)` — invoke tool (keyword args matching schema); returns `{"result", "errors", "details"}`
+- `Agent.peek(result)` / `Agent.get_value(result, path, default?)` — inspect/extract via dot-path
+- `gather(**tasks)` — run named tasks concurrently; results expose `.key` and `["key"]`
+- `print(...)`, `reset(local_vars=True, state=False)`, `typeof(x)`, `isinstance`, `hasattr`, `repr`, `vars`
 
-| Primitive | What it does |
-|-----------|--------------|
-| `Agent.allowed_methods()` / `Agent.allowed_tools()` | List helper methods and available tools |
-| `Agent.get_tool(name)` | Get a tool proxy (case-insensitive; `Local--` / `{{Server Name}}--` prefixes ok) |
-| `Agent.get_tool_schema(name)` | Return a copy of the full function-calling JSON schema |
-| `Agent.get_tool_signature(name)` | Return a readable Python-style signature; optional params without defaults appear as `= ...` |
-| `await tool.call(**params)` | Run a tool; `params` match the tool's JSON schema. Returns `{"result", "errors", "details"}` |
-| `Agent.peek(result)` / `Agent.get_value(result, path, default?)` | Inspect / extract values from tool results. path is dot-separated string |
-| `gather(**tasks)` | Run tasks concurrently; results expose `.key` and `["key"]` |
-| `state` / `shared_state` | Persistent dicts that survive between Script calls; `state.get(k)` falls back to `shared_state`. Use these for anything you need to reuse in a later call |
-| `print(...)` / `reset(local_vars=True, state=False)` | Emit output / clear namespaces |
-| `typeof(x)`, `isinstance(x, t)`, `hasattr(x, n)`, `repr(x)`, `vars(obj)` | Type inspection and debugging |
-
-### Modules
-
-Pre-imported, read-only: `re`, `math`, `itertools`, `collections`, `datetime`, `pathlib` (I/O blocked), `json`, `traceback`. Any other import fails.
-
-### Conventions
-
-- Keyword args only; `gather()` takes named tasks
-- Do not touch private (`_`) attributes or `__builtins__`
-- Always `await` tool calls
-- Inspect tool results with `Agent.peek()` / `Agent.get_value()`""",
+Pre-imported modules (read-only; other imports fail): `re`, `math`, `itertools`, `collections`, `datetime`, `pathlib` (no I/O), `json`, `traceback`.
+Rules: keyword args only; always `await` tool calls; no private (`_`) attrs or `__builtins__`.""",
     )
 
     # Task 6: Append sandbox configuration overrides when non-empty

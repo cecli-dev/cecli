@@ -19,30 +19,20 @@ class Tool(BaseTool):
         "function": {
             "name": "Script",
             "description": (
-                "Run Python in a sandbox where you can call other tools programmatically. "
-                "Used for batch or loop-heavy workflows."
+                "Run Python in a sandbox with programmatic tool calls (batch/loop workflows)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "code": {
                         "type": "string",
-                        "description": (
-                            "Python code to execute in the sandbox. See the orchestration "
-                            "context block for available primitives and calling conventions."
-                        ),
+                        "description": "Python code (see orchestration block).",
                     },
                     "values": {
                         "type": "object",
                         "description": (
-                            "Optional key-value dictionary of variables to inject "
-                            "into the execution environment. Values must be strings "
-                            "or numbers. Each key is exposed as a global variable "
-                            "with the prefix '_o_' (e.g., '{\"file_content\": \"...\"}' "
-                            "becomes '_o_file_content' in the code). Non-string/number "
-                            "values are omitted with an error message."
-                            "This is useful especially for longer strings like file contents "
-                            " to avoid escaping issues."
+                            "Str/num values only (others omitted); injected as '_o_<key>' globals "
+                            "(avoids escaping long strings)."
                         ),
                     },
                 },

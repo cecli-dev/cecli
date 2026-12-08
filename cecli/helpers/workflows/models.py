@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 WORKFLOW_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -86,6 +87,19 @@ class WorkflowConfig:
     @property
     def agent_name(self) -> str:
         return f"wf:{self.name}"
+
+    @property
+    def assets_dir(self) -> Optional[Path]:
+        """Per-workflow folder for ``pre_run`` / ``post_run`` helper scripts.
+
+        Bare file specifiers resolve here first. The folder sits next to the
+        workflow YAML as ``assets/<workflow name>/``; a workflow defined inline
+        (no ``source_path``) has no intrinsic asset folder.
+        """
+        if not self.source_path or not self.name:
+            return None
+
+        return Path(self.source_path).expanduser().parent / "assets" / self.name
 
     def to_dict(self) -> Dict[str, Any]:
         """Canonical dict form used for hashing and ``/workflows show``."""

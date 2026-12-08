@@ -4,7 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cecli.helpers.workflows.hooks import WorkflowRunContext, run_post_run_task_hooks
+from cecli.helpers.workflows.hooks import (
+    WorkflowRunContext,
+    run_post_run_task_hooks,
+    run_pre_run_task_hooks,
+    run_preflight_hook,
+)
 from cecli.helpers.workflows.models import WorkflowConfig
 
 STEPS = {"start": "start prompt", "fix": "fix prompt"}
@@ -26,11 +31,11 @@ def continue_run(coder, context):
     return True
 
 
-def _context(post_run, step_name="start", status="ok", error=None):
+def _context(post_run, step_name="start", status="ok", error=None, workflow=None, root="/tmp"):
     task = SimpleNamespace(post_run=post_run)
-    workflow = WorkflowConfig(name="demo", tasks=[])
+    workflow = workflow or WorkflowConfig(name="demo", tasks=[])
     return WorkflowRunContext(
-        coder=SimpleNamespace(root="/tmp"),
+        coder=SimpleNamespace(root=str(root)),
         workflow=workflow,
         task=task,
         steps=dict(STEPS),
@@ -38,6 +43,19 @@ def _context(post_run, step_name="start", status="ok", error=None):
         prompt=STEPS[step_name],
         status=status,
         error=error,
+    )
+
+
+def _pre_run_context(pre_run, step_name="start", workflow=None, root="/tmp"):
+    task = SimpleNamespace(pre_run=pre_run)
+    workflow = workflow or WorkflowConfig(name="demo", tasks=[])
+    return WorkflowRunContext(
+        coder=SimpleNamespace(root=str(root)),
+        workflow=workflow,
+        task=task,
+        steps=dict(STEPS),
+        step_name=step_name,
+        prompt=STEPS[step_name],
     )
 
 
@@ -205,3 +223,178 @@ async def test_file_hook_can_use_hook_helpers(tmp_path):
     context = _context(str(hook_file))
 
     assert await run_post_run_task_hooks(context.coder, context) == ("fix", "file helpers")
+
+
+@pytest.mark.asyncio
+async def test_bare_hook_file_resolves_in_workflow_assets(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = tmp_path / "assets" / "nightly"
+    assets.mkdir(parents=True)
+    (assets / "hooks.py").write_text(
+        "async def post_run(coder, context):\n" '    return context.jump("fix", "from asset")\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _context("hooks.py", workflow=workflow, root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from asset")
+
+
+@pytest.mark.asyncio
+async def test_workflow_asset_beats_same_named_root_file(tmp_path):
+    workflow_file = tmp_path / "workflows" / "nightly.yml"
+    workflow_file.parent.mkdir(parents=True)
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = workflow_file.parent / "assets" / "nightly"
+    assets.mkdir(parents=True)
+    (assets / "hooks.py").write_text(
+        "async def post_run(coder, context):\n" '    return context.jump("fix", "from asset")\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "hooks.py").write_text(
+        "async def post_run(coder, context):\n" '    return context.jump("fix", "from root")\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _context("hooks.py", workflow=workflow, root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from asset")
+
+
+@pytest.mark.asyncio
+async def test_asset_file_plus_function_resolves(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = tmp_path / "assets" / "nightly"
+    assets.mkdir(parents=True)
+    (assets / "gate.py").write_text(
+        'def should_stop(coder, context):\n    return context.jump("fix", "gate")\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _context("gate.py:should_stop", workflow=workflow, root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "gate")
+
+
+@pytest.mark.asyncio
+async def test_long_inline_body_is_not_treated_as_a_path(tmp_path):
+    context = _context(
+        """
+if "some/missing/path" in context.prompt:
+    return context.jump("fix", "inline")
+
+return True
+""",
+        root=tmp_path,
+    )
+
+    assert await run_post_run_task_hooks(context.coder, context) is None
+
+    context.prompt = "some/missing/path"
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "inline")
+
+
+@pytest.mark.asyncio
+async def test_nested_asset_hook_path_resolves(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    checks = tmp_path / "assets" / "nightly" / "lib"
+    checks.mkdir(parents=True)
+    (checks / "checks.py").write_text(
+        "async def post_run(coder, context):\n"
+        '    return context.jump("fix", "from nested asset")\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _context("lib/checks.py", workflow=workflow, root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from nested asset")
+
+
+@pytest.mark.asyncio
+async def test_asset_hook_can_import_nested_helper(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = tmp_path / "assets" / "nightly"
+    lib = assets / "lib"
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text("", encoding="utf-8")
+    (lib / "util.py").write_text("MESSAGE = 'from nested helper'\n", encoding="utf-8")
+    (assets / "hooks.py").write_text(
+        "from lib import util\n\n"
+        "async def post_run(coder, context):\n"
+        '    return context.jump("fix", util.MESSAGE)\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _context("hooks.py", workflow=workflow, root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from nested helper")
+
+
+@pytest.mark.asyncio
+async def test_hook_file_path_with_spaces_resolves(tmp_path):
+    hooks_dir = tmp_path / "my dir"
+    hooks_dir.mkdir()
+    hook_file = hooks_dir / "hooks.py"
+    hook_file.write_text(
+        "async def post_run(coder, context):\n"
+        '    return context.jump("fix", "from spaced path")\n',
+        encoding="utf-8",
+    )
+    context = _context(str(hook_file), root=tmp_path)
+
+    assert await run_post_run_task_hooks(context.coder, context) == ("fix", "from spaced path")
+
+
+def test_single_line_inline_statement_is_not_a_file_specifier():
+    from cecli.helpers.workflows.hooks import _is_file_specifier
+
+    assert _is_file_specifier("return True") is False
+
+
+@pytest.mark.asyncio
+async def test_pre_run_hook_resolves_bare_asset_file(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = tmp_path / "assets" / "nightly"
+    assets.mkdir(parents=True)
+    (assets / "pre.py").write_text(
+        "async def pre_run(coder, context):\n" '    return context.jump("fix", "pre asset")\n',
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(name="nightly", tasks=[], source_path=str(workflow_file))
+    context = _pre_run_context("pre.py", workflow=workflow, root=tmp_path)
+
+    assert await run_pre_run_task_hooks(context.coder, context) is True
+    assert context.directive == ("fix", "pre asset")
+
+
+@pytest.mark.asyncio
+async def test_preflight_hook_resolves_bare_asset_file(tmp_path):
+    workflow_file = tmp_path / "nightly.yml"
+    workflow_file.write_text("name: nightly\ntasks: []\n", encoding="utf-8")
+    assets = tmp_path / "assets" / "nightly"
+    assets.mkdir(parents=True)
+    (assets / "preflight.py").write_text(
+        "async def preflight(coder, workflow):\n    return False\n",
+        encoding="utf-8",
+    )
+
+    workflow = WorkflowConfig(
+        name="nightly",
+        tasks=[],
+        source_path=str(workflow_file),
+        preflight="preflight.py",
+    )
+    coder = SimpleNamespace(root=str(tmp_path))
+
+    assert await run_preflight_hook(coder, workflow) is False

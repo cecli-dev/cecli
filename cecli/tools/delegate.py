@@ -21,10 +21,7 @@ class Tool(BaseTool):
         "type": "function",
         "function": {
             "name": "Delegate",
-            "description": (
-                "Delegate one or more specialized sub-agents to handle sub-tasks autonomously. "
-                "Accepts an array of delegations to enable parallel task dispatch."
-            ),
+            "description": "Dispatch one or more sub-agents in parallel.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -33,41 +30,26 @@ class Tool(BaseTool):
                         "items": {
                             "type": "object",
                             "properties": {
-                                "name": {
-                                    "type": "string",
-                                    "description": "Name of the sub-agent to delegate to.",
-                                },
-                                "prompt": {
-                                    "type": "string",
-                                    "description": "Task description to give the sub-agent.",
-                                },
+                                "name": {"type": "string"},
+                                "prompt": {"type": "string"},
                                 "async": {
                                     "type": "boolean",
                                     "default": True,
-                                    "description": (
-                                        "If true (default), delegate asynchronously (fire-and-forget)."
-                                        " If false, wait for the result."
-                                    ),
+                                    "description": "True: fire-and-forget; false: wait for result.",
                                 },
                                 "working_dir": {
                                     "type": "string",
-                                    "description": (
-                                        "Optional working directory for this delegation. "
-                                        "Relative paths resolve against the dispatching agent's root."
-                                    ),
+                                    "description": "Relative resolves against caller's root.",
                                 },
                                 "persist": {
                                     "type": "boolean",
                                     "default": False,
-                                    "description": (
-                                        "If true, keep the sub-agent active after the task is complete."
-                                    ),
+                                    "description": "Keep alive after completion.",
                                 },
                             },
                             "required": ["name", "prompt"],
                         },
-                        "description": "Array of delegation tasks to execute in parallel.",
-                    }
+                    },
                 },
                 "required": ["delegations"],
             },

@@ -747,7 +747,7 @@ def get_parser(default_config_files, git_root):
     group.add_argument(
         "--markdown",
         action=argparse.BooleanOptionalAction,
-        default=False,
+        default=True,
         help="Render assistant output as markdown (default: False)",
     )
     group.add_argument(

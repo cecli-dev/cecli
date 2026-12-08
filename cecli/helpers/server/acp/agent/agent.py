@@ -148,6 +148,12 @@ class _Turn:
     request_id: Any = None  # None for internal commands, whose output is not shown
     paths: list[str] = field(default_factory=list)
     cancelled: bool = False
+    visible: bool = False  # agent-initiated turn the client should still see
+
+    @property
+    def shown(self) -> bool:
+        """True when the client sees this turn's output and state changes."""
+        return self.request_id is not None or self.visible
 
 
 @dataclass
@@ -525,7 +531,7 @@ class AcpAgent:
         for queued in kept:
             self._inputs.put_nowait(queued)
 
-        if self.turn is not None and self.turn.request_id is not None:
+        if self.turn is not None and self.turn.shown:
             self.turn.cancelled = True
             # Sub-agents the turn waits for are cancelled with it and report that
             # themselves; ones working in the background keep going
@@ -1083,9 +1089,43 @@ class AcpAgent:
         self.turn = turn
         if turn.paths and coder is not None:
             _add_mentions(coder, turn.paths)
-        if turn.request_id is not None:
+        if turn.shown:
             self._emit_state(state=STATE_RUNNING)
+
         return turn.text
+
+    def inject_input(self, text: str, paths: list[str] | None = None) -> bool:
+        """Queue *text* as an agent-initiated turn, such as a broadcast.
+
+        Subagent-capable clients already render the broadcast from the
+        sender's ``subagent_event("message")`` report, so the text is only
+        echoed as a session message for clients that cannot show agent-to-agent
+        traffic. The turn has no client request behind it, so it survives
+        ``session/cancel`` and its completion answers nothing. Returns False
+        when the agent cannot accept input yet.
+        """
+        if self._inputs is None or not self._ready:
+            return False
+
+        def finish(_stop_reason: str) -> None:
+            pass
+
+        self._inputs.put_nowait(
+            _Turn(text, on_finish=finish, paths=list(paths or []), visible=True)
+        )
+
+        if not self.subagents_supported:
+            self._message_count += 1
+            self.send_update(
+                {
+                    "sessionUpdate": "session_message",
+                    "messageId": f"cecli-message-{self._message_count}",
+                    "recipientSessionId": self.session_id,
+                    "content": [{"type": "text", "text": text}],
+                }
+            )
+
+        return True
 
     async def _sync_mcp(self, coder: Any) -> None:
         try:
@@ -1096,12 +1136,13 @@ class AcpAgent:
             log(f"could not connect the client's MCP servers: {err!r}")
 
     def in_prompt(self) -> bool:
-        """True while a client prompt (not an internal command) is running."""
-        return self.turn is not None and self.turn.request_id is not None
+        """True while a client-visible turn is running."""
+        return self.turn is not None and self.turn.shown
 
     def _finish_turn(self) -> None:
         turn = self.turn
-        if turn is not None and turn.request_id is not None:
+
+        if turn is not None and turn.shown:
             self.emitter.finish_turn(cancelled=turn.cancelled)
             stop_reason = "cancelled" if turn.cancelled else "end_turn"
             self._emit_state(state=STATE_IDLE, stop_reason=stop_reason)

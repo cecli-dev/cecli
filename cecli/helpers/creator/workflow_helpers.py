@@ -7,7 +7,7 @@ import yaml
 from cecli.helpers.creator import config_helpers
 
 
-def build_workflow_fragment(coder, scope_dir, name, config, content) -> tuple:
+def build_workflow_fragment(coder, scope_dir, name, config, content, assets=None) -> tuple:
     """Write a workflow document when needed and report discovery/enabled state."""
     file_path = Path(scope_dir) / "workflows" / f"{name}.yml"
     entry = None
@@ -39,6 +39,15 @@ def build_workflow_fragment(coder, scope_dir, name, config, content) -> tuple:
     elif not notes:
         notes.append(f"Workflow {file_path} is discovered from the workflows dir")
 
+    for relative, body in (assets or {}).items():
+        target = assets_dir(scope_dir, name) / relative
+
+        if not _is_within(target, assets_dir(scope_dir, name)):
+            raise ValueError(f"workflow asset path escapes its folder: {relative!r}")
+
+        config_helpers.write_text(target, body)
+        notes.append(f"Workflow asset written to {target}")
+
     return {}, notes
 
 
@@ -63,6 +72,21 @@ def remove_entry(data, name) -> bool:
 def default_file(scope_dir, name):
     """Return the default on-disk file backing a workflow entry."""
     return Path(scope_dir) / "workflows" / f"{name}.yml"
+
+
+def assets_dir(scope_dir, name):
+    """Return the per-workflow folder holding helper scripts."""
+    return Path(scope_dir) / "workflows" / "assets" / str(name)
+
+
+def _is_within(path, directory):
+    """Return True when *path* sits strictly inside *directory* (no traversal)."""
+    try:
+        relative = Path(path).resolve().relative_to(Path(directory).resolve())
+    except ValueError:
+        return False
+
+    return bool(relative.parts)
 
 
 build_fragment = build_workflow_fragment

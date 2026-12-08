@@ -139,6 +139,7 @@ export class BrowserPanel extends LitElement {
     this._sse_only = false;
 
     this._canvas = null;
+    this._canvas_rect = null;
     this._viewport_el = null;
     this._stage_el = null;
     this._url_input = null;
@@ -182,6 +183,7 @@ export class BrowserPanel extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._disconnected = false;
     document.addEventListener('visibilitychange', this._on_visibility_change);
     document.addEventListener('pointerdown', this._close_menu_outside, true);
     this._fetch_state();
@@ -200,6 +202,7 @@ export class BrowserPanel extends LitElement {
 
   disconnectedCallback() {
     this._disconnected = true;
+    this._canvas_rect = null;
     document.removeEventListener('visibilitychange', this._on_visibility_change);
     document.removeEventListener('pointerdown', this._close_menu_outside, true);
     this._close_stream();
@@ -1812,7 +1815,8 @@ export class BrowserPanel extends LitElement {
   _canvas_context() {
     if (!this._canvas) return null;
 
-    const rect = this._canvas.getBoundingClientRect();
+    if (!this._canvas_rect) this._canvas_rect = this._canvas.getBoundingClientRect();
+    const rect = this._canvas_rect;
     const css_width = Math.round(rect.width);
     const css_height = Math.round(rect.height);
     if (css_width < 2 || css_height < 2) return null;
@@ -1836,6 +1840,13 @@ export class BrowserPanel extends LitElement {
     if (!this._stage_el) this._stage_el = this.querySelector('.browser-stage');
     if (!this._url_input) this._url_input = this.querySelector('.browser-url');
     if (!this._ime_input) this._ime_input = this.querySelector('.browser-ime');
+    if (this._canvas) this._refresh_canvas_rect();
+  }
+
+  _refresh_canvas_rect() {
+    if (!this._canvas) return;
+
+    this._canvas_rect = this._canvas.getBoundingClientRect();
   }
 
   _setup_resize_observer() {
@@ -1858,6 +1869,7 @@ export class BrowserPanel extends LitElement {
   _on_viewport_resize() {
     if (this._disconnected) return;
 
+    this._refresh_canvas_rect();
     if (this._last_bitmap && !this._redraw_scheduled) {
       this._redraw_scheduled = true;
       requestAnimationFrame(() => {

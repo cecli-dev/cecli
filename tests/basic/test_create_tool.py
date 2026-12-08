@@ -339,6 +339,86 @@ async def test_add_workflow_from_config_includes_name_and_loads(coder, creator_p
 
 
 @pytest.mark.asyncio
+async def test_add_workflow_writes_assets(coder, creator_paths, reloads):
+    """A workflow add can create its per-workflow asset scripts in one call."""
+    _, local_yml = creator_paths
+
+    await Tool.execute(
+        coder,
+        action="add",
+        type="workflow",
+        scope="local",
+        name="nightly",
+        content="name: nightly\ntasks:\n  - prompt: say hi\n",
+        assets={"hooks.py": "async def post_run(coder, context):\n    return True\n"},
+    )
+
+    workflow_file = local_yml.parent / "workflows" / "nightly.yml"
+    asset_file = local_yml.parent / "workflows" / "assets" / "nightly" / "hooks.py"
+
+    assert yaml.safe_load(workflow_file.read_text())["name"] == "nightly"
+    assert "async def post_run" in asset_file.read_text()
+
+
+@pytest.mark.asyncio
+async def test_workflow_assets_only_update_does_not_rewrite_yaml(coder, creator_paths, reloads):
+    """Passing assets without content leaves an existing workflow document alone."""
+    _, local_yml = creator_paths
+    workflow_file = local_yml.parent / "workflows" / "nightly.yml"
+    workflow_file.parent.mkdir(parents=True)
+    workflow_file.write_text("name: nightly\ntasks:\n  - prompt: keep me\n")
+
+    await Tool.execute(
+        coder,
+        action="add",
+        type="workflow",
+        scope="local",
+        name="nightly",
+        assets={"gate.py": "async def pre_run(coder, context):\n    return True\n"},
+    )
+
+    assert "keep me" in workflow_file.read_text()
+    asset_file = local_yml.parent / "workflows" / "assets" / "nightly" / "gate.py"
+    assert "async def pre_run" in asset_file.read_text()
+
+
+@pytest.mark.asyncio
+async def test_assets_rejected_for_non_workflow_types(coder, creator_paths, reloads):
+    with pytest.raises(ToolError):
+        await Tool.execute(
+            coder,
+            action="add",
+            type="skill",
+            scope="local",
+            name="demo",
+            assets={"hooks.py": "x"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_remove_workflow_delete_files_removes_assets(coder, creator_paths, reloads):
+    """delete_files removes the workflow YAML and its asset folder."""
+    _, local_yml = creator_paths
+    workflow_file = local_yml.parent / "workflows" / "nightly.yml"
+    asset_dir = local_yml.parent / "workflows" / "assets" / "nightly"
+    workflow_file.parent.mkdir(parents=True)
+    workflow_file.write_text("name: nightly\ntasks:\n  - prompt: hi\n")
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "hooks.py").write_text("x")
+
+    await Tool.execute(
+        coder,
+        action="remove",
+        type="workflow",
+        name="nightly",
+        config={"delete_files": True},
+    )
+
+    assert not workflow_file.exists()
+    assert not asset_dir.exists()
+
+
+@pytest.mark.asyncio
 async def test_remove_workflow_delete_files_removes_backing_file(coder, creator_paths, reloads):
     """A workflow file is itself the entry, so delete_files removes it."""
     _, local_yml = creator_paths
@@ -359,6 +439,93 @@ async def test_remove_workflow_delete_files_removes_backing_file(coder, creator_
     )
     assert not workflow_file.exists()
     assert "Deleted" in _result_text(response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_path",
+    ["../escape.py", "/abs.py", ".", "./", "sub/"],
+)
+async def test_workflow_asset_path_traversal_rejected(coder, creator_paths, reloads, bad_path):
+    """Invalid or escaping asset paths are rejected before anything is written."""
+    with pytest.raises(ToolError):
+        await Tool.execute(
+            coder,
+            action="add",
+            type="workflow",
+            scope="local",
+            name="nightly",
+            content="name: nightly\ntasks:\n  - prompt: hi\n",
+            assets={bad_path: "x"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_remove_workflow_without_delete_files_reports_assets(coder, creator_paths, reloads):
+    """Config-only removal keeps the assets folder but never stays silent about it."""
+    _, local_yml = creator_paths
+    workflow_file = local_yml.parent / "workflows" / "nightly.yml"
+    asset_dir = local_yml.parent / "workflows" / "assets" / "nightly"
+    workflow_file.parent.mkdir(parents=True)
+    workflow_file.write_text("name: nightly\ntasks:\n  - prompt: hi\n")
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "hooks.py").write_text("x")
+
+    response = await Tool.execute(coder, action="remove", type="workflow", name="nightly")
+
+    text = _result_text(response)
+    assert str(asset_dir) in text
+    assert "left on disk" in text
+    assert asset_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_remove_workflow_assets_only_reports_directory(coder, creator_paths, reloads):
+    """An assets folder alone is enough to report a config-only removal."""
+    _, local_yml = creator_paths
+    asset_dir = local_yml.parent / "workflows" / "assets" / "nightly"
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "hooks.py").write_text("x")
+
+    response = await Tool.execute(coder, action="remove", type="workflow", name="nightly")
+
+    text = _result_text(response)
+    assert str(asset_dir) in text
+    assert "left on disk" in text
+    assert asset_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_reload_workflows_invalidates_asset_module_cache(tmp_path, monkeypatch):
+    """Reloading workflows drops cached modules for bare and nested asset scripts."""
+    from cecli.helpers import plugin_manager
+    from cecli.helpers.workflows import config as workflows_config
+    from cecli.helpers.workflows import subagents
+
+    assets_dir = tmp_path / ".cecli" / "workflows" / "assets" / "nightly"
+    bare_script = assets_dir / "hooks.py"
+    nested_script = assets_dir / "gates" / "gate.py"
+    nested_script.parent.mkdir(parents=True)
+    bare_script.write_text("x = 1\n")
+    nested_script.write_text("y = 2\n")
+
+    workflow = SimpleNamespace(name="nightly", assets_dir=assets_dir, enabled=True)
+
+    monkeypatch.setattr(workflows_config, "load_workflows", lambda **kwargs: [workflow])
+    monkeypatch.setattr(subagents, "get_workflow_configs", lambda: [])
+    monkeypatch.setattr(subagents, "register_workflow_subagents", lambda workflows: workflows)
+    monkeypatch.setattr(subagents, "unregister_workflow_subagents", lambda workflows: None)
+
+    cached = [str(bare_script.resolve()), str(nested_script.resolve())]
+    for key in cached:
+        plugin_manager.module_cache[key] = object()
+
+    messages = creator_utils.reload_workflows(SimpleNamespace(root=str(tmp_path)), config={})
+
+    assert messages == ["Workflows reloaded (1 active)"]
+
+    for key in cached:
+        assert key not in plugin_manager.module_cache
 
 
 @pytest.mark.asyncio

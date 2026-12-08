@@ -18,6 +18,7 @@ export class CliTerminalView extends LitElement {
     active: { type: Boolean },
     terminal_meta: { attribute: false },
     live_bridges: { attribute: false },
+    live_terminals: { attribute: false },
   };
 
   constructor() {
@@ -44,9 +45,15 @@ export class CliTerminalView extends LitElement {
 
     const session = this._session();
     if (session && this._attached !== session) {
-      this._attached?.host.remove();
-      this._slot.append(session.host);
+      const previous = this._attached;
       this._attached = session;
+      session.fitted = false;
+      this._slot.append(session.host);
+
+      if (previous) {
+        previous.host.remove();
+        this._schedule_idle_close(previous);
+      }
     }
 
     if (!this.active) {
@@ -183,7 +190,7 @@ export class CliTerminalView extends LitElement {
         host, terminal: null, fit: null, client: null,
         queue: null, opened: false, starting: false, failed: false, socket_open: false,
         status: '', pending_since: null, resize_observer: null, idle_timer: null,
-        gap_attempts: 0, disposed: false,
+        gap_attempts: 0, disposed: false, fit_raf: null, fitted: false, gap_timer: null,
       };
       this._sessions.set(key, session);
     }
@@ -318,7 +325,8 @@ export class CliTerminalView extends LitElement {
           session.status = 'Resyncing output…';
           if (this._session() === session) this.requestUpdate();
           const delay = Math.min(300 * 2 ** (session.gap_attempts - 1), 3000);
-          setTimeout(() => {
+          session.gap_timer = setTimeout(() => {
+            session.gap_timer = null;
             if (!session.disposed && this._sessions.get(session.key) === session) {
               this._connect(session, false);
             }
@@ -353,13 +361,18 @@ export class CliTerminalView extends LitElement {
   }
 
   _prune_sessions() {
-    if (!Array.isArray(this.live_bridges) || !this.live_bridges.length) return;
+    const live_bridges = Array.isArray(this.live_bridges) ? new Set(this.live_bridges) : null;
+    if (this.bridge_id && live_bridges) live_bridges.add(this.bridge_id);
 
-    const live = new Set(this.live_bridges);
-    if (this.bridge_id) live.add(this.bridge_id);
+    const live_terminals = this.live_terminals instanceof Map ? this.live_terminals : null;
 
     for (const [key, session] of this._sessions) {
-      if (live.has(session.bridge_id)) continue;
+      const closed_bridge = live_bridges && !live_bridges.has(session.bridge_id);
+      const closed_terminal = live_terminals?.get(session.bridge_id);
+      const dead = closed_bridge
+        || (closed_terminal && session !== this._attached && !closed_terminal.has(session.terminal_id));
+      if (!dead) continue;
+
       this._dispose_session(session);
       this._sessions.delete(key);
       if (this._attached === session) this._attached = null;
@@ -367,14 +380,24 @@ export class CliTerminalView extends LitElement {
   }
 
   _fit_soon(session) {
-    requestAnimationFrame(() => {
+    if (!session || session.fit_raf) return;
+
+    session.fit_raf = requestAnimationFrame(() => {
+      session.fit_raf = null;
       if (!session || session !== this._session() || !this.active) return;
       if (!session.fit || !session.terminal) return;
       if (!session.host.isConnected || session.host.offsetParent === null) return;
 
       try {
+        const cols = session.terminal.cols;
+        const rows = session.terminal.rows;
         session.fit.fit();
-        session.terminal.refresh(0, Math.max(0, session.terminal.rows - 1));
+
+        const resized = session.terminal.cols !== cols || session.terminal.rows !== rows;
+        if (!session.fitted || resized) {
+          session.terminal.refresh(0, Math.max(0, session.terminal.rows - 1));
+          session.fitted = true;
+        }
       } catch (error) {
         /* host not visible */
       }
@@ -409,6 +432,10 @@ export class CliTerminalView extends LitElement {
 
     session.disposed = true;
     this._cancel_timer(session);
+    if (session.fit_raf) cancelAnimationFrame(session.fit_raf);
+    session.fit_raf = null;
+    if (session.gap_timer) clearTimeout(session.gap_timer);
+    session.gap_timer = null;
     session.resize_observer?.disconnect();
     session.resize_observer = null;
     session.client?.close();
@@ -419,6 +446,7 @@ export class CliTerminalView extends LitElement {
     session.terminal = null;
     session.host.remove();
   }
+
 }
 
 function terminal_theme() {

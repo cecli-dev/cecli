@@ -1103,5 +1103,28 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual(state["frames"], 0)
 
 
+class X11CacheTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "X11 cache is Linux-only")
+    def test_library_lookup_is_cached(self) -> None:
+        import ctypes.util
+
+        calls: list[str] = []
+        original_library = browser_bridge._X11_LIBRARY
+        original_lookup = browser_bridge._X11_LOOKED_UP
+        try:
+            browser_bridge._X11_LIBRARY = None
+            browser_bridge._X11_LOOKED_UP = False
+            with mock.patch.object(
+                ctypes.util, "find_library", side_effect=lambda name: calls.append(name) or None
+            ):
+                with mock.patch.dict(os.environ, {"DISPLAY": ":0"}):
+                    self.assertIsNone(browser_bridge._load_x11())
+                    self.assertIsNone(browser_bridge._load_x11())
+        finally:
+            browser_bridge._X11_LIBRARY = original_library
+            browser_bridge._X11_LOOKED_UP = original_lookup
+        self.assertEqual(calls, ["X11"])
+
+
 if __name__ == "__main__":
     unittest.main()

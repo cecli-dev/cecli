@@ -100,7 +100,11 @@ def test_persist_api_keys_and_default_model(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_onboarding_app_prompts_for_key_and_returns_result():
+@patch(
+    "cecli.helpers.onboarding.app.get_models_for_provider",
+    return_value=["anthropic/claude-sonnet-5"],
+)
+async def test_onboarding_app_prompts_for_key_and_returns_result(mock_models):
     _clear_api_keys()
     app = OnboardingApp(iter_providers())
 

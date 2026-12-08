@@ -30,50 +30,37 @@ class Tool(BaseTool):
         "function": {
             "name": "ExploreCode",
             "description": (
-                "Search, investigate, and find references to program symbols using "
-                " treesitter based code indexing and graph retrieval."
+                "Search, investigate, and find symbol references via treesitter index/graph."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "queries": {
                         "type": "array",
+                        "description": "Max 5 per call.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "symbol": {
                                     "type": "string",
                                     "description": (
-                                        "The symbol name to search for, investigate, or find"
-                                        " references to. This should be a single symbol"
-                                        " (e.g. method, function, or class name)."
+                                        "Single symbol (fn/method/class); 'file:symbol' "
+                                        "(e.g. 'config.go:Config') allowed for investigate."
                                     ),
                                 },
                                 "action": {
                                     "type": "string",
                                     "enum": ["search", "investigate", "find_references"],
-                                    "description": (
-                                        "Action to perform: 'search', 'investigate', or"
-                                        " 'find_references'.\n\nNote: For the 'investigate' action,"
-                                        " you can use filename-based disambiguation:\n  - '{file"
-                                        " name}:{symbol}' to specify a symbol in a particular file"
-                                        " (e.g., 'config.go:Config')\n"
-                                    ),
                                 },
                                 "limit": {
                                     "type": "integer",
-                                    "description": (
-                                        "Maximum number of results to return. Defaults to 15."
-                                    ),
                                     "default": 15,
+                                    "description": "Max results.",
                                 },
                             },
                             "required": ["symbol", "action"],
                         },
-                        "description": (
-                            "Array of exploration queries. Maximum of 5 queries at a time."
-                        ),
-                    }
+                    },
                 },
                 "required": ["queries"],
             },

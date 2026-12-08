@@ -1148,5 +1148,33 @@ def subagent_option_value(state: dict[str, Any], session_id: str, config_id: str
     return None
 
 
+class WaitFirstTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancels_pending_task(self) -> None:
+        import asyncio
+
+        from desktop.server import _wait_first
+
+        started = asyncio.Event()
+
+        async def pending() -> None:
+            started.set()
+            await asyncio.sleep(60)
+
+        async def finished() -> str:
+            await started.wait()
+            return "done"
+
+        pending_task = asyncio.create_task(pending())
+        finished_task = asyncio.create_task(finished())
+        try:
+            await asyncio.wait_for(_wait_first([pending_task, finished_task]), 1.0)
+            self.assertTrue(pending_task.cancelled())
+            self.assertTrue(finished_task.done())
+        finally:
+            for task in (pending_task, finished_task):
+                if not task.done():
+                    task.cancel()
+
+
 if __name__ == "__main__":
     unittest.main()

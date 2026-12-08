@@ -452,7 +452,7 @@ class SelectableRichLog(RichLog):
     ) -> tuple[int, list[Strip], int]:
         """Render a renderable once to obtain its strips and line width."""
         console = self.app.console
-        render_options = console.options
+        render_options = self.app.console_options
 
         if isinstance(renderable, Text) and not self.wrap:
             render_options = render_options.update(overflow="ignore", no_wrap=True)

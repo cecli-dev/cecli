@@ -37,7 +37,7 @@ cecli speaks newline-delimited JSON-RPC 2.0 on stdin/stdout when launched as
 
 Handshake order:
 
-1. `initialize` request `{"protocolVersion": 1, "clientCapabilities": {}}`
+1. `initialize` request `{"protocolVersion": 1, "clientCapabilities": {"subagents": {}}}`
 2. `session/new` request `{"cwd": "<absolute workspace>", "mcpServers": []}`
 the session/new response is deferred until the coder is ready and contains
 `{"sessionId": "...", "configOptions": [...], "modes": {...}}`.

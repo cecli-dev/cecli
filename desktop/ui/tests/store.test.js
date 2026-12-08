@@ -256,3 +256,27 @@ test('background terminal updates stay out of the active view', () => {
   assert.deepEqual(store.state.terminal.terminals, []);
   assert.deepEqual(store.state_for('s1').terminal.terminals, [{ id: 'term:s1:2' }]);
 });
+test('closing a session forgets its cached view and revision', () => {
+  const store = create_store();
+  store.set_sessions([{ bridgeId: 's1' }, { bridgeId: 's2' }], 8);
+  store.set_active('s2');
+  store.update((state) => ({ ...state, status: 'ready' }));
+  assert.ok(store.revision('s2') > 0);
+
+  store.remove_session('s2');
+
+  assert.equal(store.revision('s2'), 0);
+  assert.equal(store.state_for('s2').status, 'starting');
+});
+
+test('a sessions frame prunes views for bridges that disappeared', () => {
+  const store = create_store();
+  store.set_sessions([{ bridgeId: 's1' }, { bridgeId: 's2' }], 8);
+  store.update_for('s2', (state) => ({ ...state, status: 'ready' }));
+  assert.ok(store.revision('s2') > 0);
+
+  store.set_sessions([{ bridgeId: 's1' }], 8);
+
+  assert.equal(store.revision('s2'), 0);
+  assert.equal(store.state_for('s2').status, 'starting');
+});

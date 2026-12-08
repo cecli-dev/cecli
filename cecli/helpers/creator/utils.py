@@ -199,6 +199,11 @@ def reload_workflows(coder, config=None) -> list:
         by_name.update({workflow.name: workflow for workflow in workflows})
         merged = sorted(by_name.values(), key=lambda workflow: workflow.name)
 
+        for workflow in list(previous) + list(merged):
+            assets_dir = getattr(workflow, "assets_dir", None)
+            if assets_dir:
+                _invalidate_module_cache(assets_dir)
+
         unregister_workflow_subagents(previous)
         registered = register_workflow_subagents(merged)
 

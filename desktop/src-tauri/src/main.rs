@@ -30,9 +30,10 @@ const WINDOW_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 struct BridgeState(Mutex<Option<Child>>);
 
 /// In-process app-harness bridge hosted by the desktop window.
+#[derive(Clone)]
 struct BridgeHostState {
     shutdown: Arc<AtomicBool>,
-    join: Mutex<Option<thread::JoinHandle<()>>>,
+    join: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 static RESOURCE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -72,6 +73,9 @@ fn run_desktop() {
     configure_webkit();
 
     let bridge_host = start_bridge_host();
+    let bridge_fallback = bridge_host.clone();
+    let theme_shutdown = Arc::new(AtomicBool::new(false));
+    let theme_watcher_shutdown = Arc::clone(&theme_shutdown);
 
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -93,7 +97,8 @@ fn run_desktop() {
                 return Err(err.into());
             }
 
-            if let Err(err) = build_window(app.handle(), port) {
+            if let Err(err) = build_window(app.handle(), port, Arc::clone(&theme_watcher_shutdown))
+            {
                 terminate(&mut child);
                 return Err(err);
             }
@@ -107,11 +112,14 @@ fn run_desktop() {
         Ok(app) => app,
         Err(err) => {
             eprintln!("failed to build cecli desktop: {err}");
+            if let Some(host) = bridge_fallback.as_ref() {
+                stop_bridge_host(host);
+            }
             std::process::exit(1);
         }
     };
 
-    app.run(|app_handle, event| {
+    app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit) {
             if let Some(state) = app_handle.try_state::<BridgeState>() {
                 if let Ok(mut guard) = state.0.lock() {
@@ -121,7 +129,11 @@ fn run_desktop() {
                 }
             }
 
-            stop_bridge_host(app_handle);
+            theme_shutdown.store(true, Ordering::SeqCst);
+
+            if let Some(state) = app_handle.try_state::<BridgeHostState>() {
+                stop_bridge_host(state.inner());
+            }
         }
     });
 }
@@ -166,21 +178,20 @@ fn start_bridge_host() -> Option<BridgeHostState> {
     match port_rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Ok(port)) => eprintln!("app-harness bridge listening on http://127.0.0.1:{port}"),
         Ok(Err(error)) => eprintln!("app-harness bridge failed to start: {error}"),
-        Err(error) => eprintln!("app-harness bridge did not report a port: {error}"),
+        Err(error) => {
+            eprintln!("app-harness bridge did not report a port: {error}");
+            shutdown.store(true, Ordering::SeqCst);
+        }
     }
 
     Some(BridgeHostState {
         shutdown,
-        join: Mutex::new(Some(join)),
+        join: Arc::new(Mutex::new(Some(join))),
     })
 }
 
 /// Signal the hosted bridge and give it a moment to remove `bridge.json`.
-fn stop_bridge_host(app_handle: &AppHandle) {
-    let Some(state) = app_handle.try_state::<BridgeHostState>() else {
-        return;
-    };
-
+fn stop_bridge_host(state: &BridgeHostState) {
     state.shutdown.store(true, Ordering::SeqCst);
 
     let Ok(mut guard) = state.join.lock() else {
@@ -205,30 +216,45 @@ fn stop_bridge_host(app_handle: &AppHandle) {
 
 /// Choose WebKitGTK's rendering path for this session.
 ///
-/// WSL defaults to the shared-memory buffer transport, which keeps accelerated
-/// compositing enabled when WSLg's DMA-BUF path is unstable. `CECLI_SOFTWARE_WEBKIT`
-/// opts into the slower full software path; explicit WebKit variables are left alone.
+/// Under WSL this defaults to the shared-memory transport
+/// (`WEBKIT_DISABLE_DMABUF_RENDERER=0` with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`).
+/// Setting `CECLI_SOFTWARE_WEBKIT` enables full software rendering (WebKit
+/// software mode + Mesa `llvmpipe`, plus `GDK_BACKEND=x11` on WSL) on any Linux
+/// host. Variables the user already exported are never overwritten.
 #[cfg(target_os = "linux")]
 fn configure_webkit() {
+    let wsl = is_wsl();
+
     if env_flag("CECLI_SOFTWARE_WEBKIT") {
-        env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        set_software_webkit(wsl);
         return;
     }
 
-    if !is_wsl() {
-        return;
+    if wsl {
+        set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
+        set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
     }
+}
 
-    if env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some()
-        || env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_some()
-        || env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_some()
-    {
-        return;
+#[cfg(target_os = "linux")]
+fn set_software_webkit(enable_x11: bool) {
+    set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    set_env_if_unset("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+    set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "0");
+    set_env_if_unset("LIBGL_ALWAYS_SOFTWARE", "1");
+    set_env_if_unset("GALLIUM_DRIVER", "llvmpipe");
+
+    if enable_x11 {
+        set_env_if_unset("GDK_BACKEND", "x11");
     }
+}
 
-    env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
-    env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+/// Set `name` only when the user has not already supplied a value.
+#[cfg(target_os = "linux")]
+fn set_env_if_unset(name: &str, value: &str) {
+    if env::var_os(name).is_none() {
+        env::set_var(name, value);
+    }
 }
 
 /// Resolve the workspace from the env override, first non-flag argument, or a
@@ -849,7 +875,11 @@ fn wait_for_bridge(child: &mut Child, port: u16, timeout: Duration) -> io::Resul
 }
 
 /// Create the main window pointing at the Python-served UI.
-fn build_window(app: &AppHandle, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+fn build_window(
+    app: &AppHandle,
+    port: u16,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!("http://127.0.0.1:{port}/").parse()?;
 
     let theme = initial_theme();
@@ -878,18 +908,38 @@ fn build_window(app: &AppHandle, port: u16) -> Result<(), Box<dyn std::error::Er
 
     let window = builder.build()?;
     set_window_theme(&window, &theme);
-    spawn_theme_watcher(window.clone());
+    spawn_theme_watcher(window.clone(), theme.clone(), shutdown);
 
     Ok(())
 }
 
 /// Track the persisted theme so the chrome follows in-app toggles.
-fn spawn_theme_watcher<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
+///
+/// `initial` is resolved on the GTK main thread: `initial_theme()` may read
+/// `gtk::Settings`, which is not safe from a worker thread.
+fn spawn_theme_watcher<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    initial: String,
+    shutdown: Arc<AtomicBool>,
+) {
+    let mut stamp = theme_file_stamp();
+
     thread::spawn(move || {
-        let mut current = initial_theme();
+        let mut current = initial;
 
         loop {
             thread::sleep(Duration::from_millis(750));
+
+            if shutdown.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let next_stamp = theme_file_stamp();
+            if next_stamp.is_none() || next_stamp == stamp {
+                continue;
+            }
+
+            stamp = next_stamp;
 
             let Some(next) = stored_theme() else {
                 continue;
@@ -901,7 +951,12 @@ fn spawn_theme_watcher<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
 
             current = next.clone();
             let target = window.clone();
-            let _ = window.run_on_main_thread(move || set_window_theme(&target, &next));
+            if window
+                .run_on_main_thread(move || set_window_theme(&target, &next))
+                .is_err()
+            {
+                break;
+            }
         }
     });
 }
@@ -1021,15 +1076,27 @@ fn initial_theme() -> String {
     LIGHT_THEME.to_string()
 }
 
+/// Path of the desktop config that stores the persisted theme.
+fn theme_config_path() -> Option<PathBuf> {
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
+
+    Some(
+        env::var_os("CECLI_DESKTOP_FOLDERS_FILE")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(home).join(".cecli").join("desktop.yml")),
+    )
+}
+
+/// Cheap change signal so the watcher skips reads while the file is untouched.
+fn theme_file_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let metadata = std::fs::metadata(theme_config_path()?).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
 /// Read `theme:` from the desktop config so the window opens in the right palette.
 fn stored_theme() -> Option<String> {
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
-    let path = env::var_os("CECLI_DESKTOP_FOLDERS_FILE")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(home).join(".cecli").join("desktop.yml"));
-
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = std::fs::read_to_string(theme_config_path()?).ok()?;
     text.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
         if key.trim() != "theme" {
