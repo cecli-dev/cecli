@@ -403,13 +403,15 @@ class HookRegistry:
 
         # Load from project-local .cecli/hooks directory and hooks.yml
         coder = self.get_coder()
-        if coder is not None:
-            project_hooks_dir = Path(coder.root) / ".cecli" / "hooks"
+        # Mock coders in tests may not carry a root; skip project discovery.
+        project_root = getattr(coder, "root", None) if coder is not None else None
+        if project_root:
+            project_hooks_dir = Path(project_root) / ".cecli" / "hooks"
             if project_hooks_dir.exists():
                 hooks = self.load_hooks_from_directory(project_hooks_dir)
                 loaded_hooks.extend(hooks)
 
-            project_config = Path(coder.root) / ".cecli" / "hooks.yml"
+            project_config = Path(project_root) / ".cecli" / "hooks.yml"
             if project_config.exists():
                 hooks = self.load_hooks_from_config(project_config)
                 loaded_hooks.extend(hooks)

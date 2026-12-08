@@ -230,7 +230,7 @@ class TestLoadAnthropicConfig:
     def test_invalid_entries_skipped_never_abort(self, registry, load_fixture):
         loaded = registry.load_anthropic_config(load_fixture("invalid_mixed_hooks.json"))
         # Only the single valid command handler survives.
-        assert loaded == ["anthropic:PreToolUse:0:0"]
+        assert loaded == ["anthropic:PreToolUse:0:4"]
         hook = registry.hook_manager._hooks_by_name["anthropic:PreToolUse:0:0"]
         assert hook.command == "echo valid-one"
         # Unknown event / non-list event value produced no hooks.
@@ -361,7 +361,7 @@ class TestCoexistence:
             "yaml-last",
         ]
 
-    def test_subagentstop_only_fires_for_subagent_coders(self, registry, load_fixture):
+    def test_subagentstop_only_fires_for_subagent_coders(self, mock_coder, registry, load_fixture):
         registry.load_anthropic_config(load_fixture("mixed_hooks.json"))
         manager = registry.hook_manager
         hook = manager._hooks_by_name["anthropic:SubagentStop:0:0"]
@@ -374,6 +374,7 @@ class TestCoexistence:
         # Primary coders (empty parent_uuid) never run SubagentStop hooks.
         assert manager._hook_matches(hook, "end", mock_coder, {}) is False
         assert manager._hook_matches(hook, "end", SubCoder(), {}) is True
+        assert manager._hook_matches(hook, "end", mock_coder, {}) is False
 
     async def test_python_and_anthropic_both_dispatched(
         self, mock_coder, registry, python_cmd

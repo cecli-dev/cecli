@@ -4,9 +4,8 @@ import asyncio
 import json
 import os
 import re
-import shlex
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from cecli.hooks.base import BaseHook
 from cecli.hooks.types import HookType
@@ -45,7 +44,7 @@ class AnthropicCommandHook(BaseHook):
     def __init__(
         self,
         command: str,
-        hook_type: HookType,
+        hook_type: Optional[HookType] = None,
         matcher: Optional[str] = None,
         timeout: Optional[int] = 600,
         plugin_root: Optional[Path] = None,
@@ -54,6 +53,13 @@ class AnthropicCommandHook(BaseHook):
     ):
         # BaseHook.__init__ validates that self.type is set, so assign it first
         # (same ordering as CommandHook).
+        if hook_type is None:
+            hook_type = ANTHROPIC_EVENT_MAP.get(event_name or "")
+        if hook_type is None:
+            raise ValueError(
+                "AnthropicCommandHook requires hook_type or a known event_name"
+                f" (got event_name={event_name!r})"
+            )
         self.type = hook_type
         super().__init__(**kwargs)
         self.command = command
