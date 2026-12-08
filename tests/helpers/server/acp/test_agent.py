@@ -439,6 +439,56 @@ async def test_state_updates_bracket_a_turn(tmp_path):
     waiting.cancel()
 
 
+async def test_inject_input_wakes_an_idle_agent(tmp_path):
+    agent, transport = await ready_agent(tmp_path)
+    coder = make_coder(tmp_path)
+
+    waiting = asyncio.create_task(agent.next_input(coder))
+    await settle()
+    transport.feed(prompt(4, "hello"))
+    assert await waiting == "hello"
+
+    waiting = asyncio.create_task(agent.next_input(coder))
+    await settle()
+
+    assert agent.inject_input("broadcast from creator")
+    assert await waiting == "broadcast from creator"
+    assert transport.updates()[-1] == {
+        "sessionUpdate": "state_update",
+        "state": "running",
+    }
+
+    user_messages = [u for u in transport.updates() if u["sessionUpdate"] == "session_message"]
+    # The wrapped text identifies the sender, so it renders as a context message
+    assert "userMessage" not in user_messages[-1]
+    assert user_messages[-1]["content"] == [{"type": "text", "text": "broadcast from creator"}]
+
+    # An injected turn has no client request behind it, so finishing it answers nothing
+    results_before = len(transport.results())
+    waiting = asyncio.create_task(agent.next_input(coder))
+    await settle()
+
+    assert agent.in_prompt() is False
+    assert len(transport.results()) == results_before
+    waiting.cancel()
+
+
+async def test_inject_input_defers_rendering_to_subagent_clients(tmp_path):
+    agent, transport = await ready_agent(tmp_path)
+    agent.subagents_supported = True
+    coder = make_coder(tmp_path)
+
+    waiting = asyncio.create_task(agent.next_input(coder))
+    await settle()
+
+    assert agent.inject_input("broadcast from creator")
+    assert await waiting == "broadcast from creator"
+
+    # The broadcast's subagent report owns the rendering for these clients
+    messages = [u for u in transport.updates() if u["sessionUpdate"] == "session_message"]
+    assert messages == []
+
+
 async def test_state_scope_pushes_after_context_change(tmp_path):
     agent, transport = await ready_agent(tmp_path)
     coder = make_coder(tmp_path)

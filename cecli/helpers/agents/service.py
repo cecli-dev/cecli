@@ -1203,6 +1203,10 @@ class AgentService:
         message is queued into its conversation instead so the running
         ``generate`` loop picks it up.
 
+        ACP/desktop sessions are the exception: their coder blocks on the
+        agent's turn queue and has no prompt session polling the per-coder
+        queue, so the message is injected as an agent-initiated turn.
+
         Args:
             primary_coder: The primary coder instance (``service.coder``).
             message: The message text to deliver to the primary.
@@ -1225,9 +1229,17 @@ class AgentService:
                 hash_key=("broadcast", str(primary_coder.uuid), str(time.monotonic_ns())),
             )
 
-        if is_active(getattr(primary_coder.io, "output_task", None)):
+        io = primary_coder.io
+
+        if is_active(getattr(io, "output_task", None)):
             _queue_to_conversation()
             return "queued"
+
+        if getattr(io, "is_acp", False):
+            agent = getattr(io, "agent", None)
+
+            if agent is not None and agent.inject_input(message):
+                return "started"
 
         delivered = queues.push_coder_input(
             str(primary_coder.uuid),
