@@ -1,0 +1,20 @@
+name: memory
+description: Periodically sample the project memory corpus for duplicates, conflicts, and staleness and prune or consolidate facts.
+base_agent: memorizer
+schedule: "@every 4h"
+catch_up: false
+persist: false
+enabled: true
+preflight: cecli.helpers.memory.hooks:has_facts_for_maintenance
+tasks:
+  - name: maintain-memory
+    prompt: |
+      Perform periodic maintenance on the project memory corpus:
+      1. Call `SampleFacts(mode="maintenance", maintenance={limit: 25, include_similar: true})` to inspect a sample of stored facts alongside their semantically similar neighbors. Untouched stale facts are automatically decayed, so low-scoring or stale entries surface for pruning.
+      2. Identify:
+         (a) duplicate or restated facts that can be merged into one concise fact,
+         (b) conflicting or contradictory facts (preferring newer, higher-scoring, more specific facts), and
+         (c) stale or ephemeral task-log facts that no longer provide lasting project value.
+      3. When a potential conflict needs confirmation, run targeted `SearchFacts` queries before deleting anything.
+      4. Call `ReplaceFacts` to delete redundant, stale, or superseded fact IDs and insert consolidated replacements when merging.
+      5. If the corpus is empty or already clean, yield immediately with a brief status summary.

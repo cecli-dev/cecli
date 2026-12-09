@@ -241,14 +241,17 @@ class AppClient:
         max_elements: int | None = None,
         exclude_roles: Sequence[str] | None = None,
         actionable: bool = False,
+        collapse: bool = False,
     ) -> Snapshot:
         """Return the accessibility tree for ``window``.
 
         ``actionable`` asks the bridge to prune anonymous containers and reparent
         their kept children, which shrinks the tree at the cost of new ids.
+        ``collapse`` also removes single-child wrapper nodes that are neither
+        landmarks nor actionable.
         """
 
-        key = _snapshot_key(window, max_depth, max_elements, exclude_roles, actionable)
+        key = _snapshot_key(window, max_depth, max_elements, exclude_roles, actionable, collapse)
 
         if self._snapshot_cache is not None and key in self._snapshot_cache:
             return self._snapshot_cache[key]
@@ -261,8 +264,11 @@ class AppClient:
         if exclude_roles:
             payload["exclude_roles"] = list(exclude_roles)
 
-        if actionable:
+        if actionable or collapse:
             payload["actionable"] = True
+
+        if collapse:
+            payload["collapse"] = True
 
         snapshot = Snapshot.from_dict(
             self._request("POST", "/api/app/snapshot", payload),
@@ -1328,6 +1334,10 @@ def _bridge_file_candidates() -> list[Path]:
         candidates.append(Path(runtime_dir) / "cecli" / "bridge.json")
 
     candidates.append(Path.home() / ".cache" / "cecli" / "bridge.json")
+
+    for root in _wsl_windows_user_roots():
+        candidates.append(root / "AppData" / "Local" / "cecli" / "bridge.json")
+
     return candidates
 
 
@@ -1372,6 +1382,19 @@ def _find_binary() -> Path | None:
     elif sys.platform == "darwin":
         for app in ("cecli", "ce-underscore"):
             candidates.append(Path(f"/Applications/{app}.app/Contents/MacOS/ce-underscore"))
+    else:
+        wsl_roots = _wsl_windows_user_roots()
+
+        if wsl_roots:
+            for root in wsl_roots:
+                base = root / "AppData" / "Local"
+
+                for folder in ("cecli", "ce-underscore"):
+                    candidates.append(base / folder / "ce-underscore.exe")
+                    candidates.append(base / "Programs" / folder / "ce-underscore.exe")
+
+            candidates.append(Path("/mnt/c/Program Files/cecli/ce-underscore.exe"))
+            candidates.append(Path("/mnt/c/Program Files/ce-underscore/ce-underscore.exe"))
 
     for candidate in candidates:
         if candidate.exists():
@@ -1504,8 +1527,16 @@ def _snapshot_key(
     max_elements: int | None,
     exclude_roles: Sequence[str] | None,
     actionable: bool,
+    collapse: bool = False,
 ) -> tuple[Any, ...]:
-    return (window, max_depth, max_elements, tuple(exclude_roles or ()), bool(actionable))
+    return (
+        window,
+        max_depth,
+        max_elements,
+        tuple(exclude_roles or ()),
+        bool(actionable or collapse),
+        bool(collapse),
+    )
 
 
 def _target_for(element: Element) -> dict[str, Any]:
@@ -1686,3 +1717,13 @@ def _url_opener() -> urllib.request.OpenerDirector:
     """Build an opener that ignores proxies and refuses redirects."""
 
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _wsl_windows_user_roots() -> list[Path]:
+    """Return Windows user roots when running under WSL, else an empty list."""
+    from . import interop
+
+    if not interop.is_wsl():
+        return []
+
+    return interop._windows_user_roots()

@@ -67,6 +67,9 @@ class SelectableRichLog(RichLog):
     SELECTION_STYLE = Style(bgcolor="#ffffff", color="#00aa00")
     """Style applied to selected lines."""
 
+    ALLOW_SELECT = False
+    """Disable Textual's built-in screen selection; this widget manages its own."""
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         # Selection state: virtual line indices into self._store. RichLog's
@@ -77,6 +80,9 @@ class SelectableRichLog(RichLog):
         """End line of the selection (inclusive)."""
         self._mouse_is_down: bool = False
         """Whether the mouse button is currently pressed."""
+        self._drag_y: int | None = None
+        self._auto_scroll_timer = None
+        self._auto_scroll_direction: int = 0
 
         # Virtual line storage. RichLog.lines is intentionally left empty in
         # virtual mode; only the compact block text/style spans are retained.
@@ -176,6 +182,8 @@ class SelectableRichLog(RichLog):
         if self._mouse_is_down:
             self.release_mouse()
             self._mouse_is_down = False
+        self._drag_y = None
+        self._stop_drag_auto_scroll()
         self.refresh()
         return self
 
@@ -350,7 +358,9 @@ class SelectableRichLog(RichLog):
         if event.button != 1:  # Left button only
             return
         event.stop()  # Prevent Textual's own selection system from activating
+        self._stop_drag_auto_scroll()
         self._mouse_is_down = True
+        self._drag_y = event.y
         click_line = self._line_from_y(event.y)
 
         if event.shift and self.has_selection:
@@ -365,21 +375,36 @@ class SelectableRichLog(RichLog):
         self.capture_mouse()
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        """Handle mouse move: extend selection during drag."""
+        """Handle mouse move: extend selection during drag and auto-scroll at edges."""
         if not self._mouse_is_down or self._select_start is None:
             return
-        new_end = self._line_from_y(event.y)
-        if new_end != self._select_end:
-            self._select_end = new_end
-            self.refresh()
+
+        prev_y = self._drag_y
+        delta_y = event.delta_y or (event.y - prev_y if prev_y is not None else 0)
+        self._drag_y = event.y
+        self._update_selection_for_y(event.y)
+        self._update_drag_auto_scroll(event.y, delta_y)
 
     def on_mouse_up(self, event: events.MouseUp) -> None:
         """Handle mouse up: finalize the selection."""
         if event.button != 1:
             return
+
         self._mouse_is_down = False
+        self._drag_y = None
+        self._stop_drag_auto_scroll()
         self.release_mouse()
         event.stop()
+
+    def on_unmount(self) -> None:
+        """Stop any active drag auto-scroll timer when unmounted."""
+        self._stop_drag_auto_scroll()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """Keep the drag selection endpoint aligned as the viewport scrolls."""
+        super().watch_scroll_y(old_value, new_value)
+        if self._mouse_is_down and self._select_start is not None and self._drag_y is not None:
+            self._update_selection_for_y(self._drag_y)
 
     # ------------------------------------------------------------------
     # Coordinate conversion
@@ -427,7 +452,7 @@ class SelectableRichLog(RichLog):
     ) -> tuple[int, list[Strip], int]:
         """Render a renderable once to obtain its strips and line width."""
         console = self.app.console
-        render_options = console.options
+        render_options = self.app.console_options
 
         if isinstance(renderable, Text) and not self.wrap:
             render_options = render_options.update(overflow="ignore", no_wrap=True)
@@ -529,3 +554,70 @@ class SelectableRichLog(RichLog):
         else:
             self._select_start = start
             self._select_end = end
+
+    def _update_selection_for_y(self, y_screen: int) -> None:
+        """Update the drag selection endpoint for a widget-relative y coordinate."""
+        height = self.scrollable_content_region.height
+        clamped_y = max(0, min(y_screen, height - 1)) if height > 0 else y_screen
+        new_end = self._line_from_y(clamped_y)
+
+        if new_end != self._select_end:
+            self._select_end = new_end
+            self.refresh()
+
+    def _update_drag_auto_scroll(self, y_screen: int, delta_y: int) -> None:
+        """Start, update, or stop auto-scrolling when dragging near/beyond top or bottom."""
+        height = self.scrollable_content_region.height
+        if height <= 0:
+            self._stop_drag_auto_scroll()
+            return
+
+        direction = 0
+        if y_screen < 0 or (y_screen == 0 and (delta_y < 0 or self._auto_scroll_direction < 0)):
+            if self.scroll_offset.y > 0:
+                direction = -1
+        elif y_screen >= height or (
+            y_screen == height - 1 and (delta_y > 0 or self._auto_scroll_direction > 0)
+        ):
+            if self.scroll_offset.y < self.max_scroll_y:
+                direction = 1
+
+        if direction == 0:
+            self._stop_drag_auto_scroll()
+            return
+
+        if direction == self._auto_scroll_direction and self._auto_scroll_timer is not None:
+            return
+
+        self._stop_drag_auto_scroll()
+        self._auto_scroll_direction = direction
+        speed = max(1, getattr(self.app, "SELECT_AUTO_SCROLL_SPEED", 20))
+        self._drag_auto_scroll_step()
+
+        if self._auto_scroll_direction != 0:
+            self._auto_scroll_timer = self.set_interval(1 / speed, self._drag_auto_scroll_step)
+
+    def _drag_auto_scroll_step(self) -> None:
+        """Scroll one line in the active drag direction and extend the selection."""
+        if not self._mouse_is_down or self._select_start is None or self._drag_y is None:
+            self._stop_drag_auto_scroll()
+            return
+
+        direction = self._auto_scroll_direction
+        if (direction < 0 and self.scroll_offset.y <= 0) or (
+            direction > 0 and self.scroll_offset.y >= self.max_scroll_y
+        ):
+            self._update_selection_for_y(self._drag_y)
+            self._stop_drag_auto_scroll()
+            return
+
+        self.scroll_relative(y=direction, animate=False, immediate=True)
+        self._update_selection_for_y(self._drag_y)
+
+    def _stop_drag_auto_scroll(self) -> None:
+        """Stop the drag auto-scroll interval timer if running."""
+        if self._auto_scroll_timer is not None:
+            self._auto_scroll_timer.stop()
+            self._auto_scroll_timer = None
+
+        self._auto_scroll_direction = 0

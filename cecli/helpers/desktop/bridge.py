@@ -60,6 +60,7 @@ SSE_QUEUE_SIZE = 512
 # ``cecli.helpers.server.acp.events.DETAIL_SCOPES``)
 DETAIL_SCOPES = frozenset({"skills", "hooks", "mcp", "workflows", "context"})
 MAX_LINE_BYTES = 32 * 1024 * 1024
+_PASTE_DIRS: set[Path] = set()
 STREAM_LIMIT = 10 * 1024 * 1024
 HEARTBEAT_SECONDS = 15.0
 WS_MAX_MESSAGE = 1024 * 1024
@@ -204,6 +205,8 @@ class AcpBridge:
         self._stopping = True
         self._cancel_task(self._lifecycle_task)
         self._cancel_task(self._prompt_task)
+        self._cancel_task(self._details_task)
+        self._details_task = None
         for task in list(self._config_tasks):
             self._cancel_task(task)
         await self._stop_child()
@@ -648,20 +651,31 @@ class AcpBridge:
             raise
         except Exception as err:
             if generation == self._generation and not self._stopping:
+                for task in self._reader_tasks:
+                    self._cancel_task(task)
+                self._reader_tasks = []
                 if self.connection is not None:
                     await self.connection.close()
                     self.connection = None
                 else:
                     process = self.process
+                    self.process = None
                     if process is not None and process.returncode is None:
                         try:
-                            process.terminate()
+                            _signal_process(process)
                         except ProcessLookupError:
                             pass
                         try:
                             await asyncio.wait_for(process.wait(), SHUTDOWN_TIMEOUT)
                         except asyncio.TimeoutError:
-                            process.kill()
+                            try:
+                                _signal_process(process, hard=True)
+                            except ProcessLookupError:
+                                pass
+                            try:
+                                await asyncio.wait_for(process.wait(), SHUTDOWN_TIMEOUT)
+                            except asyncio.TimeoutError:
+                                pass
                 self.status = "exited"
                 self.status_detail = str(err)
                 await self._broadcast({"type": "error", "message": str(err)})
@@ -677,6 +691,9 @@ class AcpBridge:
         self.session_id = None
         self._session_pending = False
         self._cancel_task(self._poll_task)
+        self._cancel_task(self._details_task)
+        self._details_task = None
+        self.subagents.clear()
         self._fail_pending("The agent stopped")
         await self._cancel_permissions()
 
@@ -1213,6 +1230,7 @@ class AcpBridge:
             self._sync_modes(options)
 
     def _apply_session(self, session: dict[str, Any]) -> None:
+        self.subagents.clear()
         self.session_id = session.get("sessionId")
         options = session.get("configOptions")
         self.config_options = options if isinstance(options, list) else []
@@ -2234,24 +2252,29 @@ class DesktopServer:
 
         closed = False
         if bridge is not None:
-            if bridge.primary:
-                others = [item for item in self.sessions.sessions.values() if item is not bridge]
-                if others:
-                    others[0].primary = True
-                    bridge.primary = False
-                else:
-                    await bridge.shutdown()
-                    self.sessions.sessions.pop(bridge.bridge_id, None)
-                    if bridge.bridge_id in self.sessions.order:
-                        self.sessions.order.remove(bridge.bridge_id)
-                    if self.sessions.active_id == bridge.bridge_id:
-                        self.sessions.active_id = None
-                    self.sessions.publish_sessions()
+            try:
+                if bridge.primary:
+                    others = [
+                        item for item in self.sessions.sessions.values() if item is not bridge
+                    ]
+                    if others:
+                        others[0].primary = True
+                        bridge.primary = False
+                    else:
+                        await bridge.shutdown()
+                        self.sessions.sessions.pop(bridge.bridge_id, None)
+                        if bridge.bridge_id in self.sessions.order:
+                            self.sessions.order.remove(bridge.bridge_id)
+                        if self.sessions.active_id == bridge.bridge_id:
+                            self.sessions.active_id = None
+                        self.sessions.publish_sessions()
+                        closed = True
+                if not closed:
+                    await self.sessions.close(bridge.bridge_id)
                     closed = True
-            if not closed:
-                await self.sessions.close(bridge.bridge_id)
-                closed = True
+            finally:
                 await self.terminal.close(bridge.bridge_id)
+                self.cli.close_bridge(bridge.bridge_id)
         return self._json(
             200,
             {
@@ -2328,9 +2351,10 @@ class DesktopServer:
         bridge = self.sessions.get(data.get("bridgeId"))
         try:
             await self.sessions.close(data.get("bridgeId"))
-            await self.terminal.close(bridge.bridge_id)
         except BridgeError as err:
             return self._json(err.status, {"ok": False, "error": str(err)})
+        await self.terminal.close(bridge.bridge_id)
+        self.cli.close_bridge(bridge.bridge_id)
         return self._json(200, {"ok": True, "sessions": self.sessions.list_sessions()})
 
     async def _complete(self, body: bytes) -> tuple[int, bytes, str]:
@@ -3184,6 +3208,7 @@ class DesktopServer:
 
         queue = browser.subscribe()
         writer_task: asyncio.Task[Any] | None = None
+        reader_task: asyncio.Task[Any] | None = None
         try:
             await self._ws_write(
                 writer,
@@ -3193,14 +3218,16 @@ class DesktopServer:
                 ).encode("utf-8"),
             )
             writer_task = asyncio.create_task(self._browser_ws_writer(queue, writer))
-            await self._browser_ws_reader(reader, browser)
+            reader_task = asyncio.create_task(self._browser_ws_reader(reader, browser))
+            await _wait_first([writer_task, reader_task])
         except (ConnectionError, RuntimeError):
             return
         finally:
             browser.unsubscribe(queue)
-            if writer_task is not None:
-                writer_task.cancel()
-                await asyncio.gather(writer_task, return_exceptions=True)
+            for task in (writer_task, reader_task):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             await self._close_writer(writer)
 
     async def _browser_ws_writer(
@@ -3501,6 +3528,7 @@ class DesktopServer:
 
         queue = session.subscribe()
         writer_task: asyncio.Task[Any] | None = None
+        reader_task: asyncio.Task[Any] | None = None
         try:
             seq, output, reset = session.buffer.snapshot(since)
             start = seq - len(output)
@@ -3534,14 +3562,16 @@ class DesktopServer:
                 )
                 return
             writer_task = asyncio.create_task(self._terminal_ws_writer(writer, queue))
-            await self._terminal_ws_reader(reader, session)
+            reader_task = asyncio.create_task(self._terminal_ws_reader(reader, session))
+            await _wait_first([writer_task, reader_task])
         except (ConnectionError, RuntimeError):
             return
         finally:
             session.unsubscribe(queue)
-            if writer_task is not None:
-                writer_task.cancel()
-                await asyncio.gather(writer_task, return_exceptions=True)
+            for task in (writer_task, reader_task):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             await self._close_writer(writer)
 
     async def _terminal_ws_writer(
@@ -3746,12 +3776,14 @@ class DesktopServer:
         self.sessions.ws_clients.add(client)
 
         writer_task = asyncio.create_task(self._ws_writer(client, writer))
+        reader_task = asyncio.create_task(self._ws_reader(client, reader))
         try:
-            await self._ws_reader(client, reader)
+            await _wait_first([writer_task, reader_task])
         finally:
             self.sessions.ws_clients.discard(client)
             writer_task.cancel()
-            await asyncio.gather(writer_task, return_exceptions=True)
+            reader_task.cancel()
+            await asyncio.gather(writer_task, reader_task, return_exceptions=True)
             await self._close_writer(writer)
 
     async def _ws_writer(self, client: WsClient, writer: asyncio.StreamWriter) -> None:
@@ -3917,7 +3949,11 @@ class DesktopServer:
             bridge = self.sessions.create(params.get("cwd"), params.get("title"))
             return {"bridgeId": bridge.bridge_id}
         if command == "sessions.close":
+            target = bridge_id or self.sessions.active_id
             await self.sessions.close(bridge_id)
+            if target:
+                await self.terminal.close(target)
+                self.cli.close_bridge(target)
             return {"sessions": self.sessions.list_sessions()}
 
         if command in ("background.list", "background.output"):
@@ -4403,6 +4439,9 @@ async def run_server(
     handle_signals: bool = True,
 ) -> None:
     """Bind the HTTP server, spawn the default session and serve until signalled."""
+
+    conf = ConfStore(config.workspace)
+    conf.ensure_files()
     root = (
         Path(config.static_root).resolve()
         if config.static_root
@@ -4416,7 +4455,6 @@ async def run_server(
         token=config.token,
         connection_factory=connection_factory,
     )
-    conf = ConfStore(config.workspace)
     conf.ensure_browser_settings()
     onboarding = OnboardingService(manager, conf)
     browser = BrowserBridge(theme=conf.theme())
@@ -4565,6 +4603,7 @@ async def run_server(
                     autostart.cancel()
                     await asyncio.gather(autostart, return_exceptions=True)
                 await browser.shutdown()
+                _cleanup_paste_dirs()
 
 
 async def _terminal_reaper_loop(terminal: TerminalManager) -> None:
@@ -4752,7 +4791,7 @@ def _write_pasted_image(encoded: str, mime_type: str) -> Path:
     if not payload:
         raise ValueError("image data is empty")
 
-    directory = Path(tempfile.mkdtemp(prefix="cecli-paste-"))
+    directory = _track_paste_dir(Path(tempfile.mkdtemp(prefix="cecli-paste-")))
     path = directory / f"clipboard_image-{uuid.uuid4().hex}{suffix}"
     path.write_bytes(payload)
     return path
@@ -4764,12 +4803,23 @@ def _grab_clipboard_paste() -> tuple[Path | None, str]:
 
     image = PasteCommand._grab_clipboard_image(None)
     if image is not None and hasattr(image, "save"):
-        directory = Path(tempfile.mkdtemp(prefix="cecli-paste-"))
+        directory = _track_paste_dir(Path(tempfile.mkdtemp(prefix="cecli-paste-")))
         path = directory / f"clipboard_image-{uuid.uuid4().hex}.png"
         image.save(path, "PNG")
         return path, ""
 
     return None, PasteCommand._read_clipboard_text(None)
+
+
+def _track_paste_dir(directory: Path) -> Path:
+    _PASTE_DIRS.add(directory)
+    return directory
+
+
+def _cleanup_paste_dirs() -> None:
+    for directory in list(_PASTE_DIRS):
+        _PASTE_DIRS.discard(directory)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
@@ -4789,6 +4839,17 @@ def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
     )
     if result.returncode != 0:
         process.terminate()
+
+
+async def _wait_first(tasks: list[asyncio.Task[Any]]) -> None:
+    """Wait until one task finishes, then cancel and drain the rest."""
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    if done:
+        await asyncio.gather(*done, return_exceptions=True)
 
 
 def _signal_process(process: asyncio.subprocess.Process, hard: bool = False) -> None:

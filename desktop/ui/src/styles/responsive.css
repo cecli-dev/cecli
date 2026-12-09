@@ -107,3 +107,12 @@
     font-size: 11px;
   }
 }
+
+@media (max-width: 940px) {
+  .workspace-shell[data-fullscreen-pane='browser'] .session-sidebar,
+  .workspace-shell[data-fullscreen-pane='cli'] .session-sidebar,
+  .workspace-shell[data-fullscreen-pane='browser'] .chat-panel,
+  .workspace-shell[data-fullscreen-pane='cli'] .chat-panel {
+    display: none;
+  }
+}

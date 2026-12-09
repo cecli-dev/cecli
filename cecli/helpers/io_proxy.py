@@ -11,6 +11,7 @@ import queue as _queue
 import weakref
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
+from cecli.helpers.approvals import ApprovalsPolicy
 from cecli.report import update_error_prefix
 from cecli.signals import ReloadProgramSignal, SwitchCoderSignal
 
@@ -242,25 +243,37 @@ class IOProxy(Generic[T]):
         per-coder queues. Non-TUI mode honors a queued ``{"confirmed": ...}``
         payload when one is waiting, otherwise reads the terminal prompt.
 
-        Coders configured with ``skip_cli_confirmations`` (unattended ``wf:``
-        workflow and ``ws:`` workspace workers) are auto-confirmed. They run
-        with nobody watching, and — more importantly — a blocking prompt has
-        to be awaited from whatever loop the coder happens to run on. A
-        scheduler-dispatched workflow runs on the main (Textual) loop, so
-        blocking there used to rebind ``queues``' global input-wake slot and
-        strand the primary coder's input pump.
+        Coders whose ``approvals_policy`` has ``mode: yolo`` are auto-confirmed.
+        They run with nobody watching, and — more importantly — a blocking
+        prompt has to be awaited
+        workflow runs on the main (Textual) loop, so blocking there used to
+        rebind ``queues``' global input-wake slot and strand the primary coder's
+        input pump. Non-YOLO per-agent policies are passed to the target so its
+        prompt honors the agent's mode and categories.
         """
+        from cecli.helpers.approvals import ApprovalMode
+
         coder_ref = getattr(self, "_coder", None)
         coder = coder_ref() if coder_ref is not None else None
+        coder_policy = getattr(coder, "approvals_policy", None) if coder is not None else None
 
-        if coder is not None and getattr(coder, "skip_cli_confirmations", False):
-            question = args[0] if args else kwargs.get("question", "")
-            logger.debug(
-                "auto-confirming %r for unattended coder %s (skip_cli_confirmations)",
-                question,
-                self._coder_uuid,
-            )
-            return True
+        if not isinstance(coder_policy, ApprovalsPolicy):
+            coder_policy = None
+
+        if coder_policy is not None:
+            if coder_policy.mode is ApprovalMode.YOLO:
+                question = args[0] if args else kwargs.get("question", "")
+                logger.debug(
+                    "auto-confirming %r for yolo coder %s (approvals_policy)",
+                    question,
+                    self._coder_uuid,
+                )
+                return True
+
+            if "approvals" not in kwargs and coder_policy is not getattr(
+                self._target, "approvals", None
+            ):
+                kwargs["approvals"] = coder_policy
 
         if "coder_uuid" not in kwargs:
             kwargs["coder_uuid"] = self._coder_uuid
@@ -355,6 +368,20 @@ class IOProxy(Generic[T]):
         """Stop both input and output tasks for this coder."""
         await self.stop_input_task()
         await self.stop_output_task()
+
+    @property
+    def approvals(self):
+        """Return this coder's approval policy, falling back to the shared target."""
+        coder_ref = getattr(self, "_coder", None)
+        coder = coder_ref() if coder_ref is not None else None
+
+        if coder is not None:
+            policy = getattr(coder, "approvals_policy", None)
+
+            if isinstance(policy, ApprovalsPolicy):
+                return policy
+
+        return getattr(self._target, "approvals", None)
 
     def __getattr__(self, name: str) -> Any:
         # Per-coder task attributes — return from per-coder storage

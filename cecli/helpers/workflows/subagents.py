@@ -5,8 +5,11 @@ the ``ws:`` workspace registration (:mod:`cecli.helpers.workspaces.subagents`).
 The declarative ``skills`` / ``servers`` / ``root`` fields map onto the
 sub-agent's ``metadata["agent-config"]``; a workflow ``metadata`` block supplies
 workspace-style overrides (``model`` / ``hooks`` / ``auto_reap`` plus arbitrary
-metadata), and ``skip_cli_confirmations`` is always forced because workflow
-workers run unattended. ``persist`` workers are never auto-reaped.
+metadata), and ``approvals`` defaults to ``mode: auto, behavior: block`` so
+unattended workflow workers never block on interactive confirmations while
+still guarding destructive commands (a custom ``base_agent`` or workflow
+``agent-config`` can override this, e.g. to ``mode: yolo``). ``persist``
+workers are never auto-reaped.
 
 The most recent configs are cached module-level (``_workflow_configs_by_agent``
  including disabled workflows) so ``/workflows`` and session restore can look
@@ -37,13 +40,6 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
     from cecli.helpers.agents.config import SubAgentConfig
     from cecli.helpers.agents.service import AgentService
 
-    # Make sure the built-in defaults (including ``worker``) are loaded so the
-    # workflow agents can mirror them, regardless of call ordering.
-    if "worker" not in AgentService.get_registry():
-        AgentService.build_registry([])
-
-    worker = AgentService.get_registry().get("worker")
-
     registered: List[str] = []
     for wf in workflow_configs or []:
         agent_name = f"wf:{wf.name}"
@@ -52,7 +48,8 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         if not wf.enabled:
             continue
 
-        metadata = dict(worker.metadata) if worker else {}
+        base = _resolve_base_agent(wf.base_agent, wf.name)
+        metadata = dict(base.metadata) if base else {}
         agent_config = dict(metadata.get("agent-config") or {})
 
         # declarative mapping
@@ -84,7 +81,7 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         model = (
             wf_metadata["model"]
             if "model" in wf_metadata
-            else (wf.model or (worker.model if worker else None))
+            else (wf.model or (base.model if base else None))
         )
         meta_hooks = wf_metadata.get("hooks")
         if isinstance(meta_hooks, dict):
@@ -92,19 +89,33 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
         elif wf.hooks:
             hooks = dict(wf.hooks)
         else:
-            hooks = dict(worker.hooks) if worker else {}
+            hooks = dict(base.hooks) if base else {}
 
         auto_reap = wf_metadata["auto_reap"] if "auto_reap" in wf_metadata else False
         if wf.persist:
             # Persistent workers must survive the run so the next one can reuse them.
             auto_reap = False
 
-        if isinstance(meta_agent_config, dict):
-            agent_config.update(meta_agent_config)
+        from cecli.helpers.approvals.agents import (
+            merge_agent_approvals_config,
+            normalize_agent_approvals,
+        )
 
-        # workflows run unattended: never block on an interactive confirm
-        agent_config["skip_cli_confirmations"] = True
-        # ...and are detached: their results never surface in the parent's
+        if isinstance(meta_agent_config, dict):
+            merged_approvals = merge_agent_approvals_config(agent_config, meta_agent_config)
+            agent_config.update(meta_agent_config)
+            if merged_approvals:
+                agent_config["approvals"] = merged_approvals
+
+        # workflows run unattended: default to auto + block so routine actions
+        # auto-confirm and flagged commands fail closed without prompting;
+        # a base_agent or workflow agent-config can still override to yolo.
+        approvals = normalize_agent_approvals(agent_config)
+        approvals.setdefault("mode", "auto")
+        approvals.setdefault("behavior", "block")
+        agent_config["approvals"] = approvals
+        agent_config.pop("yolo", None)
+        agent_config.pop("skip_cli_confirmations", None)
         # conversation (background operations stay out of its context).
         agent_config["detached"] = True
 
@@ -134,7 +145,7 @@ def register_workflow_subagents(workflow_configs) -> List[str]:
             agent_name,
             SubAgentConfig(
                 name=agent_name,
-                prompt=worker.prompt if worker else "",
+                prompt=base.prompt if base else "",
                 model=model,
                 hooks=hooks,
                 auto_reap=auto_reap,  # persist for the run; the runner reaps at the end
@@ -232,3 +243,26 @@ def _git_toplevel(source_path: Optional[str]) -> Optional[str]:
         return None
 
     return completed.stdout.strip() or None
+
+
+def _resolve_base_agent(base_agent_name: Optional[str], workflow_name: str) -> Any:
+    """Resolve the base SubAgentConfig for a workflow, loading built-in defaults if needed."""
+    from cecli.helpers.agents.service import AgentService
+
+    target = base_agent_name or "worker"
+    registry = AgentService.get_registry()
+
+    if not registry:
+        AgentService.build_registry([])
+        registry = AgentService.get_registry()
+
+    base = registry.get(target)
+    if base is None and target != "worker":
+        logger.warning(
+            "Workflow '%s' references unknown base_agent '%s'; falling back to 'worker'",
+            workflow_name,
+            target,
+        )
+        base = registry.get("worker")
+
+    return base

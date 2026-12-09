@@ -45,13 +45,13 @@ async def test_section_read_returns_only_that_subtree():
     assert entry["_"]["section"] == CONF_SECTION
     assert entry["_"]["level"] == 2
     assert entry["_"]["range"] == [28, 184]
-    assert entry["_"]["lines"] == 650
+    assert entry["_"]["lines"] == 642
 
     assert content.startswith(f'<doc_file path="{CONF_PATH}"')
     assert f'section="{CONF_SECTION}"' in content
     assert 'level="2"' in content
     assert 'lines="28-184"' in content
-    assert 'of_lines="650"' in content
+    assert 'of_lines="642"' in content
 
     assert "## Merge Precedence" in content
     assert "### Deduplication" in content

@@ -322,6 +322,9 @@ pub struct SnapshotRequest {
     /// Keep only actionable, landmark, and informative nodes.
     #[serde(default)]
     pub actionable: bool,
+    /// Collapse single-child, non-landmark, non-actionable wrapper nodes.
+    #[serde(default)]
+    pub collapse: bool,
 }
 
 /// Scroll offsets and viewport share for a scrollable control.
@@ -371,6 +374,12 @@ pub struct ElementRecord {
     pub offscreen: bool,
     pub bounds: Option<Bounds>,
     pub patterns: Vec<String>,
+    /// Canonical capability verbs derived from the platform pattern list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verbs: Vec<String>,
+    /// True when the platform reports the control can take keyboard focus.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focusable: bool,
     /// True when the control holds secret text; `value` is always `None`.
     pub sensitive: bool,
     /// Stable role/name path from the window root; survives across runs.

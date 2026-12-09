@@ -559,6 +559,47 @@ def test_close_call_discards_mirror_entry():
     assert "bg_1" not in mirror.entries
 
 
+def test_seed_prunes_stale_rings():
+    _, mirror = mirror_with_output()
+    mirror.apply_event(
+        {"event": "output", "key": "bg_2", "seq": 1, "data": base64.b64encode(b"x").decode()}
+    )
+    assert "bg_2" in mirror._rings
+    mirror.seed([{"key": "bg_1", "state": "running"}])
+    assert "bg_2" not in mirror._rings
+
+
+def test_close_bridge_drops_mirror_and_subscribers():
+    registry = CliRegistry(enabled=True)
+    mirror = registry.mirror("s1")
+    queue = mirror.subscribe()
+    registry.close_bridge("s1")
+    assert "s1" not in registry._mirrors
+    assert queue not in mirror._subscribers
+
+
+def test_exited_rings_are_bounded():
+    from desktop.cli_registry import MIRROR_MAX_EXITED_RINGS
+
+    registry = CliRegistry(enabled=True)
+
+    registry = CliRegistry(enabled=True)
+    mirror = registry.mirror("s1")
+    for index in range(MIRROR_MAX_EXITED_RINGS + 5):
+        key = f"bg_{index}"
+        mirror.apply_event({"event": "started", "key": key, "command": {"key": key}})
+        mirror.apply_event(
+            {
+                "event": "output",
+                "key": key,
+                "seq": 1,
+                "data": base64.b64encode(b"x").decode(),
+            }
+        )
+        mirror.apply_event({"event": "exited", "key": key, "state": "exited", "code": 0})
+    assert len(mirror._rings) <= MIRROR_MAX_EXITED_RINGS
+
+
 def test_normalize_cli_key_accepts_ui_tab_ids():
     from desktop.server import _normalize_cli_key
 

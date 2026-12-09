@@ -21,9 +21,7 @@ class MockCoder:
         self.context_management_enabled = False
         self.large_file_token_threshold = 1000
         self.io = io or InputOutput(yes=False)
-        self.add_cache_headers = False
         self.hashlines = False
-        self.add_cache_headers = False  # Default to False for tests
 
     def get_rel_fname(self, fname):
         """Path relative to the coder root; tests use the path unchanged."""

@@ -136,6 +136,7 @@ The ManageExtensions tool is scoped to the creator sub-agent (`creator_mode: tru
 | `name` | Yes unless listing | Entry name. For `config`, a dotted key path such as `models.default`. |
 | `config` | No | Payload deep-merged for the entry, or the value for a dotted `config` path. |
 | `content` | No | Full file content for file-backed types (a `SKILL.md` body, a tool or hook `.py` source, a workflow YAML document). |
+| `assets` | No | For `workflow` only: a mapping of relative paths to file contents, written under `<scope>/workflows/assets/<name>/`. Use it for `pre_run` / `post_run` helper scripts so the workflow can reference them by bare filename. |
 | `apply_to` | No | Agent names or patterns to scope the entry to, for example `["reviewer"]`, `["wf:*"]`, or `["*"]`. Omit for the shared config. Supported for `skill`, `mcp_server`, `hook`, and `config`. |
 
 `creator.yml` is deep-merged **last** among config files, so its values take precedence over `.cecli/conf.yml` and `.cecli.conf.yml`; command-line switches still win. See [YAML Config File](conf.html) for the full precedence rules.
@@ -149,7 +150,7 @@ The ManageExtensions tool is scoped to the creator sub-agent (`creator_mode: tru
 | `skill` | `agent-config.skills_paths` plus a conditional `agent-config.skills_includelist` entry | `agents.<target>.agent-config.skills_paths` (deduplicated on merge), plus `skills_includelist` only for targets that already filter | `<scope>/skills/<name>/SKILL.md` |
 | `custom_tool` | `agent-config.tools_paths` (the default `~/.cecli/tools` and `<root>/.cecli/tools` dirs are also scanned) | Not supported | `<scope>/tools/<name>.py` |
 | `custom_command` | `custom.command-paths` | Not supported | `<scope>/commands/<name>.py` |
-| `workflow` | No fragment; discovered from `<scope>/workflows/` | Not supported | `<scope>/workflows/<name>.yml` |
+| `workflow` | No fragment; discovered from `<scope>/workflows/` | Not supported | `<scope>/workflows/<name>.yml` plus optional `<scope>/workflows/assets/<name>/` |
 | `config` | The dotted key path, nested as a mapping | Allowed only for `agent-config.*` or `hooks.*` paths with one exact agent name; written under `agents.<name>` | None |
 
 #### `mcp_server`
@@ -171,7 +172,7 @@ With `apply_to`, the `mcp-servers.<name>` definition stays shared and only filte
 
 #### `hook`
 
-Merges the hook definition under `hooks.<name>`. When `content` is supplied, it is written to `<scope>/hooks/<name>.py` and that path is recorded as the hook's `path` unless the payload already sets one.
+Merges the hook definition under `hooks.<name>`. When `content` is supplied, it is written to `<scope>/hooks/<name>.py` and that path is recorded as the hook's `path` unless the payload already sets one. Python file hooks infer their event type from the class's `type` attribute; command hooks configured under `hooks.<name>` must include a `type` field (for example, `type: pre_tool`).
 
 ```yaml
 hooks:
@@ -220,6 +221,16 @@ custom:
 Writes `<scope>/workflows/<name>.yml` from `content` or from a dict `config` (a `name` is added when missing). Workflows are discovered by scanning the workflows directories, so ManageExtensions records **no fragment** in `creator.yml`. If the workflow has `enabled: false`, ManageExtensions warns that no `wf:<name>` sub-agent will register.
 
 > **Important:** Workflows are never recorded as a top-level list of dicts in `creator.yml`. A `workflows:` list in that file would bypass the normal workflow file discovery and precedence rules.
+
+A workflow's `pre_run` / `post_run` scripts can live in `<scope>/workflows/assets/<name>/` and be referenced by bare filename. Pass them in one call:
+
+```json
+{"action": "add", "type": "workflow", "name": "nightly",
+ "content": "name: nightly\ntasks:\n  - name: check\n    prompt: Run checks.\n    pre_run: checks.py\n",
+ "assets": {"checks.py": "async def pre_run(coder, context):\n    return True\n"}}
+```
+
+Each key is a path relative to the workflow's asset folder, so nested helpers such as `lib/util.py` work too. Passing `assets` without `content` updates the asset files without rewriting an existing workflow YAML. A `remove` call with `config: {delete_files: true}` deletes the workflow file and its asset folder.
 
 See [Workflows](workflows.html) for the definition format.
 

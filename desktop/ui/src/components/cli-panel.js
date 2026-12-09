@@ -32,7 +32,7 @@ import {
 import { resolve_terminal_state_event } from '../core/terminal-state.js';
 import { get_terminal_logs, push_terminal_log, subscribe_terminal_log } from '../core/log-bus.js';
 import { StoreController, store } from '../core/store.js';
-import { CHEVRON_ICON } from '../core/constants.js';
+import { CHEVRON_ICON, EXPAND_ICON, SHRINK_ICON } from '../core/constants.js';
 
 const COLLAPSE_KEY = 'cecli.cli.collapsed';
 const LEGACY_COLLAPSE_KEY = 'cecli.terminal.collapsed';
@@ -50,12 +50,14 @@ export class CliPanel extends LitElement {
     unread_total: { type: Number, state: true },
     stdin_tab_key: { type: String, state: true },
     notice: { type: String, state: true },
+    fullscreen: { type: Boolean },
   };
 
   constructor() {
     super();
     this._store = new StoreController(this, store);
     this.collapsed = this._read_bool(COLLAPSE_KEY, this._read_bool(LEGACY_COLLAPSE_KEY, true));
+    this.fullscreen = false;
     this.active_key = '';
     this.workspace_key = 'unassigned';
     this.bridge_id = '';
@@ -69,6 +71,8 @@ export class CliPanel extends LitElement {
     this._active_by_workspace = new Map();
     this._input_seq = new Map();
     this._log_floor = new Map();
+    this._fit_collapsed = true;
+    this._fit_active_key = null;
     this._pending_kill = null;
     this._state_generation = 0;
     this._terminals_signature = '';
@@ -131,7 +135,17 @@ export class CliPanel extends LitElement {
 
   updated() {
     this.toggleAttribute('data-collapsed', this.collapsed);
-    if (!this.collapsed) this._fit_all();
+
+    if (this.collapsed) {
+      this._fit_collapsed = true;
+      return;
+    }
+
+    if (this._fit_collapsed || this._fit_active_key !== this.active_key) {
+      this._fit_collapsed = false;
+      this._fit_active_key = this.active_key;
+      this._fit_all();
+    }
   }
 
   render() {
@@ -161,6 +175,13 @@ export class CliPanel extends LitElement {
               ? html`<button class="cli-action" type="button" title="Restart shell" @click=${this._on_restart_click}>Restart</button>`
               : nothing}
           </span>
+          <button
+            class="cli-fullscreen"
+            type="button"
+            aria-label=${this.fullscreen ? 'Exit terminal full screen' : 'Terminal full screen'}
+            aria-pressed=${String(this.fullscreen)}
+            @click=${this._on_fullscreen_click}
+          >${this.fullscreen ? SHRINK_ICON : EXPAND_ICON}</button>
           <button
             class="cli-chevron"
             type="button"
@@ -205,6 +226,7 @@ export class CliPanel extends LitElement {
                   .active=${this.active_key === tab.key}
                   .terminal_meta=${state.terminal || {}}
                   .live_bridges=${this._live_bridges()}
+                  .live_terminals=${this._live_terminals()}
                   @terminal-attention=${this._on_shell_attention}
                   @terminal-state=${this._on_terminal_state}
                 ></cli-terminal-view>
@@ -240,6 +262,8 @@ export class CliPanel extends LitElement {
   }
 
   _sync_store() {
+    this._prune_workspace_maps();
+
     const state = this._store.state;
     const bridge = state.bridge_id || store.active_bridge_id || '';
     const workspace = workspace_key(state);
@@ -518,6 +542,8 @@ export class CliPanel extends LitElement {
     const { tabs, active_key } = close_tab(this.tabs, key, this.active_key);
     this._tabs_by_workspace.set(this.workspace_key, tabs);
     this._set_tabs(tabs, active_key);
+    this._input_seq.delete(key);
+    this._prune_tab_maps();
   }
 
   async _on_stdin_submit(event) {
@@ -733,11 +759,26 @@ export class CliPanel extends LitElement {
     this._release_input(this._active_tab());
   }
 
+  _on_fullscreen_click(event) {
+    event.stopPropagation();
+    if (this.collapsed) this._toggle_collapsed();
+    this._dispatch_fullscreen();
+  }
+
+  _dispatch_fullscreen() {
+    document.dispatchEvent(
+      new CustomEvent('cecli:pane-fullscreen', {
+        detail: { pane: 'cli' },
+      }),
+    );
+  }
+
   _toggle_collapsed(event) {
     if (event) event.stopPropagation();
 
     if (!this.collapsed) this._release_input(this._active_tab());
     this.collapsed = !this.collapsed;
+    if (this.collapsed && this.fullscreen) this._dispatch_fullscreen();
     this.toggleAttribute('data-collapsed', this.collapsed);
     this._persist_bool(COLLAPSE_KEY, this.collapsed);
     this._persist_bool(LEGACY_COLLAPSE_KEY, this.collapsed);
@@ -842,6 +883,52 @@ export class CliPanel extends LitElement {
     return [...ids];
   }
 
+  _live_terminals() {
+    if (!this.bridge_id) return null;
+
+    const terminals = this._store.state.terminal?.terminals || [];
+    return new Map([[this.bridge_id, new Set(terminals.map((terminal) => terminal.id))]]);
+  }
+
+  _prune_workspace_maps() {
+    const state = this._store.state;
+    const live = new Set(['unassigned', this.workspace_key]);
+
+    for (const item of state.sessions || []) {
+      if (item?.workspace) live.add(normalize_workspace(item.workspace));
+      if (item?.bridgeId) live.add(item.bridgeId);
+    }
+
+    for (const item of state.workspaces || []) {
+      const path = typeof item === 'string' ? item : item?.path;
+      if (path) live.add(normalize_workspace(path));
+    }
+
+    for (const key of [...this._tabs_by_workspace.keys()]) {
+      if (!live.has(key)) this._tabs_by_workspace.delete(key);
+    }
+
+    for (const key of [...this._active_by_workspace.keys()]) {
+      if (!live.has(key)) this._active_by_workspace.delete(key);
+    }
+
+    for (const key of [...this._log_floor.keys()]) {
+      if (!live.has(key)) this._log_floor.delete(key);
+    }
+  }
+
+  _prune_tab_maps() {
+    const live = new Set(this.tabs.map((tab) => tab.key));
+
+    for (const tabs of this._tabs_by_workspace.values()) {
+      for (const tab of tabs) live.add(tab.key);
+    }
+
+    for (const key of [...this._input_seq.keys()]) {
+      if (!live.has(key)) this._input_seq.delete(key);
+    }
+  }
+
   _terminal_enabled(state) {
     const meta = state.terminal || {};
     return meta.enabled !== false && meta.available !== false;
@@ -896,6 +983,9 @@ export class CliPanel extends LitElement {
   }
 }
 
+function normalize_workspace(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+}
 
 function sanitize(value) {
   return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_');

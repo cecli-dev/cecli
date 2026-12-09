@@ -15,6 +15,7 @@ from typing import Any
 
 MIRROR_RING_BYTES = 1024 * 1024
 MIRROR_QUEUE_SIZE = 512
+MIRROR_MAX_EXITED_RINGS = 32
 
 
 class BackgroundMirror:
@@ -36,6 +37,7 @@ class BackgroundMirror:
             if isinstance(key, str) and key:
                 entries[key] = dict(entry)
         self.entries = entries
+        self._prune_rings()
 
     def apply_event(self, params: dict[str, Any]) -> None:
         """Fold one notification into the cache; never awaits or does I/O."""
@@ -74,6 +76,7 @@ class BackgroundMirror:
             merged["running"] = False
             merged["exitCode"] = params.get("code")
             merged["endedAt"] = params.get("endedAt")
+            self._prune_rings()
         elif event == "needs_input":
             merged = self.entries.setdefault(key, {"key": key})
             merged["needsInput"] = True
@@ -127,6 +130,33 @@ class BackgroundMirror:
         """Drop one command's cached entry and ring (idempotent close)."""
         self.entries.pop(key, None)
         self._rings.pop(key, None)
+
+    def close(self) -> None:
+        """Clear all subscribers, entries, and cached rings."""
+        self._subscribers.clear()
+        self.entries.clear()
+        self._rings.clear()
+
+    def _prune_rings(self) -> None:
+        for key in list(self._rings):
+            if key not in self.entries:
+                self._rings.pop(key, None)
+
+        exited = [key for key in self._rings if self._is_exited(self.entries.get(key))]
+        excess = len(exited) - MIRROR_MAX_EXITED_RINGS
+        for key in exited[: max(0, excess)]:
+            self._rings.pop(key, None)
+
+    @staticmethod
+    def _is_exited(entry: dict[str, Any] | None) -> bool:
+        if not entry:
+            return False
+        return entry.get("running") is False or entry.get("state") in (
+            "exited",
+            "failed",
+            "cancelled",
+            "stopped",
+        )
 
     def _append_output(self, key: str, seq: int, data: bytes) -> None:
         ring = self._rings.get(key)
@@ -192,6 +222,13 @@ class CliRegistry:
 
     def unsubscribe(self, bridge_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
         self.mirror(bridge_id).unsubscribe(queue)
+
+    def close_bridge(self, bridge_id: str) -> None:
+        """Drop one closed bridge's mirror and its cached rings."""
+        mirror = self._mirrors.pop(str(bridge_id), None)
+        if mirror is None:
+            return
+        mirror.close()
 
     def state_payload(self, bridge_id: str) -> dict[str, Any]:
         mirror = self.mirror(bridge_id)

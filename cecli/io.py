@@ -365,7 +365,7 @@ class InputOutput:
         tool_output_color=None,
         tool_error_color="red",
         tool_warning_color="#ffd700",
-        assistant_output_color="blue",
+        assistant_output_color=None,
         completion_menu_color=None,
         completion_menu_bg_color=None,
         completion_menu_current_color=None,
@@ -384,9 +384,11 @@ class InputOutput:
         notification_bell=False,
         verbose=False,
         show_spinner=True,
+        render_markdown=False,
     ):
         self.console = Console()
         self.pretty = pretty
+        self.render_markdown_enabled = render_markdown
         if chat_history_file is not None:
             self.chat_history_file = Path(chat_history_file)
         else:
@@ -474,6 +476,7 @@ class InputOutput:
             self.pretty = False
 
         self.yes = yes
+        self.approvals = None
         self.group_responses = dict()
 
         self.input_history_file = input_history_file
@@ -1383,7 +1386,17 @@ class InputOutput:
                 else:
                     self.tool_output(subject, bold=True)
 
-            if self.yes is True and not explicit_yes_required:
+            approvals = kwargs.get("approvals")
+
+            if approvals is None:
+                approvals = getattr(self, "approvals", None)
+
+            if approvals is not None:
+                auto_yes = approvals.auto_confirm(explicit=explicit_yes_required)
+            else:
+                auto_yes = self.yes is True and not explicit_yes_required
+
+            if auto_yes:
                 res = "y"
             elif group_response and group_response in self.group_responses:
                 return self.group_responses[group_response]
@@ -1694,6 +1707,16 @@ class InputOutput:
         if pretty is None:
             pretty = self.pretty
 
+        if pretty and self.render_markdown_enabled:
+            from cecli.mdstream import NoInsetMarkdown
+
+            mdargs = dict(code_theme=self.code_theme)
+            if self.assistant_output_color:
+                mdargs["style"] = self.assistant_output_color
+
+            self.stream_print(NoInsetMarkdown(message or "(empty response)", **mdargs), **kwargs)
+            return
+
         show_resp = Text(message or "(empty response)")
 
         self.stream_print(show_resp, **kwargs)
@@ -1701,9 +1724,20 @@ class InputOutput:
     def render_markdown(self, text):
         output = StringIO()
         console = Console(file=output, force_terminal=True, color_system="truecolor")
-        md = Markdown(text, style=self.assistant_output_color, code_theme=self.code_theme)
+        md = Markdown(text, style=self.assistant_output_color or "none", code_theme=self.code_theme)
         console.print(md)
         return output.getvalue()
+
+    def get_assistant_mdstream(self):
+        """Return a streaming markdown renderer for assistant output."""
+
+        from cecli.mdstream import MarkdownStream
+
+        mdargs = dict(code_theme=self.code_theme)
+        if self.assistant_output_color:
+            mdargs["style"] = self.assistant_output_color
+
+        return MarkdownStream(mdargs=mdargs)
 
     def stream_output(self, text, final=False, **kwargs):
         """

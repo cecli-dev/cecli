@@ -4,6 +4,8 @@
 both together or the client rejects the bridge.
 """
 
+import shutil
+
 from .client import (
     EXPECTED_BRIDGE_VERSION,
     AppClient,
@@ -28,9 +30,13 @@ from .models import (
 
 
 def is_app_harness_available():
-    """Return True when the app-harness bridge is installed or already running."""
+    """Return True when the app-harness CLI or bridge is available."""
 
-    return _find_binary() is not None or discover_bridge_file() is not None
+    return (
+        shutil.which("app-harness") is not None
+        or _find_binary() is not None
+        or discover_bridge_file() is not None
+    )
 
 
 __all__ = [

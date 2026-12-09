@@ -1,5 +1,4 @@
 # Import necessary functions
-import fnmatch
 import os
 import platform
 import re
@@ -72,76 +71,52 @@ class Tool(BaseTool):
         "type": "function",
         "function": {
             "name": "Shell",
-            "description": "Execute a shell command or interact with background processes.",
+            "description": "Run a shell command or interact with background processes.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": (
-                            "The shell command to execute. "
-                            "Required unless background_key is provided."
-                        ),
+                        "description": "Required unless background_key set.",
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "Run command in background (non-blocking).",
                         "default": False,
+                        "description": "Non-blocking.",
                     },
                     "background_key": {
                         "type": "string",
-                        "description": (
-                            "Key of an existing background command to interact with. "
-                            "Use with 'action' (stdin/stop/tail)."
-                        ),
+                        "description": "Existing background key; pair with action.",
                     },
                     "action": {
                         "type": "string",
                         "enum": ["stdin", "stop", "tail"],
-                        "description": (
-                            "Action on a background command. Requires background_key: "
-                            "'stdin' to send input, 'stop' to terminate, 'tail' to read "
-                            "the latest output."
-                        ),
+                        "description": "Requires background_key.",
                     },
                     "stdin": {
                         "type": "string",
                         "description": (
-                            "Input to send. Use with background=True to send at "
-                            "start time, or with background_key + action='stdin'. "
-                            "End the input with a newline to submit a line to an "
-                            "interactive prompt."
+                            "Input for background=true or action='stdin' (end with '\\n' to submit)."
                         ),
                     },
                     "pty": {
                         "type": "boolean",
-                        "description": (
-                            "Use a pseudo-terminal (PTY). Auto-enabled on Unix "
-                            "when omitted; set false to force pipe mode. A PTY lets "
-                            "you send stdin to long-running background commands."
-                        ),
                         "default": None,
+                        "description": (
+                            "Auto on Unix (false=pipe); enables stdin to background jobs."
+                        ),
                     },
                     "user_input_required": {
                         "type": "boolean",
-                        "description": (
-                            "When True, runs the command interactively using a "
-                            "pseudo-terminal (PTY), allowing the user to provide "
-                            "inputs like passwords or navigate terminal interfaces. "
-                        ),
                         "default": False,
+                        "description": "Interactive PTY for user input (passwords/TUIs).",
                     },
                     "timeout": {
                         "type": "integer",
-                        "description": (
-                            "Timeout in seconds for command execution. "
-                            "Default is 30 seconds. Maximum 300 seconds. "
-                            "If the command exceeds this time, it will continue in the background."
-                        ),
                         "default": 30,
+                        "description": "Seconds (max 300); continues in background on timeout.",
                     },
                 },
-                "required": [],
             },
         },
     }
@@ -237,10 +212,14 @@ class Tool(BaseTool):
         if cls._requires_user_input(command):
             user_input_required = True
 
-        # Get user confirmation
-        confirmed = await cls._get_confirmation(coder, command, background)
+        confirmed, block_reason = await cls._check_confirmation(coder, command, background)
+
         if not confirmed:
-            response.append_result("Command execution skipped by user.")
+            if block_reason:
+                response.append_error(block_reason)
+            else:
+                response.append_result("Command execution skipped by user.")
+
             return response
 
         browser_command = command
@@ -275,31 +254,95 @@ class Tool(BaseTool):
 
     @classmethod
     async def _get_confirmation(cls, coder, command_string, background):
-        """Get user confirmation for command execution.
+        """Return whether command execution is confirmed."""
+        confirmed, _ = await cls._check_confirmation(coder, command_string, background)
+
+        return confirmed
+
+    @classmethod
+    async def _check_confirmation(cls, coder, command_string, background):
+        """Check approval policy and user confirmation for command execution.
+
+        Returns ``(confirmed, block_reason)`` where ``block_reason`` is populated
+        when the approval guard blocks or flags a command so the tool response
+        can report the exact rule and reason back to the model.
 
         NOTE: This does NOT print the command itself. The caller (format_output
         via _print_tool_call_info) is responsible for displaying the command
         before this runs. Do not print the command here or it will appear twice.
         """
-        # Hash command for dict key lookup
+        from cecli.helpers import nested
+        from cecli.helpers.approvals import is_command_allowed
+        from cecli.helpers.approvals.agents import get_coder_approval_policy
+
+        allowed_commands = nested.getter(coder, "agent_config.allowed_commands", []) or []
+
+        if allowed_commands and is_command_allowed(command_string, allowed_commands):
+            return True, None
+
+        policy = get_coder_approval_policy(coder)
+
+        if policy is not None:
+            from cecli.helpers.approvals import ApprovalMode, BlockAction, check_command
+
+            if policy.mode is ApprovalMode.YOLO:
+                return True, None
+
+            project_root = getattr(coder, "root", None) or os.getcwd()
+
+            if policy.mode is ApprovalMode.AUTO:
+                verdict = check_command(
+                    command_string,
+                    cwd=project_root,
+                    home=os.path.expanduser("~"),
+                    project_root=project_root,
+                    allowed_commands=allowed_commands,
+                )
+
+                if not (verdict.blocked and policy.category_enabled(verdict.category)):
+                    return True, None
+
+                if policy.behavior is BlockAction.BLOCK:
+                    message = (
+                        f"Blocked potentially destructive command ({verdict.rule}): "
+                        f"{verdict.reason}"
+                    )
+                    coder.io.tool_error(message)
+
+                    return False, message
+
+                warning = f"Command flagged by approval guard ({verdict.rule}): {verdict.reason}"
+
+                if hasattr(coder.io, "tool_warning"):
+                    coder.io.tool_warning(warning)
+                else:
+                    coder.io.tool_error(warning)
+
+                if background:
+                    prompt = f"Allow execution of this flagged background command ({verdict.rule})?"
+                else:
+                    prompt = f"Allow execution of this flagged command ({verdict.rule})?"
+
+                confirmed = await coder.io.confirm_ask(
+                    prompt,
+                    explicit_yes_required=True,
+                    allow_never=True,
+                    group_response="Shell Tool",
+                )
+
+                if not confirmed:
+                    return False, f"{warning}. Execution declined by user."
+
+                return True, None
+
         command_hash = cls._hash_command(command_string)
 
-        # Check if command is already handled for this session
         if command_hash in cls.ALLOWED_SESSION_COMMANDS:
             if cls.ALLOWED_SESSION_COMMANDS[command_hash]:
-                return True  # Previously approved for session
-            # Previously declined - skip session question, continue to normal confirmation
+                return True, None
 
-        if coder.skip_cli_confirmations or getattr(coder.args, "yes_always_commands", False):
-            return True
-
-        # Check if command matches any allowed_commands patterns
-        if hasattr(coder, "agent_config"):
-            allowed_commands = coder.agent_config.get("allowed_commands", [])
-            if allowed_commands:
-                for pattern in allowed_commands:
-                    if fnmatch.fnmatch(command_string, pattern):
-                        return True
+        if policy is None and getattr(coder.args, "yes_always_commands", False):
+            return True, None
 
         if background:
             prompt = "Allow execution of this background command?"
@@ -314,14 +357,13 @@ class Tool(BaseTool):
         )
 
         if confirmed:
-            # Ask if user wants to allow for the entire session (only once per command)
             if command_hash not in cls.ALLOWED_SESSION_COMMANDS:
                 session_allowed = await coder.io.confirm_ask(
                     "Allow this command for the rest of the session?",
                 )
                 cls.ALLOWED_SESSION_COMMANDS[command_hash] = session_allowed
 
-        return confirmed
+        return confirmed, None
 
     @classmethod
     async def _execute_background(

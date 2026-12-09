@@ -18,6 +18,7 @@ pub struct Observation {
 impl Observation {
     /// Record a fresh snapshot, replacing the previous one.
     pub fn record(&mut self, mut snapshot: Snapshot) {
+        annotate_capabilities(&mut snapshot);
         annotate_paths(&mut snapshot);
         self.snapshot = Some(snapshot);
     }
@@ -321,21 +322,111 @@ pub fn scope_note(snapshot: &Snapshot) -> String {
     note
 }
 
+/// Canonical capability verbs shared by every backend.
+///
+/// Backends report different pattern vocabularies for the same capability
+/// (`Invoke` / `Action` / `AXPress`), so callers read `verbs` instead of
+/// matching platform tokens themselves.
+pub const VERBS: [&str; 7] = [
+    "invoke",
+    "toggle",
+    "select",
+    "expand",
+    "set_text",
+    "set_range",
+    "scroll",
+];
+
+/// Normalize a role, control type, or pattern token for comparison.
+///
+/// Strips a leading `AX` (macOS), drops separators, and lowercases, so
+/// `AXButton`, `push button`, `PushButton`, and `button` all become `button`.
+pub fn role_key(value: &str) -> String {
+    let lowered = value.trim().to_ascii_lowercase();
+    let stripped = lowered.strip_prefix("ax").unwrap_or(&lowered);
+
+    stripped
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect()
+}
+
+/// Derive canonical capability verbs from a backend's raw pattern list.
+///
+/// `role` disambiguates tokens that mean different things per backend: UIA's
+/// `Value` is text on an edit and a range on a slider, while AT-SPI uses
+/// `EditableText` and `Value` respectively.
+pub fn verbs_for(role: &str, patterns: &[String]) -> Vec<String> {
+    let role = role_key(role);
+    let mut verbs: Vec<String> = Vec::new();
+
+    for pattern in patterns {
+        let token = role_key(pattern);
+        let verb = match token.as_str() {
+            "invoke" | "action" | "press" | "confirm" | "click" => Some("invoke"),
+            "toggle" | "check" => Some("toggle"),
+            "selectionitem" | "selected" | "select" => Some("select"),
+            "expandcollapse" | "showmenu" | "expand" | "collapse" => Some("expand"),
+            "rangevalue" | "increment" | "decrement" => Some("set_range"),
+            "editabletext" => Some("set_text"),
+            "value" | "setvalue" => {
+                if is_text_role(&role) {
+                    Some("set_text")
+                } else if is_range_role(&role) {
+                    Some("set_range")
+                } else {
+                    None
+                }
+            }
+            "scroll" | "scrolltovisible" => Some("scroll"),
+            _ => None,
+        };
+
+        if let Some(verb) = verb {
+            if !verbs.iter().any(|existing| existing == verb) {
+                verbs.push(verb.to_string());
+            }
+        }
+    }
+
+    verbs.sort_by_key(|verb| verb_rank(verb));
+    verbs
+}
+
+/// Fill `verbs` for every element from its raw pattern list.
+pub fn annotate_capabilities(snapshot: &mut Snapshot) {
+    for element in &mut snapshot.elements {
+        element.verbs = verbs_for(&element.control_type, &element.patterns);
+    }
+}
+
 /// Prune a snapshot in place to actionable, landmark, and informative nodes.
 ///
-/// Returns the number of nodes removed. When pruning is the only reason the
-/// payload differs, `truncated_by` becomes `actionable`; an already truncated
-/// snapshot keeps its original reason.
-pub fn apply_actionable(snapshot: &mut Snapshot) -> usize {
+/// `collapse` additionally removes single-child, non-landmark, non-actionable
+/// wrapper nodes and reparents their children. Returns the number of nodes
+/// removed. When pruning is the only reason the payload differs,
+/// `truncated_by` becomes `actionable`; an already truncated snapshot keeps
+/// its original reason.
+pub fn apply_actionable(snapshot: &mut Snapshot, collapse: bool) -> usize {
     let prune = prune_actionable(std::mem::take(&mut snapshot.elements));
-    snapshot.elements = prune.elements;
+    let mut elements = prune.elements;
+    let mut removed = prune.removed;
 
-    if prune.removed > 0 && !snapshot.truncated {
+    if collapse {
+        let collapsed = collapse_chains(elements);
+        elements = collapsed.elements;
+        removed += collapsed.removed;
+    }
+
+    snapshot.elements = elements;
+    annotate_capabilities(snapshot);
+
+    if removed > 0 && !snapshot.truncated {
         snapshot.truncated = true;
         snapshot.truncated_by = Some("actionable".to_string());
     }
 
-    prune.removed
+    removed
 }
 
 /// Pure actionable-tree post-processing over a preorder element list.
@@ -352,6 +443,8 @@ pub fn prune_actionable(elements: Vec<ElementRecord>) -> ActionablePrune {
             .parent
             .and_then(|parent| lineage.get(&parent).copied())
             .flatten();
+        let role = role_key(&element.control_type);
+        let verbs = verbs_for(&element.control_type, &element.patterns);
         let has_name = element
             .name
             .as_deref()
@@ -361,7 +454,7 @@ pub fn prune_actionable(elements: Vec<ElementRecord>) -> ActionablePrune {
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty());
 
-        if !keep_in_actionable(&element, has_name, has_value) {
+        if !keep_in_actionable(&role, &verbs, has_name, has_value) {
             removed += 1;
             lineage.insert(element.id, ancestor);
             continue;
@@ -375,10 +468,72 @@ pub fn prune_actionable(elements: Vec<ElementRecord>) -> ActionablePrune {
         record.id = new_id;
         record.parent = ancestor.map(|(id, _)| id);
         record.depth = depth;
+        record.verbs = verbs;
         kept.push(record);
     }
 
     ActionablePrune {
+        elements: kept,
+        removed,
+    }
+}
+
+/// Collapse single-child, non-landmark, non-actionable wrapper nodes.
+///
+/// A wrapper with one child adds a tree level without adding a place to act or
+/// a landmark to address, so its child is reparented to the nearest kept
+/// ancestor. Runs after [`prune_actionable`], so child counts reflect the
+/// already-pruned tree.
+pub fn collapse_chains(elements: Vec<ElementRecord>) -> ChainCollapse {
+    let counts = child_counts(&elements);
+    let mut kept: Vec<ElementRecord> = Vec::with_capacity(elements.len());
+    let mut lineage: HashMap<u32, Option<(u32, u32)>> = HashMap::new();
+    let mut removed = 0usize;
+
+    for element in elements {
+        let original_id = element.id;
+        let ancestor = element
+            .parent
+            .and_then(|parent| lineage.get(&parent).copied())
+            .flatten();
+        let role = role_key(&element.control_type);
+        let verbs = verbs_for(&element.control_type, &element.patterns);
+        let has_name = element
+            .name
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty());
+        let has_value = element
+            .value
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let is_wrapper =
+            element.parent.is_some() && counts.get(&original_id).copied().unwrap_or(0) == 1;
+        let collapsible = is_wrapper
+            && !element.sensitive
+            && !element.focusable
+            && !has_value
+            && !has_interactive_verb(&verbs)
+            && !is_actionable_role(&role)
+            && !is_landmark_role(&role, has_name);
+
+        if collapsible {
+            removed += 1;
+            lineage.insert(original_id, ancestor);
+            continue;
+        }
+
+        let new_id = kept.len() as u32;
+        let depth = ancestor.map(|(_, depth)| depth + 1).unwrap_or(0);
+        let mut record = element;
+        record.id = new_id;
+        record.parent = ancestor.map(|(id, _)| id);
+        record.depth = depth;
+        record.verbs = verbs;
+        kept.push(record);
+        lineage.insert(original_id, Some((new_id, depth)));
+    }
+
+    ChainCollapse {
         elements: kept,
         removed,
     }
@@ -391,34 +546,106 @@ pub struct ActionablePrune {
     pub removed: usize,
 }
 
-fn keep_in_actionable(element: &ElementRecord, has_name: bool, has_value: bool) -> bool {
-    let role = normalize_role(&element.control_type);
+/// Result of [`collapse_chains`].
+#[derive(Debug, Default)]
+pub struct ChainCollapse {
+    pub elements: Vec<ElementRecord>,
+    pub removed: usize,
+}
 
-    if is_actionable_role(&role, &element.patterns) {
+fn keep_in_actionable(role: &str, verbs: &[String], has_name: bool, has_value: bool) -> bool {
+    if has_interactive_verb(verbs) {
         return true;
     }
 
-    if is_landmark_role(&role, has_name) {
+    if is_actionable_role(role) {
         return true;
     }
 
-    if is_anonymous_container(&role) {
+    if is_landmark_role(role, has_name) {
+        return true;
+    }
+
+    if is_anonymous_container(role) {
         return false;
     }
 
     has_name || has_value
 }
 
-fn is_actionable_role(role: &str, patterns: &[String]) -> bool {
-    match role {
-        "button" | "push button" | "toggle button" | "check box" | "checkbox" | "radio button"
-        | "radiobutton" | "combo box" | "combobox" | "entry" | "text entry" | "edit"
-        | "text field" | "text box" | "tab" | "page tab" | "tree item" | "menu item" | "link"
-        | "hyperlink" | "slider" | "spin button" | "spinner" | "number spinner"
-        | "document text" => true,
-        "section" => is_clickable(patterns),
-        _ => false,
-    }
+fn is_text_role(role: &str) -> bool {
+    matches!(
+        role,
+        "edit"
+            | "entry"
+            | "textentry"
+            | "textfield"
+            | "textbox"
+            | "searchfield"
+            | "textarea"
+            | "combobox"
+    )
+}
+
+fn is_range_role(role: &str) -> bool {
+    matches!(
+        role,
+        "slider"
+            | "scrollbar"
+            | "spinbutton"
+            | "spinner"
+            | "numberspinner"
+            | "progressbar"
+            | "range"
+            | "dial"
+            | "scale"
+    )
+}
+
+fn has_interactive_verb(verbs: &[String]) -> bool {
+    verbs.iter().any(|verb| {
+        matches!(
+            verb.as_str(),
+            "invoke" | "toggle" | "select" | "expand" | "set_text" | "set_range"
+        )
+    })
+}
+
+fn is_actionable_role(role: &str) -> bool {
+    matches!(
+        role,
+        "button"
+            | "pushbutton"
+            | "togglebutton"
+            | "checkbox"
+            | "radiobutton"
+            | "combobox"
+            | "entry"
+            | "textentry"
+            | "edit"
+            | "textfield"
+            | "textbox"
+            | "searchfield"
+            | "tab"
+            | "pagetab"
+            | "tabitem"
+            | "treeitem"
+            | "menuitem"
+            | "link"
+            | "hyperlink"
+            | "slider"
+            | "spinbutton"
+            | "spinner"
+            | "numberspinner"
+            | "documenttext"
+            | "listitem"
+            | "dataitem"
+            | "cell"
+            | "gridcell"
+            | "option"
+            | "switch"
+            | "toggle"
+    )
 }
 
 fn is_landmark_role(role: &str, has_name: bool) -> bool {
@@ -427,42 +654,42 @@ fn is_landmark_role(role: &str, has_name: bool) -> bool {
         "window"
             | "frame"
             | "dialog"
-            | "menu bar"
+            | "menubar"
             | "toolbar"
-            | "tool bar"
             | "table"
             | "tree"
             | "list"
+            | "grid"
+            | "tablist"
+            | "treegrid"
+            | "document"
     ) || (role == "group" && has_name)
 }
 
 fn is_anonymous_container(role: &str) -> bool {
     matches!(
         role,
-        "panel" | "pane" | "filler" | "viewport" | "scroll pane" | "scrollpane" | "separator"
+        "panel" | "pane" | "filler" | "viewport" | "scrollpane" | "separator" | "generic"
     )
 }
 
-fn is_clickable(patterns: &[String]) -> bool {
-    patterns.iter().any(|pattern| {
-        let pattern = pattern.to_ascii_lowercase();
-        ["click", "invoke", "action", "press"]
-            .iter()
-            .any(|verb| pattern.contains(verb))
-    })
+fn child_counts(elements: &[ElementRecord]) -> HashMap<u32, usize> {
+    let mut counts = HashMap::new();
+
+    for element in elements {
+        if let Some(parent) = element.parent {
+            *counts.entry(parent).or_insert(0) += 1;
+        }
+    }
+
+    counts
 }
 
-fn normalize_role(role: &str) -> String {
-    role.chars()
-        .map(|character| match character {
-            '_' | '-' => ' ',
-            other => other,
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<String>>()
-        .join(" ")
+fn verb_rank(verb: &str) -> usize {
+    VERBS
+        .iter()
+        .position(|known| *known == verb)
+        .unwrap_or(usize::MAX)
 }
 
 fn common_prefix_len(left: &str, right: &str) -> usize {
@@ -734,7 +961,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(apply_actionable(&mut complete), 1);
+        assert_eq!(apply_actionable(&mut complete, false), 1);
         assert_eq!(complete.elements.len(), 2);
         assert!(complete.truncated);
         assert_eq!(complete.truncated_by.as_deref(), Some("actionable"));
@@ -749,7 +976,7 @@ mod tests {
             ..Default::default()
         };
 
-        apply_actionable(&mut partial);
+        apply_actionable(&mut partial, false);
         assert_eq!(partial.truncated_by.as_deref(), Some("max_elements"));
     }
 
@@ -812,5 +1039,100 @@ mod tests {
             value: value.map(str::to_string),
             ..Default::default()
         }
+    }
+    #[test]
+    fn verbs_normalize_across_backends() {
+        assert_eq!(
+            verbs_for("Button", &["Invoke".to_string()]),
+            vec!["invoke".to_string()]
+        );
+        assert_eq!(
+            verbs_for("push button", &["Action".to_string(), "click".to_string()]),
+            vec!["invoke".to_string()]
+        );
+        assert_eq!(
+            verbs_for("AXButton", &["AXPress".to_string()]),
+            vec!["invoke".to_string()]
+        );
+        assert_eq!(
+            verbs_for("Edit", &["Value".to_string()]),
+            vec!["set_text".to_string()]
+        );
+        assert_eq!(
+            verbs_for("Slider", &["Value".to_string()]),
+            vec!["set_range".to_string()]
+        );
+        assert_eq!(
+            verbs_for("AXSlider", &["AXIncrement".to_string()]),
+            vec!["set_range".to_string()]
+        );
+        assert!(verbs_for("Custom", &["Value".to_string()]).is_empty());
+        assert_eq!(
+            verbs_for("AXTextField", &["SetValue".to_string()]),
+            vec!["set_text".to_string()]
+        );
+        assert_eq!(
+            verbs_for("AXSlider", &["SetValue".to_string()]),
+            vec!["set_range".to_string()]
+        );
+        assert!(verbs_for("AXCheckBox", &["SetValue".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn pruning_matches_macos_roles_by_normalized_name() {
+        let elements = vec![
+            named(0, None, 0, "AXWindow", Some("Main")),
+            named(1, Some(0), 1, "AXButton", None),
+            named(2, Some(0), 1, "AXMenuItem", None),
+        ];
+
+        let pruned = prune_actionable(elements);
+
+        assert_eq!(pruned.removed, 0);
+        assert_eq!(pruned.elements.len(), 3);
+    }
+
+    #[test]
+    fn collapse_lifts_single_child_wrappers_but_keeps_landmarks() {
+        let elements = vec![
+            named(0, None, 0, "Window", Some("Main")),
+            named(1, Some(0), 1, "Pane", Some("Wrapper")),
+            named(2, Some(1), 2, "Group", None),
+            named(3, Some(2), 3, "Button", Some("Save")),
+        ];
+
+        let collapsed = collapse_chains(elements);
+
+        assert_eq!(collapsed.removed, 2);
+        let save = collapsed
+            .elements
+            .iter()
+            .find(|element| element.name.as_deref() == Some("Save"))
+            .expect("save button kept");
+        assert_eq!(save.parent, Some(0));
+        assert_eq!(save.depth, 1);
+    }
+
+    #[test]
+    fn collapse_keeps_focusable_and_value_bearing_wrappers() {
+        let mut focusable_wrapper = named(1, Some(0), 1, "Pane", None);
+        focusable_wrapper.focusable = true;
+        let mut value_wrapper = named(3, Some(0), 1, "Pane", None);
+        value_wrapper.value = Some("held".to_string());
+
+        let elements = vec![
+            named(0, None, 0, "Window", Some("Main")),
+            focusable_wrapper,
+            named(2, Some(1), 2, "Button", Some("Focusable Child")),
+            value_wrapper,
+            named(4, Some(3), 2, "Button", Some("Value Child")),
+        ];
+
+        let collapsed = collapse_chains(elements);
+
+        assert_eq!(collapsed.removed, 0);
+        assert_eq!(collapsed.elements.len(), 5);
+        assert_eq!(collapsed.elements[2].parent, Some(1));
+        assert_eq!(collapsed.elements[4].parent, Some(3));
     }
 }

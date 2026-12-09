@@ -14,7 +14,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from cecli.helpers.scheduler.db import SchedulerDB, get_db_path
+from cecli.helpers.scheduler.db import (
+    SchedulerDB,
+    derive_project_namespace,
+    get_db_path,
+)
 from cecli.helpers.scheduler.lock import JobLease
 from cecli.helpers.workflows.models import TaskConfig, WorkflowConfig
 
@@ -669,3 +673,73 @@ class TestMultiConnection:
         check = SchedulerDB(path)
         assert len(check._recent_runs("job")) == 1
         await check.close()
+
+
+class TestNamespace:
+    """Per-project namespacing of a shared scheduler DB."""
+
+    async def test_different_namespaces_isolate_definitions_and_leases(self, tmp_path):
+        path = db_path_for(tmp_path)
+        aaa = SchedulerDB(path, namespace="proj:aaa")
+        bbb = SchedulerDB(path, namespace="proj:bbb")
+        await aaa.initialize()
+        await bbb.initialize()
+
+        old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        await aaa.sync_definitions({"memory": make_wf("memory")}, now=old)
+        await bbb.sync_definitions({"memory": make_wf("memory")}, now=old)
+
+        assert [job["name"] for job in await aaa.list_jobs()] == ["memory"]
+        assert [job["name"] for job in await aaa.due_definitions()] == ["memory"]
+        assert [job["name"] for job in await bbb.due_definitions()] == ["memory"]
+
+        lease_a = await aaa.try_acquire("memory", "A", 30, SLOT)
+        lease_b = await bbb.try_acquire("memory", "B", 30, SLOT)
+
+        assert lease_a is not None and lease_a.name == "memory"
+        assert lease_b is not None and lease_b.name == "memory"
+        assert (await aaa.get_job("memory"))["name"] == "memory"
+
+        await aaa.sync_definitions({})
+
+        assert (await aaa.get_job("memory"))["enabled"] == 0
+        assert (await bbb.get_job("memory"))["enabled"] == 1
+
+        raw = sqlite3.connect(str(path))
+        stored = {row[0] for row in raw.execute("SELECT name FROM jobs")}
+        raw.close()
+
+        assert stored == {"proj:aaa::memory", "proj:bbb::memory"}
+        assert [run["name"] for run in await aaa.recent_runs()] == ["memory"]
+
+        await aaa.close()
+        await bbb.close()
+
+    async def test_same_namespace_shares_leases(self, tmp_path):
+        path = db_path_for(tmp_path)
+        first = SchedulerDB(path, namespace="proj:same")
+        await first.initialize()
+        await first.upsert_definition("memory", definition_hash="h1", next_run_value=SLOT)
+
+        second = SchedulerDB(path, namespace="proj:same")
+        await second.initialize()
+
+        lease = await first.try_acquire("memory", "A", 30, SLOT)
+
+        assert lease is not None and lease.name == "memory"
+        assert await second.try_acquire("memory", "B", 30, SLOT) is None
+        assert [run["name"] for run in await second.recent_runs()] == ["memory"]
+
+        await first.close()
+        await second.close()
+
+
+def test_derive_project_namespace_is_deterministic_and_distinct(tmp_path):
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+
+    assert derive_project_namespace(alpha) == derive_project_namespace(str(alpha))
+    assert derive_project_namespace(alpha) != derive_project_namespace(beta)
+    assert derive_project_namespace(alpha).startswith("proj:")
+    assert derive_project_namespace(None) is None
+    assert derive_project_namespace("") is None

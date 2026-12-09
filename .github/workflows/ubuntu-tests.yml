@@ -47,6 +47,7 @@ jobs:
           pytest-asyncio \
           pytest-env \
           pytest-mock \
+          aiohttp \
           -r requirements/requirements.in \
           -r requirements/requirements-help.in \
           ".[help]"

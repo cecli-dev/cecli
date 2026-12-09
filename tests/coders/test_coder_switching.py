@@ -35,6 +35,7 @@ class TestCoderSwitching(unittest.TestCase):
             mock_tool_registry.get_registered_tools.return_value = ["writefile"]
             mock_tool_registry.get_tool.return_value = MagicMock()
             mock_tool_registry.build_registry.return_value = None
+            mock_tool_registry.resolve_tool_filters.return_value = (set(), set())
 
             # 1. Start with an AgentCoder
             agent_coder = await Coder.create(
@@ -99,6 +100,7 @@ class TestCoderSwitching(unittest.TestCase):
             mock_tool_registry.get_registered_tools.return_value = ["writefile"]
             mock_tool_registry.get_tool.return_value = MagicMock()
             mock_tool_registry.build_registry.return_value = None
+            mock_tool_registry.resolve_tool_filters.return_value = (set(), set())
 
             coder = await Coder.create(
                 main_model=main_model,

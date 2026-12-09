@@ -18,6 +18,17 @@ METADATA_TEMPLATES = {
     HookType.END: {},
     HookType.ON_MESSAGE: {"timestamp": str},
     HookType.END_MESSAGE: {"timestamp": str},
-    HookType.PRE_TOOL: {"tool_name": str, "arg_string": str},
-    HookType.POST_TOOL: {"tool_name": str, "arg_string": str, "output": str},
+    HookType.PRE_TOOL: {
+        "tool_name": str,
+        "tool_name_normalized": str,
+        "tool_args": dict,
+        "arg_string": str,
+    },
+    HookType.POST_TOOL: {
+        "tool_name": str,
+        "tool_name_normalized": str,
+        "tool_args": dict,
+        "arg_string": str,
+        "output": str,
+    },
 }

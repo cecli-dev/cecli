@@ -76,12 +76,14 @@ class AgentCoder(Coder):
             "grep",
             "updatetodolist",
             "searchfacts",
+            "samplefacts",
         }
         self.write_tools = {
             "shell",
             "writefile",
             "undochange",
             "replacefacts",
+            "injectmemory",
         }
         self.edit_allowed = True
         self.max_tool_calls = 10000
@@ -101,7 +103,7 @@ class AgentCoder(Coder):
         self.current_tasks = []
         self.hot_reload_enabled = False
         self.tokens_calculated = False
-        self.skip_cli_confirmations = False
+        self.approvals_policy = None
         self.agent_finished = False
         init_metadata = kwargs.pop("init_metadata", {})
         self.agent_config = self._get_agent_config(config=init_metadata)
@@ -141,12 +143,12 @@ class AgentCoder(Coder):
 
         if not self._inherited_tools:
             # Populate per-instance tool and server filters from config
-            self.registered_tools["included"] = set(
-                map(str.lower, self.agent_config.get("tools_includelist", []))
+            included, excluded = ToolRegistry.resolve_tool_filters(
+                self.agent_config.get("tools_includelist", []),
+                self.agent_config.get("tools_excludelist", []),
             )
-            self.registered_tools["excluded"] = set(
-                map(str.lower, self.agent_config.get("tools_excludelist", []))
-            )
+            self.registered_tools["included"] = included
+            self.registered_tools["excluded"] = excluded
             self.registered_servers["included"] = set(
                 map(str.lower, self.agent_config.get("servers_includelist", []))
             )
@@ -176,6 +178,9 @@ class AgentCoder(Coder):
         Returns:
             dict: Agent configuration with defaults for missing values
         """
+        from cecli.helpers.approvals.agents import extract_agent_approval_policy
+        from cecli.helpers.approvals.config import ApprovalsPolicy
+
         config = config or {}
 
         # init_metadata provides agent-config directly, replacing args
@@ -219,16 +224,15 @@ class AgentCoder(Coder):
             config, "large_file_token_threshold", 8192
         )
         config["show_lint_errors"] = nested.getter(config, "show_lint_errors", False)
-        config["skip_cli_confirmations"] = nested.getter(
-            config, "skip_cli_confirmations", nested.getter(config, "yolo", [])
-        )
 
         config["command_timeout"] = nested.getter(config, "command_timeout", 30)
         config["allowed_commands"] = nested.getter(config, "allowed_commands", [])
         config["hot_reload"] = nested.getter(config, "hot_reload", False)
         config["diff_colors"] = nested.getter(config, "diff_colors", True)
         config["allow_nested_delegation"] = nested.getter(config, "allow_nested_delegation", False)
-        config["allow_orchestration"] = nested.getter(config, "allow_orchestration", True)
+        config["allow_scripting"] = bool(
+            nested.first_present(config, ["allow_scripting", "allow_orchestration"], True)
+        )
         config["max_sub_agents"] = nested.getter(config, "max_sub_agents", 30)
 
         if config["max_sub_agents"] == -1:
@@ -243,15 +247,11 @@ class AgentCoder(Coder):
             ["tools_excludelist", "tools_blacklist"],
             [
                 "manageextensions",
-                "gitbranch",
-                "gitdiff",
-                "gitlog",
-                "gitremote",
-                "gitshow",
-                "gitstatus",
                 "searchfacts",
                 "searchdocs",
                 "replacefacts",
+                "samplefacts",
+                "injectmemory",
             ],
         )
 
@@ -281,21 +281,34 @@ class AgentCoder(Coder):
                     "sub_agents",
                     "skills",
                     "servers",
+                    "memory_facts",
                 },
             )
         )
         config["exclude_context_blocks"] = set(nested.getter(config, "exclude_context_blocks", []))
 
-        if config["allow_orchestration"]:
+        if config["allow_scripting"]:
             config["include_context_blocks"].add("orchestration")
             config["exclude_context_blocks"].discard("orchestration")
         else:
             config["include_context_blocks"].discard("orchestration")
             config["exclude_context_blocks"].add("orchestration")
-            config["tools_excludelist"].append("orchestrate")
+            if "script" not in config["tools_excludelist"]:
+                config["tools_excludelist"].append("script")
+
+        base_policy = nested.getter(self, "args.approvals_policy")
+
+        if not isinstance(base_policy, ApprovalsPolicy):
+            io_policy = nested.getter(self, "io.approvals")
+            base_policy = io_policy if isinstance(io_policy, ApprovalsPolicy) else None
+
+        try:
+            self.approvals_policy = extract_agent_approval_policy(config, base_policy=base_policy)
+        except ValueError as exc:
+            self.start_up_errors.append(f"Invalid agent-config approvals: {exc}")
+            self.approvals_policy = base_policy
 
         self.large_file_token_threshold = config["large_file_token_threshold"]
-        self.skip_cli_confirmations = config["skip_cli_confirmations"]
         self.hot_reload_enabled = config["hot_reload"]
         self.allowed_context_blocks = config["include_context_blocks"]
 
@@ -936,7 +949,7 @@ class AgentCoder(Coder):
                 if not parsed_args_list and not args_string:
                     parsed_args_list.append({})
                 all_results_content = []
-                norm_tool_name = tool_name.lower()
+                norm_tool_name = ToolRegistry.normalize_tool_name(tool_name)
                 tasks = []
                 if norm_tool_name in ToolRegistry.get_registered_tools():
                     tool_module = ToolRegistry.get_tool(norm_tool_name)
@@ -1755,9 +1768,10 @@ class AgentCoder(Coder):
 
         result = "## Browser Automation\n\n"
         result += (
-            "`browser-harness` drives a real Chrome/Chromium browser. It reads the Python"
-            " program from stdin; cecli sets `BU_CDP_URL` automatically so it attaches to"
-            " a CDP browser:\n\n"
+            "`browser-harness` drives a real Chrome/Chromium browser"
+            " over the Chrome DevTools Protocol (CDP)."
+            " It reads the Python program from stdin;"
+            " Run `browser-harness --help` for more information.\n\n"
         )
         result += AgentCoder._browser_harness_example()
 
@@ -1808,7 +1822,8 @@ class AgentCoder(Coder):
         result = "## App Automation\n\n"
         result += (
             "`app-harness` drives native desktop apps through the accessibility tree."
-            " Read Python from stdin, snapshot the window, then act and verify.\n\n"
+            " Reads Python from stdin to script these interfaces."
+            " Run `app-harness --help` for more information. \n\n"
         )
         result += AgentCoder._app_harness_example()
 
@@ -1817,11 +1832,13 @@ class AgentCoder(Coder):
     @staticmethod
     def _app_harness_example():
         """Return an app-harness invocation for the shell that will run it."""
+        from cecli.helpers.app_harness.interop import is_wsl
 
         if platform.system() != "Windows":
+            host_flag = "--host windows " if platform.system() == "Linux" and is_wsl() else ""
             return (
                 "```bash\n"
-                "app-harness --window \"<title>\" - <<'PY'\n"
+                f"app-harness {host_flag}--window \"<title>\" - <<'PY'\n"
                 "print(windows())\n"
                 "PY\n"
                 "```"
@@ -1919,9 +1936,9 @@ class AgentCoder(Coder):
 
     def get_orchestration_context(self):
         """
-        Generate a context block for the Orchestrate tool if allowed.
+        Generate a context block for the Script tool if allowed.
 
-        Only returns content if ``allow_orchestration`` is enabled in the agent config.
+        Only returns content if ``allow_scripting`` is enabled in the agent config.
         """
 
         try:

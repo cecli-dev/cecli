@@ -571,7 +571,17 @@ def get_parser(default_config_files, git_root):
         ),
         default=None,
     )
-
+    group.add_argument(
+        "--approval-mode",
+        choices=["manual", "auto", "yolo"],
+        default=None,
+        help=(
+            "Approval mode: auto (default) skips routine prompts and guards risky "
+            "command categories (blocks by default; configurable via "
+            "security-config.approvals.behavior), manual asks for every confirmation, "
+            "yolo skips all confirmations and command checks (like --yes-always-commands)"
+        ),
+    )
     ##########
     group = parser.add_argument_group("Context Compaction")
     group.add_argument(
@@ -614,21 +624,6 @@ def get_parser(default_config_files, git_root):
     )
 
     ##########
-    group = parser.add_argument_group("Cache settings")
-    group.add_argument(
-        "--cache-prompts",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Enable caching of prompts (default: False)",
-    )
-    group.add_argument(
-        "--cache-keepalive-pings",
-        type=int,
-        default=0,
-        help="Number of times to ping at 5min intervals to keep prompt cache warm (default: 0)",
-    )
-
-    ##########
     group = parser.add_argument_group("Rate limiting")
     group.add_argument(
         "--tokens-per-minute",
@@ -651,10 +646,10 @@ def get_parser(default_config_files, git_root):
     group.add_argument(
         "--map-refresh",
         choices=["auto", "always", "files", "manual"],
-        default="auto",
+        default="files",
         help=(
             "Control how often the repo map is refreshed. Options: auto, always, files, manual"
-            " (default: auto)"
+            " (default: files)"
         ),
     )
     group.add_argument(
@@ -750,6 +745,12 @@ def get_parser(default_config_files, git_root):
         help="Enable/disable pretty, colorized output (default: True)",
     )
     group.add_argument(
+        "--markdown",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Render assistant output as markdown (default: False)",
+    )
+    group.add_argument(
         "--stream",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -783,8 +784,7 @@ def get_parser(default_config_files, git_root):
     )
     group.add_argument(
         "--assistant-output-color",
-        default="#0088ff",
-        help="Set the color for assistant output (default: #0088ff)",
+        help="Set the color for assistant output (default: terminal default)",
     )
     group.add_argument(
         "--show-speed",

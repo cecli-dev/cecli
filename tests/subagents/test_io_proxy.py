@@ -189,21 +189,21 @@ class TestIOProxy:
         assert target.some_attr == "value"
 
     @pytest.mark.asyncio
-    async def test_confirm_ask_auto_approves_unattended_coder(self):
-        """A ``skip_cli_confirmations`` coder auto-approves without touching the target.
+    async def test_confirm_ask_auto_approves_yolo_policy(self):
+        """A YOLO ``approvals_policy`` auto-approves without touching the target.
 
         Regression: unattended ``wf:``/``ws:`` workers used to forward the
         confirmation to the shared Textual IO and block on the input wake from a
         foreign event loop, freezing the interactive coder.
         """
+        from cecli.helpers.approvals import ApprovalMode, ApprovalsPolicy
         from cecli.helpers.io_proxy import IOProxy
 
         target = MagicMock()
         target.confirm_ask = AsyncMock(return_value=False)
 
         coder = MagicMock()
-        coder.uuid = "test-uuid"
-        coder.skip_cli_confirmations = True
+        coder.approvals_policy = ApprovalsPolicy(mode=ApprovalMode.YOLO)
 
         proxy = IOProxy(target, coder)
         result = await proxy.confirm_ask("Run tools?")
@@ -221,7 +221,7 @@ class TestIOProxy:
 
         coder = MagicMock()
         coder.uuid = "test-uuid"
-        coder.skip_cli_confirmations = False
+        coder.approvals_policy = None
 
         proxy = IOProxy(target, coder)
         result = await proxy.confirm_ask("Run tools?")
@@ -267,7 +267,7 @@ def _non_tui_proxy(coder_uuid, prompt_session=None):
     target = _NonTuiIO(prompt_session)
     coder = MagicMock()
     coder.uuid = coder_uuid
-    coder.skip_cli_confirmations = False
+    coder.approvals_policy = None
     return IOProxy(target, coder), target
 
 
@@ -431,13 +431,14 @@ class TestIOProxyNonTuiQueue:
     @pytest.mark.asyncio
     async def test_unattended_coder_does_not_consume_queued_confirmation(self):
         from cecli.helpers import queues
+        from cecli.helpers.approvals import ApprovalMode, ApprovalsPolicy
         from cecli.helpers.io_proxy import IOProxy
 
         coder_uuid = "non-tui-unattended"
         target = _NonTuiIO()
         coder = MagicMock()
         coder.uuid = coder_uuid
-        coder.skip_cli_confirmations = True
+        coder.approvals_policy = ApprovalsPolicy(mode=ApprovalMode.YOLO)
         proxy = IOProxy(target, coder)
         try:
             queues.push_coder_input(coder_uuid, {"confirmed": False})
@@ -467,3 +468,92 @@ class TestIOProxyNonTuiQueue:
         finally:
             task.cancel()
             queues.unregister_coder_queue(coder_uuid)
+
+
+class TestIOProxyApprovals:
+    """Tests for per-coder approval policy handling in IOProxy."""
+
+    def test_approvals_property_prefers_coder_policy(self):
+        from cecli.helpers.approvals import ApprovalMode, parse_policy
+        from cecli.helpers.io_proxy import IOProxy
+
+        target = MagicMock()
+        target.approvals = parse_policy({"approvals": {"mode": "auto"}})
+        coder = MagicMock()
+        coder.uuid = "approvals-property"
+        coder.approvals_policy = parse_policy({"approvals": {"mode": "manual"}})
+
+        proxy = IOProxy(target, coder)
+
+        assert proxy.approvals.mode is ApprovalMode.MANUAL
+
+    def test_approvals_property_falls_back_to_target(self):
+        from cecli.helpers.io_proxy import IOProxy
+
+        target = MagicMock()
+        target.approvals = object()
+        coder = MagicMock()
+        coder.uuid = "approvals-fallback"
+        coder.approvals_policy = None
+
+        proxy = IOProxy(target, coder)
+
+        assert proxy.approvals is target.approvals
+
+    @pytest.mark.asyncio
+    async def test_confirm_ask_yolo_policy_does_not_touch_target(self):
+        from cecli.helpers.approvals import ApprovalMode, ApprovalsPolicy
+        from cecli.helpers.io_proxy import IOProxy
+
+        target = MagicMock()
+        target.confirm_ask = AsyncMock(return_value=False)
+        coder = MagicMock()
+        coder.uuid = "approvals-yolo"
+        coder.approvals_policy = ApprovalsPolicy(mode=ApprovalMode.YOLO)
+
+        proxy = IOProxy(target, coder)
+
+        assert await proxy.confirm_ask("Proceed?") is True
+        target.confirm_ask.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_confirm_ask_forwards_coder_manual_policy_over_shared_auto(self):
+        from cecli.helpers.approvals import ApprovalMode, parse_policy
+        from cecli.helpers.io_proxy import IOProxy
+
+        target = MagicMock()
+        target.approvals = parse_policy({"approvals": {"mode": "auto"}})
+        target.confirm_ask = AsyncMock(return_value=False)
+        coder = MagicMock()
+        coder.uuid = "approvals-manual"
+        coder.approvals_policy = parse_policy({"approvals": {"mode": "manual"}})
+        proxy = IOProxy(target, coder)
+        result = await proxy.confirm_ask("Proceed?")
+
+        assert result is False
+        assert coder.approvals_policy.mode is ApprovalMode.MANUAL
+        target.confirm_ask.assert_awaited_once_with(
+            "Proceed?", approvals=coder.approvals_policy, coder_uuid="approvals-manual"
+        )
+
+    @pytest.mark.asyncio
+    async def test_confirm_ask_forwards_coder_auto_policy_over_shared_manual(self):
+        from cecli.helpers.approvals import ApprovalMode, parse_policy
+        from cecli.helpers.io_proxy import IOProxy
+
+        target = MagicMock()
+        target.approvals = parse_policy({"approvals": {"mode": "manual"}})
+        target.confirm_ask = AsyncMock(return_value=True)
+        coder = MagicMock()
+        coder.uuid = "approvals-auto"
+        coder.approvals_policy = parse_policy({"approvals": {"mode": "auto"}})
+
+        proxy = IOProxy(target, coder)
+
+        result = await proxy.confirm_ask("Proceed?")
+
+        assert result is True
+        assert coder.approvals_policy.mode is ApprovalMode.AUTO
+        target.confirm_ask.assert_awaited_once_with(
+            "Proceed?", approvals=coder.approvals_policy, coder_uuid="approvals-auto"
+        )

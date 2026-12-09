@@ -655,7 +655,7 @@ class Tool(BaseTool):
         "type": "function",
         "function": {
             "name": "Grep",
-            "description": "Search for patterns in files. Supports multiple search operations.",
+            "description": "Batch search for patterns in files.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -664,82 +664,51 @@ class Tool(BaseTool):
                         "items": {
                             "type": "object",
                             "properties": {
-                                "pattern": {
-                                    "type": "string",
-                                    "description": "The pattern to search for.",
-                                },
+                                "pattern": {"type": "string"},
                                 "file_glob": {
                                     "type": "string",
                                     "default": "*",
                                     "description": (
-                                        "Glob pattern(s) for files to search. "
-                                        "Comma-separated lists are supported; use ** for "
-                                        "recursive matches and ! for ripgrep negation."
+                                        "Comma-separated globs (** recursive, ! negate)."
                                     ),
                                 },
-                                "directory": {
-                                    "type": "string",
-                                    "default": ".",
-                                    "description": "Directory to search in.",
-                                },
+                                "directory": {"type": "string", "default": "."},
                                 "use_regex": {
                                     "type": "boolean",
                                     "description": (
-                                        "Whether to use regex search or literal text. "
-                                        "Omit to auto-detect from the pattern and retry "
-                                        "the other interpretation when one finds nothing."
+                                        "Regex vs literal; omit to auto-detect with fallback."
                                     ),
                                 },
-                                "case_insensitive": {
-                                    "type": "boolean",
-                                    "default": True,
-                                    "description": (
-                                        "Whether to perform a case-insensitive search "
-                                        "(default true)."
-                                    ),
-                                },
+                                "case_insensitive": {"type": "boolean", "default": True},
                                 "mode": {
                                     "type": "string",
                                     "enum": ["files", "matches"],
                                     "default": "matches",
                                     "description": (
-                                        "Output detail: 'files' lists paths and counts only, "
-                                        "'matches' adds match lines (default). Set "
-                                        "context_before/context_after to include surroundings."
+                                        "'files': paths/counts only; 'matches': include lines."
                                     ),
                                 },
                                 "count": {
                                     "type": "boolean",
                                     "default": True,
                                     "description": (
-                                        "Whether to run a fast count pass for exact "
-                                        "totals. When false, per-file totals are capped "
-                                        f"at {MAX_LINE_NUMBERS} and may be approximate."
+                                        f"Exact counts; false caps at {MAX_LINE_NUMBERS} (approx)."
                                     ),
                                 },
                                 "context_before": {
                                     "type": "integer",
                                     "default": 0,
-                                    "description": (
-                                        "Number of context lines to show before each "
-                                        f"match. Max {MAX_CONTEXT_LINES}; larger values "
-                                        "are clamped with a warning."
-                                    ),
+                                    "description": f"Max {MAX_CONTEXT_LINES}.",
                                 },
                                 "context_after": {
                                     "type": "integer",
                                     "default": 0,
-                                    "description": (
-                                        "Number of context lines to show after each "
-                                        f"match. Max {MAX_CONTEXT_LINES}; larger values "
-                                        "are clamped with a warning."
-                                    ),
+                                    "description": f"Max {MAX_CONTEXT_LINES}.",
                                 },
                             },
                             "required": ["pattern"],
                         },
-                        "description": "Array of search operations to perform.",
-                    }
+                    },
                 },
                 "required": ["searches"],
             },

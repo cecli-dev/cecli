@@ -30,6 +30,7 @@ def isolated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.chdir(repo)
+    monkeypatch.setattr("cecli.helpers.workflows.config._entries_from_defaults", lambda: [])
 
     return {"home": home, "repo": repo, "wdir": home / ".cecli" / "workflows"}
 

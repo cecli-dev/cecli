@@ -116,6 +116,7 @@ class TerminalSession:
         self._write_lock: asyncio.Lock | None = None
         self._exit_sent = False
         self._closed = False
+        self._reap_task: asyncio.Task[Any] | None = None
 
     @property
     def running(self) -> bool:
@@ -133,7 +134,14 @@ class TerminalSession:
         import pty
 
         master_fd, slave_fd = pty.openpty()
-        _set_winsize(slave_fd, self.cols, self.rows)
+        try:
+            _set_winsize(slave_fd, self.cols, self.rows)
+        except OSError as err:
+            os.close(master_fd)
+            os.close(slave_fd)
+            self.error = str(err)
+            raise TerminalError(500, f"could not size terminal: {err}") from err
+
         env = dict(os.environ)
         env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor"})
         try:
@@ -284,9 +292,41 @@ class TerminalSession:
         code = process.poll() if process is not None else None
         self.exit_code = code
         self.ended_at = self.ended_at or time.time()
-        if not self._exit_sent:
-            self._exit_sent = True
-            self._publish("exit", self.exit_code)
+        if code is None and process is not None:
+            self._schedule_reap(process)
+            return
+        self._publish_exit()
+
+    async def _reap_process(self, process: subprocess.Popen[Any]) -> None:
+        """Wait briefly for a process that outlived its PTY, then report its code."""
+        try:
+            code = await asyncio.to_thread(process.wait, SHUTDOWN_TIMEOUT)
+        except (subprocess.TimeoutExpired, OSError):
+            if self.exit_code is None:
+                self.exit_code = -1
+                self._publish_exit()
+            return
+        if self.exit_code is None:
+            self.exit_code = code
+            self._publish_exit()
+
+    def _schedule_reap(self, process: subprocess.Popen[Any]) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        task = self._reap_task
+        if task is not None and not task.done():
+            return
+        try:
+            self._reap_task = loop.create_task(self._reap_process(process))
+        except RuntimeError:
+            self._reap_task = None
+
+    def _publish_exit(self) -> None:
+        if self._exit_sent:
+            return
+        self._exit_sent = True
+        self._publish("exit", self.exit_code)
 
     def _drain_master(self) -> None:
         """Flush bytes still queued in the PTY before the fd closes."""
@@ -615,6 +655,7 @@ class TerminalManager:
         self._terminals: dict[str, TerminalSession] = {}
         self._latest: dict[str, str] = {}
         self._generation: dict[str, int] = {}
+        self._stop_tasks: set[asyncio.Task[Any]] = set()
 
     def available(self) -> bool:
         if not self.enabled:
@@ -710,13 +751,15 @@ class TerminalManager:
             await session.stop()
 
     async def close(self, bridge_id: str) -> None:
-        session = self.get(bridge_id)
-        if session is None:
-            return
-        self._terminals.pop(session.id, None)
-        if session.id is not None and self._latest.get(str(bridge_id)) == session.id:
-            self._latest.pop(str(bridge_id), None)
-        await session.stop()
+        bridge_key = str(bridge_id)
+        sessions = [
+            session for session in self._terminals.values() if str(session.bridge_id) == bridge_key
+        ]
+        self._latest.pop(bridge_key, None)
+        self._generation.pop(bridge_key, None)
+        for session in sessions:
+            self._terminals.pop(session.id, None)
+        await asyncio.gather(*(session.stop() for session in sessions), return_exceptions=True)
 
     async def close_by_id(self, terminal_id: str) -> bool:
         session = self.get_by_id(terminal_id)
@@ -737,22 +780,52 @@ class TerminalManager:
 
     async def reap(self, now: float | None = None) -> list[str]:
         """Drop exited terminals older than ``exited_ttl`` and return their ids."""
-        return self._drop_expired(now)
+        sessions = self._expired_sessions(now)
+        for session in sessions:
+            await session.stop()
+        return self._drop_sessions(sessions)
 
     def _drop_expired(self, now: float | None = None) -> list[str]:
+        sessions = self._expired_sessions(now)
+        for session in sessions:
+            self._reap_session(session)
+        return self._drop_sessions(sessions)
+
+    def _expired_sessions(self, now: float | None = None) -> list[TerminalSession]:
         moment = time.time() if now is None else now
+        return [
+            session
+            for session in self._terminals.values()
+            if session.ended_at is not None and moment - session.ended_at >= self.exited_ttl
+        ]
+
+    def _drop_sessions(self, sessions: list[TerminalSession]) -> list[str]:
         dropped = []
-        for terminal_id, session in list(self._terminals.items()):
-            if session.ended_at is None:
-                continue
-            if moment - session.ended_at < self.exited_ttl:
-                continue
-            dropped.append(terminal_id)
+        for session in sessions:
+            terminal_id = str(session.id)
             self._terminals.pop(terminal_id, None)
             bridge_key = str(session.bridge_id)
             if self._latest.get(bridge_key) == terminal_id:
                 self._latest.pop(bridge_key, None)
+            dropped.append(terminal_id)
         return dropped
+
+    def _reap_session(self, session: TerminalSession) -> None:
+        process = session.process
+        if process is None:
+            return
+        if process.poll() is None:
+            try:
+                task = asyncio.get_running_loop().create_task(session.stop())
+            except RuntimeError:
+                return
+            self._stop_tasks.add(task)
+            task.add_done_callback(self._stop_tasks.discard)
+            return
+        try:
+            process.wait(timeout=0)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
     async def shutdown(self) -> None:
         sessions = list(self._terminals.values())

@@ -23,10 +23,8 @@ class Tool(BaseTool):
         "function": {
             "name": "ManageResources",
             "description": (
-                "Manage files, skills, and MCP servers in the chat context:"
-                " add, read_only, create, remove files;"
-                " view up to 3 pages of command output with paging;"
-                " load/remove skills and load/remove MCP servers."
+                "Manage context files (add/read_only/create/remove), skills, "
+                "MCP servers, and paged Shell output."
             ),
             "parameters": {
                 "type": "object",
@@ -34,71 +32,36 @@ class Tool(BaseTool):
                     "add": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "List of file paths to add to context/view imge files.",
+                        "description": "File paths to add (or view images).",
                     },
-                    "read_only": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of file paths to add as read-only.",
-                    },
-                    "create": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of file paths to create.",
-                    },
-                    "remove": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of file paths to remove from context.",
-                    },
-                    "load_skill": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of skill names to load.",
-                    },
-                    "remove_skill": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of skill names to remove.",
-                    },
+                    "read_only": {"type": "array", "items": {"type": "string"}},
+                    "create": {"type": "array", "items": {"type": "string"}},
+                    "remove": {"type": "array", "items": {"type": "string"}},
+                    "load_skill": {"type": "array", "items": {"type": "string"}},
+                    "remove_skill": {"type": "array", "items": {"type": "string"}},
                     "load_mcp": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": (
-                            "List of MCP server names to load. Use '*' to load all enabled servers."
-                        ),
+                        "description": "Server names ('*'=all enabled).",
                     },
                     "remove_mcp": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": (
-                            "List of MCP server names to remove. Use '*' to remove all connected servers."
-                        ),
+                        "description": "Server names ('*'=all connected).",
                     },
                     "actions": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["list_mcp_servers"]},
-                        "description": (
-                            "List of action operations to perform. "
-                            'Possible values: "list_mcp_servers" to list MCP servers.'
-                        ),
                     },
                     "paging": {
                         "type": "array",
-                        "description": (
-                            "View 1-3 saved command output pages. "
-                            'Format: [{"target": "<command key>", "page": 1}]. '
-                            "Pages are 1-indexed."
-                        ),
+                        "description": "Read 1-3 saved Shell output pages (1-indexed).",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "target": {
                                     "type": "string",
-                                    "description": (
-                                        "Command key returned by Shell (e.g., bg_1_1234), "
-                                        "matching ^bg_[0-9]+_[0-9]+$."
-                                    ),
+                                    "description": r"Shell key (^bg_\d+_\d+$).",
                                 },
                                 "page": {"type": "integer", "minimum": 1},
                             },
@@ -108,7 +71,6 @@ class Tool(BaseTool):
                     },
                 },
                 "additionalProperties": False,
-                "required": [],
             },
         },
     }

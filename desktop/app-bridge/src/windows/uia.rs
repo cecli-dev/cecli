@@ -48,9 +48,9 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Element,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
     UIA_ControlTypePropertyId, UIA_GridPatternId, UIA_IsEnabledPropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
-    UIA_RuntimeIdPropertyId, UIA_ScrollPatternId, UIA_TextPatternId, UIA_ValuePatternId,
-    UIA_PATTERN_ID,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_NamePropertyId, UIA_RuntimeIdPropertyId, UIA_ScrollPatternId, UIA_TextPatternId,
+    UIA_ValuePatternId, UIA_PATTERN_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
@@ -98,8 +98,14 @@ pub fn snapshot_with_cache(
     let session = Arc::new(UiaSession::new()?);
 
     let target = window.clone();
-    let snapshot =
+    let mut snapshot =
         session.run(move |worker| worker.take_snapshot(&target, max_depth, max_elements))?;
+
+    if request.actionable || request.collapse {
+        crate::observe::apply_actionable(&mut snapshot, request.collapse);
+    }
+
+    crate::observe::annotate_capabilities(&mut snapshot);
     let cache = UiaSnapshotCache::new(Arc::clone(&session), window.clone(), &snapshot.elements);
 
     Ok(SnapshotOutcome { snapshot, cache })
@@ -711,6 +717,7 @@ fn create_cache_request(
         UIA_ClassNamePropertyId,
         UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId,
+        UIA_IsKeyboardFocusablePropertyId,
         UIA_BoundingRectanglePropertyId,
         UIA_IsPasswordPropertyId,
         UIA_RuntimeIdPropertyId,
@@ -759,6 +766,9 @@ fn seed_from_element(
         .ok()
         .and_then(bounds_from_rect);
     seed.patterns = pattern_names(element);
+    seed.focusable = unsafe { element.CachedIsKeyboardFocusable() }
+        .map(|value| value.as_bool())
+        .unwrap_or(false);
     seed.scroll = read_scroll(element);
     seed.sensitive = sensitive;
 
@@ -1033,6 +1043,8 @@ fn to_record(node: element::ElementNode) -> ElementRecord {
             height: bounds.height,
         }),
         patterns: node.patterns,
+        verbs: Vec::new(),
+        focusable: node.focusable,
         sensitive: node.sensitive,
         path: None,
         scroll: node.scroll.map(|scroll| ScrollState {

@@ -36,13 +36,19 @@ class SchedulerService:
         *,
         tick_seconds: float = 60.0,
         db: Any = None,
+        namespace: Optional[str] = None,
         catch_up: bool = True,
         max_catchup: int = 1,
     ) -> None:
         if db is None:
-            from cecli.helpers.scheduler.db import SchedulerDB
+            from cecli.helpers.scheduler.db import SchedulerDB, derive_project_namespace
 
-            db = SchedulerDB()
+            resolved_ns = (
+                namespace
+                if namespace is not None
+                else derive_project_namespace(getattr(coder, "root", None))
+            )
+            db = SchedulerDB(namespace=resolved_ns)
 
         self.coder = coder
         self.io = io

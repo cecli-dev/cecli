@@ -55,6 +55,26 @@ class ConfStoreTest(unittest.TestCase):
         self.assertEqual(store.workspaces(), [])
         self.assertEqual(store.model(), "openai/gpt-5")
 
+    def test_ensure_files_creates_missing_configs(self) -> None:
+        self.global_path.unlink()
+
+        store = self.store()
+        store.ensure_files()
+
+        self.assertEqual(yaml.safe_load(self.global_path.read_text(encoding="utf-8")), {})
+        self.assertEqual(yaml.safe_load(self.desktop_path.read_text(encoding="utf-8")), {})
+
+    def test_ensure_files_preserves_existing_configs(self) -> None:
+        self.desktop_path.write_text("theme: dark\n", encoding="utf-8")
+
+        self.store().ensure_files()
+
+        self.assertEqual(
+            self.global_path.read_text(encoding="utf-8"),
+            "model: openai/gpt-5\nunrelated: 7\n",
+        )
+        self.assertEqual(self.desktop_path.read_text(encoding="utf-8"), "theme: dark\n")
+
     def test_add_and_remove_workspace_preserves_other_keys(self) -> None:
         self.project_path.parent.mkdir(parents=True, exist_ok=True)
         self.desktop_path.write_text("theme: dark\ndesktop:\n  extra: true\n", encoding="utf-8")

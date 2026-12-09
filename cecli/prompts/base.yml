@@ -107,18 +107,18 @@ compaction_prompt: |
 
 observation_prompt: |
   ---
-  Review the current conversation stream and extract an 
-  event-based log of key decisions, tool outputs, and user requests.
+  Review the current conversation stream and extract an
+  event-based log of key decisions, tool outputs, user requests, and failures.
   Focus on "what happened" rather than a narrative summary.
   Use a bulleted list of concise, factual statements.
-  Document the sequence of **outcomes and milestones** reached. 
+  Document the sequence of **outcomes, milestones, and failure conditions / dead ends** reached (including root causes and what did not work).
   Do not describe or focus on what you need to do. Focus on what you have already done.
   Do not describe tool syntax; describe what was learned or changed in one sentence per bullet.
   Do not call any tools in your response. Just generate your summary.
 
 reflection_prompt: |
   ---
-  Condense this observation log into a consolidated set of key historical facts. 
+  Condense this observation log into a consolidated set of key historical facts, including durable lessons learned and failure conditions / pitfalls to avoid.
   Additionally, explicitly state the CURRENT GOALS and NEXT STEPS based on the history.
   Do not call any tools in your response. Just generate your summary.
 
@@ -127,6 +127,9 @@ reflection_prompt: |
   - [fact 1]
   - [fact 2]
   - [fact 3]
+
+  FAILURES / PITFALLS:
+  - [failure condition or dead end and why it happened, if any]
 
   STATUS:
   - Goal: [current goal]

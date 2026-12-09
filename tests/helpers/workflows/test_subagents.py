@@ -2,6 +2,7 @@
 
 import pytest
 
+from cecli.helpers.agents.config import SubAgentConfig
 from cecli.helpers.agents.service import AgentService
 from cecli.helpers.workflows import subagents as wf_subagents
 from cecli.helpers.workflows.models import TaskConfig, WorkflowConfig
@@ -83,21 +84,30 @@ def test_metadata_mapping(tmp_path, monkeypatch):
     assert agent_config["skills_includelist"] == []
     # servers are normalized to lowercase (MCP server names are lowercase)
     assert agent_config["servers_includelist"] == ["gitlab", "myserver"]
-    # unattended runs must never block on an interactive confirm
-    assert agent_config["skip_cli_confirmations"] is True
+    # unattended runs default to auto + block (never prompt interactively)
+    assert agent_config["approvals"] == {"mode": "auto", "behavior": "block"}
     # ...and stay out of the parent's context: workflow runs are detached
     assert agent_config["detached"] is True
-    assert agent_config["skip_cli_confirmations"] is True
 
     assert cfg.metadata["root"] == str(root.expanduser().resolve())
     assert cfg.metadata["description"] == "Workflow sub-agent for 'check-pipeline'"
 
 
-def test_skip_cli_confirmations_forced_even_without_skills_or_servers():
+def test_auto_block_approval_defaulted_even_without_skills_or_servers():
     register_workflow_subagents([_wf()])
     cfg = AgentService.get_registry()["wf:check-pipeline"]
-    assert cfg.metadata["agent-config"]["skip_cli_confirmations"] is True
+    assert cfg.metadata["agent-config"]["approvals"] == {"mode": "auto", "behavior": "block"}
     assert cfg.metadata["agent-config"]["detached"] is True
+
+
+def test_base_agent_yolo_approval_preserved():
+    AgentService._global_registry["yolo-worker"] = SubAgentConfig(
+        name="yolo-worker",
+        metadata={"agent-config": {"approvals": {"mode": "yolo"}}},
+    )
+    register_workflow_subagents([_wf(base_agent="yolo-worker")])
+    cfg = AgentService.get_registry()["wf:check-pipeline"]
+    assert cfg.metadata["agent-config"]["approvals"]["mode"] == "yolo"
 
 
 # ---------------------------------------------------------------- case 11 --
@@ -181,7 +191,7 @@ def test_workflow_metadata_overrides_subagent_config():
     agent_config = cfg.metadata["agent-config"]
     assert agent_config["skills_init"] == ["meta-skill"]
     assert agent_config["servers_includelist"] == ["gitlab"]
-    assert agent_config["skip_cli_confirmations"] is True
+    assert agent_config["approvals"] == {"mode": "auto", "behavior": "block"}
     assert agent_config["detached"] is True
 
 

@@ -263,7 +263,7 @@ class InputArea(TextArea):
         if self.app.is_key_for("cancel", event.key) and not self.selected_text:
             # Check for selected text in the output first (SelectableRichLog)
             selected = self.app.get_selected_log_text()
-            if selected:
+            if selected is not None:
                 self.app.copy_to_clipboard(selected)
                 event.stop()
                 event.prevent_default()
@@ -276,7 +276,7 @@ class InputArea(TextArea):
 
             self.app.clear_selected_log_text()
             return
-        else:
+        elif not _is_modifier_only_key(event.key):
             self.app.clear_selected_log_text()
 
         if self.app.is_key_for("submit", event.key):
@@ -439,3 +439,38 @@ class InputArea(TextArea):
         except (ValueError, IndexError, AttributeError):
             pass
         super()._refresh_size()
+
+
+_MODIFIER_ONLY_KEYS = frozenset(
+    {
+        "left_shift",
+        "right_shift",
+        "shift",
+        "left_control",
+        "right_control",
+        "ctrl",
+        "control",
+        "left_alt",
+        "right_alt",
+        "alt",
+        "left_super",
+        "right_super",
+        "super",
+        "left_hyper",
+        "right_hyper",
+        "hyper",
+        "left_meta",
+        "right_meta",
+        "meta",
+        "iso_level3_shift",
+        "iso_level5_shift",
+        "caps_lock",
+        "num_lock",
+        "scroll_lock",
+    }
+)
+
+
+def _is_modifier_only_key(key: str) -> bool:
+    """Return True for standalone modifier/lock keys reported by Kitty protocol."""
+    return key in _MODIFIER_ONLY_KEYS

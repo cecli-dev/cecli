@@ -154,6 +154,7 @@ def apply_agent_override(agent_config: Any, override: Any) -> Dict[str, Any]:
         A new mapping; list-valued keys are concatenated and de-duplicated by
         ``config_utils.deep_merge``.
     """
+    from cecli.helpers.approvals.agents import merge_agent_approvals_config
     from cecli.helpers.config_utils import deep_merge
 
     base = dict(agent_config) if isinstance(agent_config, dict) else {}
@@ -161,7 +162,19 @@ def apply_agent_override(agent_config: Any, override: Any) -> Dict[str, Any]:
     if not isinstance(override, dict) or not override:
         return base
 
-    return deep_merge(base, override)
+    try:
+        merged_approvals = merge_agent_approvals_config(base, override)
+    except ValueError:
+        return deep_merge(base, override)
+
+    merged = deep_merge(base, override)
+    merged.pop("yolo", None)
+    merged.pop("skip_cli_confirmations", None)
+
+    if merged_approvals:
+        merged["approvals"] = merged_approvals
+
+    return merged
 
 
 def apply_hooks_override(hooks: Any, override: Any) -> Dict[str, Any]:

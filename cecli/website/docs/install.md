@@ -97,15 +97,7 @@ model: <model of your choice>
 agent: true
 auto-commits: true
 auto-save: true
-cache-prompts: true
 check-update: true
-enable-context-compaction: true
-context-compaction-max-tokens: 0.8
-show-model-warnings: true
-
-agent-config:
-  large_file_token_threshold: 8192
-  skip_cli_confirmations: false
 
 mcp-servers:
   mcpServers:

@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -599,3 +600,19 @@ def test_refresh_file_list_updates_autocomplete_and_file_list(tui_instance):
 
     input_area.update_autocomplete_data.assert_called_once_with(["a.py", "b.py"], ["/add"])
     file_list.update_files.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "markdown_arg,expected",
+    [
+        (False, False),
+        (True, True),
+        (None, False),
+    ],
+)
+def test_render_markdown_uses_top_level_markdown_arg(tui_instance, markdown_arg, expected):
+    """TUI.render_markdown follows the top-level markdown arg and ignores tui_config."""
+    tui_instance.args = SimpleNamespace(markdown=markdown_arg)
+    tui_instance.tui_config = {"other": {"render_markdown": True}}
+
+    assert tui_instance.render_markdown is expected

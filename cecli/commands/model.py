@@ -50,7 +50,6 @@ class ModelCommand(BaseCommand):
             kwargs["main_model"] = model
             kwargs["edit_format"] = new_edit_format
             kwargs["suggest_shell_commands"] = False
-            kwargs["num_cache_warming_pings"] = 0
             kwargs["summarize_from_coder"] = False
             kwargs["done_messages"] = []
             kwargs["cur_messages"] = []

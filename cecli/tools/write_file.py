@@ -64,28 +64,16 @@ class Tool(BaseTool):
         "function": {
             "name": "WriteFile",
             "description": (
-                "Edit lines in one or more files by targeting lines with their virtual identifiers "
-                "(as returned by ReadFile); batch across files in one call. "
-                "'replace' swaps the range, 'delete' removes it, "
-                "'insert' adds text before/after the target line, and "
-                "'create' writes a new file with 'text' (fails if it already exists).\n"
-                "\n"
-                "start_line and end_line are inclusive; each is one single-line anchor:\n"
-                f"- unique lines (prefixed with '{UNIQUE_HASH_DELIMITER}') by exact text, "
-                "or duplicate lines by their hashed prefix "
-                f"'{HASH_DELIMITER}WecX{HASH_DELIMITER}' (text after it ignored)\n"
-                "- '@L<n>' (1-based; '@L0' = top)\n"
-                "- 'text @L<n>', 'text @A{{regex}}' (anchor text required; after regex hit), "
-                "or 'text @B{{regex}}' (before it); bare '@A'/'@B' is rejected\n"
-                "- '@C<n>', '@P<n>', and '@N<n>' are ReadFile-only range markers; "
-                "WriteFile rejects them (use '@L<n>' or a content ID instead)\n"
-                "\n"
-                "Ambiguous text fails. '@000' = empty/top; '000@' = EOF. "
-                "Use '@000' for both start_line and end_line to prepend. "
-                "Use '000@' for both start_line and end_line to append at end of file. "
-                "end_line resolves nearest start_line. "
-                "Edits apply bottom-to-top; overlaps merge or reject. "
-                "Re-read before reusing IDs (they encode position)."
+                "Batch line edits across files using ReadFile virtual identifiers.\n"
+                "Single-line inclusive anchors (start_line/end_line):\n"
+                f"- unique ('{UNIQUE_HASH_DELIMITER}'): exact text; duplicate: hashed prefix "
+                f"'{HASH_DELIMITER}WecX{HASH_DELIMITER}' (trailing text ignored)\n"
+                "- '@L<n>' (1-based; '@L0'=top), 'text @L<n>', 'text @A{{regex}}' (after), "
+                "'text @B{{regex}}' (before); bare '@A'/'@B' is rejected; "
+                "@C<n>/@P<n>/@N<n> are ReadFile-only (WriteFile rejects them)\n"
+                "- '@000'=empty/top, '000@'=EOF (use for both start_line & end_line to prepend/append)\n"
+                "Ambiguous text fails. end_line resolves nearest start_line. "
+                "Applies bottom-to-top (overlaps merge/reject). Re-read before reusing IDs."
             ),
             "parameters": {
                 "type": "object",
@@ -93,71 +81,47 @@ class Tool(BaseTool):
                     "edits": {
                         "type": "array",
                         "description": (
-                            "List of edit operations to apply. Each edit requires a "
-                            "file path, operation, and text; 'replace'/'delete'/'insert' "
-                            "also require start_line (end_line for replace/delete)."
+                            "start_line required except 'create'; "
+                            "end_line required for 'replace'/'delete'."
                         ),
                         "items": {
                             "type": "object",
                             "properties": {
                                 "file_path": {
                                     "type": "string",
-                                    "description": (
-                                        "The file to edit, absolute or relative to the project root."
-                                    ),
+                                    "description": "Abs or project-relative.",
                                 },
                                 "operation": {
                                     "type": "string",
                                     "enum": ["replace", "delete", "insert", "create"],
                                     "description": (
-                                        "'replace' swaps the range with text; 'delete' removes it; "
-                                        "'insert' adds text before/after the target line; "
-                                        "'create' writes 'text' to a new file and fails if it exists."
+                                        "replace: swap range; delete: remove; "
+                                        "insert: before/after start_line; "
+                                        "create: new file (fails if exists)."
                                     ),
                                 },
                                 "text": {
                                     "type": "string",
                                     "description": (
-                                        "Replacement/insertion text; file contents for 'create'. "
-                                        "Non-empty for 'replace'/'insert'; \"\" for 'delete'. "
-                                        "Prefixes are stripped."
+                                        'Non-empty for replace/insert; "" for delete; '
+                                        "file contents for create. Prefixes stripped."
                                     ),
                                 },
                                 "position": {
                                     "type": "string",
                                     "enum": ["before", "after"],
-                                    "description": (
-                                        "For 'insert': place text before or after the target line. "
-                                        "Defaults to 'after'."
-                                    ),
+                                    "default": "after",
+                                    "description": "For 'insert'.",
                                 },
-                                "start_line": {
-                                    "type": "string",
-                                    "description": (
-                                        "First line (inclusive). See anchor forms above; "
-                                        "'@000'/'@L0' = empty/top. Not used by 'create'."
-                                    ),
-                                },
-                                "end_line": {
-                                    "type": "string",
-                                    "description": (
-                                        "Last line (inclusive). Same forms; '000@' = EOF. "
-                                        "Optional for 'insert'."
-                                    ),
-                                },
+                                "start_line": {"type": "string"},
+                                "end_line": {"type": "string"},
                             },
-                            "required": [
-                                "file_path",
-                                "operation",
-                                "text",
-                            ],
+                            "required": ["file_path", "operation", "text"],
                         },
                     },
                     "change_id": {
                         "type": "string",
-                        "description": (
-                            "Optional tracking ID for this batch of edits; returned in the result metadata."
-                        ),
+                        "description": "Optional tracking ID returned in metadata.",
                     },
                 },
                 "required": ["edits"],

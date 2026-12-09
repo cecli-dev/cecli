@@ -14,14 +14,21 @@ if (supports_system_ca(process.versions.node)) {
   env.NODE_OPTIONS = append_node_option(env.NODE_OPTIONS, '--use-system-ca');
 }
 
-if (is_wsl()) {
-  const software = /^(1|true|yes|on)$/i.test((env.CECLI_SOFTWARE_WEBKIT ?? '').trim());
-
-  env.WEBKIT_DISABLE_DMABUF_RENDERER = software ? '1' : '0';
-  env.WEBKIT_DMABUF_RENDERER_FORCE_SHM = software ? '0' : '1';
+if (process.platform === 'linux') {
+  const software = is_enabled(env.CECLI_SOFTWARE_WEBKIT);
+  const wsl = is_wsl();
 
   if (software) {
-    env.WEBKIT_DISABLE_COMPOSITING_MODE = '1';
+    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '1');
+    set_env_if_unset(env, 'WEBKIT_DISABLE_COMPOSITING_MODE', '1');
+    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '0');
+    set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
+    set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
+
+    if (wsl) set_env_if_unset(env, 'GDK_BACKEND', 'x11');
+  } else if (wsl) {
+    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '0');
+    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
   }
 }
 
@@ -78,4 +85,12 @@ function is_wsl() {
   } catch {
     return false;
   }
+}
+
+function is_enabled(value) {
+  return /^(1|true|yes|on)$/i.test(String(value ?? '').trim());
+}
+
+function set_env_if_unset(target, name, value) {
+  if (target[name] === undefined) target[name] = value;
 }

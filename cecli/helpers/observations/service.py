@@ -101,6 +101,11 @@ class ObservationService:
             )
             self.observations.append(self.format_observation(observation))
 
+            if getattr(coder, "auto_memory", False) and getattr(coder, "edit_format", "") not in [
+                "subagent"
+            ]:
+                fire_and_forget(self._maybe_inject_post_observation_memories(coder, observation))
+
             obs_tokens = coder.summarizer.count_tokens(
                 [{"role": "user", "content": o} for o in self.observations]
             )
@@ -150,6 +155,19 @@ class ObservationService:
             # observes only newly-arrived messages instead of re-reading the
             # entire, already-condensed conversation from the start.
             self._last_observed_index = max(self._last_observed_index, reflection_index)
+
+            if getattr(coder, "auto_memory", False) and getattr(coder, "edit_format", "") not in [
+                "subagent"
+            ]:
+                from cecli.helpers.memory.utils import invoke_memorizer
+
+                fire_and_forget(
+                    invoke_memorizer(
+                        coder,
+                        additional_context=f"Reflection summary:\n{reflection}",
+                        force=True,
+                    )
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -158,8 +176,15 @@ class ObservationService:
             self.is_reflecting = False
 
     def reset(self):
+        from cecli.helpers.memory.utils import clear_injected_memory_facts
+
         self.observations = []
         self._last_observed_index = 0
+
+        coder = self.get_coder()
+
+        if coder is not None:
+            clear_injected_memory_facts(coder)
 
     def reset_index(self):
         self._last_observed_index = 0
@@ -167,3 +192,27 @@ class ObservationService:
     def format_observation(self, text):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         return f"[{timestamp}]\n{text}"
+
+    async def _maybe_inject_post_observation_memories(self, coder, observation_text: str):
+        """Search memories in a side thread after an observation and ask memorizer if relevant."""
+        from cecli.helpers.memory.utils import (
+            find_relevant_memories_for_observation,
+            invoke_memorizer_for_injection,
+        )
+
+        if not observation_text or not observation_text.strip():
+            return
+
+        try:
+            candidates = await asyncio.to_thread(
+                find_relevant_memories_for_observation,
+                coder,
+                observation_text,
+            )
+
+            if not candidates:
+                return
+
+            await invoke_memorizer_for_injection(coder, observation_text, candidates)
+        except Exception:
+            pass

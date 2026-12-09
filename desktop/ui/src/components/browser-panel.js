@@ -5,6 +5,8 @@ import {
   ARROW_UP_RIGHT_ICON,
   CHEVRON_ICON,
   CLOSE_ICON,
+  EXPAND_ICON,
+  SHRINK_ICON,
 } from '../core/constants.js';
 
 import {
@@ -84,6 +86,10 @@ const GLOBE_ICON = html`
 `;
 
 export class BrowserPanel extends LitElement {
+  static properties = {
+    fullscreen: { type: Boolean },
+  };
+
   constructor() {
     super();
     this._available = null;
@@ -113,6 +119,7 @@ export class BrowserPanel extends LitElement {
     this._launch_on_startup = false;
     this._saving_config = false;
     this._collapsed = false;
+    this.fullscreen = false;
     this._scroll = { x: 0, y: 0, maxX: 0, maxY: 0 };
     this._scroll_known = false;
     this._dialog = null;
@@ -132,6 +139,7 @@ export class BrowserPanel extends LitElement {
     this._sse_only = false;
 
     this._canvas = null;
+    this._canvas_rect = null;
     this._viewport_el = null;
     this._stage_el = null;
     this._url_input = null;
@@ -175,6 +183,7 @@ export class BrowserPanel extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._disconnected = false;
     document.addEventListener('visibilitychange', this._on_visibility_change);
     document.addEventListener('pointerdown', this._close_menu_outside, true);
     this._fetch_state();
@@ -193,6 +202,7 @@ export class BrowserPanel extends LitElement {
 
   disconnectedCallback() {
     this._disconnected = true;
+    this._canvas_rect = null;
     document.removeEventListener('visibilitychange', this._on_visibility_change);
     document.removeEventListener('pointerdown', this._close_menu_outside, true);
     this._close_stream();
@@ -256,6 +266,14 @@ export class BrowserPanel extends LitElement {
             data-state=${status.state}
             title=${this._status_detail()}
           >${status.label}</span>
+          <button
+            type="button"
+            class="browser-fullscreen"
+            title=${this.fullscreen ? 'Exit browser full screen' : 'Browser full screen'}
+            aria-label=${this.fullscreen ? 'Exit browser full screen' : 'Browser full screen'}
+            aria-pressed=${String(this.fullscreen)}
+            @click=${this._on_fullscreen_click}
+          >${this.fullscreen ? SHRINK_ICON : EXPAND_ICON}</button>
           <button
             type="button"
             class="browser-collapse"
@@ -783,10 +801,25 @@ export class BrowserPanel extends LitElement {
     `;
   }
 
+  _on_fullscreen_click(event) {
+    event.stopPropagation();
+    if (this._collapsed) this._toggle_collapsed();
+    this._dispatch_fullscreen();
+  }
+
+  _dispatch_fullscreen() {
+    document.dispatchEvent(
+      new CustomEvent('cecli:pane-fullscreen', {
+        detail: { pane: 'browser' },
+      }),
+    );
+  }
+
   _toggle_collapsed(event) {
     if (event) event.stopPropagation();
     this._collapsed = !this._collapsed;
     this._close_menu();
+    if (this._collapsed && this.fullscreen) this._dispatch_fullscreen();
     if (this._collapsed) {
       this._close_stream();
     } else if (!document.hidden) {
@@ -1782,7 +1815,8 @@ export class BrowserPanel extends LitElement {
   _canvas_context() {
     if (!this._canvas) return null;
 
-    const rect = this._canvas.getBoundingClientRect();
+    if (!this._canvas_rect) this._canvas_rect = this._canvas.getBoundingClientRect();
+    const rect = this._canvas_rect;
     const css_width = Math.round(rect.width);
     const css_height = Math.round(rect.height);
     if (css_width < 2 || css_height < 2) return null;
@@ -1806,6 +1840,13 @@ export class BrowserPanel extends LitElement {
     if (!this._stage_el) this._stage_el = this.querySelector('.browser-stage');
     if (!this._url_input) this._url_input = this.querySelector('.browser-url');
     if (!this._ime_input) this._ime_input = this.querySelector('.browser-ime');
+    if (this._canvas) this._refresh_canvas_rect();
+  }
+
+  _refresh_canvas_rect() {
+    if (!this._canvas) return;
+
+    this._canvas_rect = this._canvas.getBoundingClientRect();
   }
 
   _setup_resize_observer() {
@@ -1828,6 +1869,7 @@ export class BrowserPanel extends LitElement {
   _on_viewport_resize() {
     if (this._disconnected) return;
 
+    this._refresh_canvas_rect();
     if (this._last_bitmap && !this._redraw_scheduled) {
       this._redraw_scheduled = true;
       requestAnimationFrame(() => {

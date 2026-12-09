@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -59,6 +60,9 @@ MAX_UPLOAD_FILES = 20
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 HEALTH_TIMEOUT = 1.5
 LAUNCH_TIMEOUT = 30.0
+CAST_RESTART_BASE_SECONDS = 1.0
+CAST_RESTART_MAX_SECONDS = 30.0
+CAST_RESTART_MAX_RETRIES = 8
 CDP_TIMEOUT = 30.0
 DEFAULT_VIEWPORT = {"width": 1280, "height": 900, "dpr": 1.0}
 DOWNLOAD_DIR_NAME = "Downloads"
@@ -552,6 +556,7 @@ class BrowserBridge:
         self._process: subprocess.Popen[Any] | None = None
         self._window_mode: str | None = None
         self._hide_task: asyncio.Task[Any] | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._session: _CdpSession | None = None
         self._target_id: str | None = None
         self._session_unsubs: list[Callable[[], None]] = []
@@ -570,6 +575,7 @@ class BrowserBridge:
         self._scroll_signature: tuple[int, ...] | None = None
         self._scroll_task: asyncio.Task[Any] | None = None
         self._cast_running = False
+        self._cast_retries = 0
         self._cast_session: _CdpSession | None = None
         self._cast_unsubs: list[Callable[[], None]] = []
         self._cast_quality = FRAME_QUALITY
@@ -1086,6 +1092,7 @@ class BrowserBridge:
             queue.put_nowait(self._last_frame)
         self._subscribers.add(queue)
         if self._browser_running() and not self._cast_running:
+            self._cast_retries = 0
             self._schedule_cast_start()
         return queue
 
@@ -1108,6 +1115,11 @@ class BrowserBridge:
         self._stop_tab_poll()
         self._stop_scroll_poll()
         self._stop_hidden_watch()
+        for task in list(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
         self._stop_idle_poll()
         self._dialog = None
         self._file_chooser = None
@@ -1136,17 +1148,11 @@ class BrowserBridge:
         process = self._process
         self._process = None
         if process is not None and process.poll() is None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
+            self._signal_browser(process)
             try:
                 await asyncio.to_thread(process.wait, 3.0)
             except subprocess.TimeoutExpired:
-                try:
-                    process.kill()
-                except OSError:
-                    pass
+                self._signal_browser(process, hard=True)
                 await asyncio.to_thread(process.wait, 2.0)
             except OSError:
                 pass
@@ -1301,8 +1307,12 @@ class BrowserBridge:
             process = self._process
             self._process = None
             if process is not None and process.poll() is None:
+                self._signal_browser(process)
                 try:
-                    process.terminate()
+                    await asyncio.to_thread(process.wait, 3.0)
+                except subprocess.TimeoutExpired:
+                    self._signal_browser(process, hard=True)
+                    await asyncio.to_thread(process.wait, 2.0)
                 except OSError:
                     pass
             raise BrowserError(
@@ -1820,7 +1830,14 @@ class BrowserBridge:
         self._task(self._start_screencast_safely())
 
     async def _restart_screencast_later(self) -> None:
-        await asyncio.sleep(1.0)
+        if not self._subscribers or self._cast_running:
+            return
+        if self._cast_retries >= CAST_RESTART_MAX_RETRIES:
+            self._error = "the browser screencast could not be restored"
+            return
+        delay = min(CAST_RESTART_MAX_SECONDS, CAST_RESTART_BASE_SECONDS * (2**self._cast_retries))
+        self._cast_retries += 1
+        await asyncio.sleep(delay)
         if self._subscribers and not self._cast_running:
             await self._start_screencast_safely()
 
@@ -1832,6 +1849,8 @@ class BrowserBridge:
             self._publish_event({"type": "error", "message": str(err)})
 
     def _on_screencast_frame(self, params: dict[str, Any]) -> None:
+        self._cast_retries = 0
+        self._error = None
         data = params.get("data")
         if not isinstance(data, str) or not data:
             return
@@ -1884,12 +1903,15 @@ class BrowserBridge:
             raise
         finally:
             self._ack_task = None
-            if self._pending_ack_id is not None and self._cast_running and not session.closed:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    return
-                self._ack_task = loop.create_task(self._ack_loop(session))
+
+        restart = self._pending_ack_id is not None and self._cast_running and not session.closed
+        if not restart:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._ack_task = loop.create_task(self._ack_loop(session))
 
     def _drop_ack(self) -> None:
         """Cancel a queued ack when the screencast stops."""
@@ -2029,9 +2051,33 @@ class BrowserBridge:
 
     def _task(self, coroutine: Any) -> None:
         try:
-            asyncio.get_running_loop().create_task(coroutine)
+            task = asyncio.get_running_loop().create_task(coroutine)
         except RuntimeError:
             return
+        self._tasks.add(task)
+        task.add_done_callback(self._on_task_done)
+
+    def _on_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    def _signal_browser(self, process: subprocess.Popen[Any], hard: bool = False) -> None:
+        """Signal the browser's process group so renderer/GPU helpers exit too."""
+        if os.name == "posix":
+            sig = signal.SIGKILL if hard else signal.SIGTERM
+            try:
+                os.killpg(os.getpgid(process.pid), sig)
+                return
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            if hard:
+                process.kill()
+            else:
+                process.terminate()
+        except OSError:
+            pass
 
     async def _apply_theme(self, session: _CdpSession) -> None:
         """Apply the desktop colour scheme to the attached page."""
@@ -2309,28 +2355,46 @@ async def _minimize_window(process: subprocess.Popen[Any] | None) -> None:
         await asyncio.sleep(0.5)
 
 
-def _x11_hide_supported() -> bool:
-    """Whether an X11 display is available to unmap browser windows."""
+_X11_LIBRARY: Any = None
+_X11_LOOKED_UP = False
 
+
+def _load_x11() -> Any:
+    """Return the cached libX11 handle, or None when it cannot be used."""
+    global _X11_LIBRARY, _X11_LOOKED_UP
+
+    if _X11_LOOKED_UP:
+        return _X11_LIBRARY
+    _X11_LOOKED_UP = True
+    if not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"):
+        return None
+
+    import ctypes
     import ctypes.util
 
-    if not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"):
-        return False
+    library = ctypes.util.find_library("X11")
+    if not library:
+        return None
+    try:
+        _X11_LIBRARY = ctypes.CDLL(library)
+    except OSError:
+        _X11_LIBRARY = None
+    return _X11_LIBRARY
 
-    return ctypes.util.find_library("X11") is not None
+
+def _x11_hide_supported() -> bool:
+    """Whether an X11 display is available to unmap browser windows."""
+    return _load_x11() is not None
 
 
 def _unmap_browser_windows(pid: int) -> int:
     """Unmap every top-level X11 window owned by ``pid``; returns the count."""
 
     import ctypes
-    import ctypes.util
 
-    library = ctypes.util.find_library("X11")
-    if not library or not os.environ.get("DISPLAY"):
+    x11 = _load_x11()
+    if x11 is None or not os.environ.get("DISPLAY"):
         return 0
-
-    x11 = ctypes.CDLL(library)
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x11.XDefaultRootWindow.restype = ctypes.c_ulong

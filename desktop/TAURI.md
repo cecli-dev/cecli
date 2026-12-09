@@ -228,17 +228,14 @@ development package is missing.
 `beforeBuildCommand` children trust the system certificate store.
 
 On Linux the Rust shell chooses WebKitGTK's rendering path. Under WSL it
-defaults to `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` with
-`WEBKIT_DISABLE_DMABUF_RENDERER=0`, which keeps accelerated compositing enabled
-while routing frames through shared memory. Setting `CECLI_SOFTWARE_WEBKIT` to a
-truthy value (`1`, `true`, `yes`, `on`) opts into the slower software path
-instead: it sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` and
-`WEBKIT_DISABLE_COMPOSITING_MODE=1` before Tauri starts. Explicit WebKit
-variables skip the WSL default when you launch the binary directly. The
-dev/build wrapper always sets `WEBKIT_DISABLE_DMABUF_RENDERER` and
-`WEBKIT_DMABUF_RENDERER_FORCE_SHM` itself under WSL, overriding inherited
-values.
-
+defaults to the shared-memory transport (`WEBKIT_DISABLE_DMABUF_RENDERER=0`
+with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`). Set `CECLI_SOFTWARE_WEBKIT=1` to
+gate full software rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`,
+`WEBKIT_DISABLE_COMPOSITING_MODE=1`, `WEBKIT_DMABUF_RENDERER_FORCE_SHM=0`,
+`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`, and `GDK_BACKEND=x11` on
+WSL), which avoids the Mesa D3D12 `/dev/dxg` path if WSLg triggers a Windows
+`DPC_WATCHDOG_VIOLATION`. User-supplied variables always win: the shell and the
+dev/build wrapper only set values that are not already defined.
 Point the app at a project and a cecli build with environment variables:
 
 ```bash
@@ -514,16 +511,13 @@ implemented or attempted here.
 - **`ModuleNotFoundError` or a Python stack trace on startup.** The shell picked
   the wrong interpreter. Set `CECLI_PYTHON` to the Python 3.10+ you use for
   cecli, or fix `PATH`.
-- **Blank or flickering WebKit view under WSL.** `npm run dev` selects
-  `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` (with `WEBKIT_DISABLE_DMABUF_RENDERER=0`)
-  there, which keeps accelerated compositing while routing frames through shared
-  memory. Confirm WSLg is available (`ls /mnt/wslg`) and that a simple GUI app can
-  open a window. If that still flickers or renders blank, set
-  `CECLI_SOFTWARE_WEBKIT=1` (the shell then disables the DMA-BUF renderer and
-  accelerated compositing) or set both `WEBKIT_DISABLE_DMABUF_RENDERER=1` and
-  `WEBKIT_DISABLE_COMPOSITING_MODE=1` yourself. `WEBKIT_DMABUF_RENDERER_FORCE_SHM`
-  requires WebKitGTK 2.46 or newer; older runtimes ignore it.
-- **Icons missing during `npm run build`.** Run `npm run gen:icons` first, or
+- **Blank, flickering, or host-freezing WebKit view under WSL.** WSL defaults to
+  `WEBKIT_DISABLE_DMABUF_RENDERER=0` with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`
+  (requires WebKitGTK 2.46 or newer; older runtimes ignore it). Confirm WSLg is
+  available (`ls /mnt/wslg`) and that a simple GUI app can open a window. If it
+  renders blank or hits a Mesa D3D12 `/dev/dxg` `DPC_WATCHDOG_VIOLATION`, set
+  `CECLI_SOFTWARE_WEBKIT=1` to enable full software rendering (WebKit software
+  mode + `llvmpipe` + `GDK_BACKEND=x11`).
   point the bundler at a generated icon set.
 - **`npm install` cannot reach the registry.** The build needs the Tauri CLI
   plus Vite, Lit, Tailwind and daisyUI. On an offline machine, pre-populate the

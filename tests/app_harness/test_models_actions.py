@@ -269,3 +269,14 @@ def test_locator_pointer_and_semantic_actions():
 def test_locator_nth_rejects_zero_based_indices():
     with pytest.raises(ValueError):
         Locator(_StubClient(), "Excel", "*").nth(0)
+
+
+def test_verbs_and_focusable_survive_round_trip():
+    element = Element.from_dict(
+        {"id": 1, "control_type": "Button", "verbs": ["invoke"], "focusable": True}
+    )
+
+    assert element.verbs == ["invoke"]
+    assert element.focusable is True
+    assert element.to_dict(lean=True)["caps"] == "Fi"
+    assert element.to_dict()["focusable"] is True

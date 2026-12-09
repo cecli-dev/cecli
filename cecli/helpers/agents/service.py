@@ -727,6 +727,7 @@ class AgentService:
             apply_agent_override,
             apply_hooks_override,
         )
+        from cecli.helpers.approvals.agents import merge_agent_approvals_config
 
         config = self._global_registry.get(name)
         if not config:
@@ -786,11 +787,21 @@ class AgentService:
         if name.startswith(AGENT_INHERIT_PREFIXES):
             inherited = dict(nested.getter(parent_coder, "agent_config", {}) or {})
             incoming = dict(agent_config)
+            merged_config = merge_agent_approvals_config(inherited, incoming)
             inherited.update(incoming)
+            merged_approvals = merged_config.get("approvals")
+
+            if merged_approvals:
+                inherited["approvals"] = merged_approvals
+
+            inherited.pop("yolo", None)
+            inherited.pop("skip_cli_confirmations", None)
+
             if name.startswith("ws:"):
                 inherited["allow_nested_delegation"] = True
             else:
                 inherited.setdefault("allow_nested_delegation", True)
+
             agent_config = inherited
 
         # The creator's per-agent override is the local user's explicit intent,
@@ -1192,6 +1203,10 @@ class AgentService:
         message is queued into its conversation instead so the running
         ``generate`` loop picks it up.
 
+        ACP/desktop sessions are the exception: their coder blocks on the
+        agent's turn queue and has no prompt session polling the per-coder
+        queue, so the message is injected as an agent-initiated turn.
+
         Args:
             primary_coder: The primary coder instance (``service.coder``).
             message: The message text to deliver to the primary.
@@ -1214,9 +1229,17 @@ class AgentService:
                 hash_key=("broadcast", str(primary_coder.uuid), str(time.monotonic_ns())),
             )
 
-        if is_active(getattr(primary_coder.io, "output_task", None)):
+        io = primary_coder.io
+
+        if is_active(getattr(io, "output_task", None)):
             _queue_to_conversation()
             return "queued"
+
+        if getattr(io, "is_acp", False):
+            agent = getattr(io, "agent", None)
+
+            if agent is not None and agent.inject_input(message):
+                return "started"
 
         delivered = queues.push_coder_input(
             str(primary_coder.uuid),

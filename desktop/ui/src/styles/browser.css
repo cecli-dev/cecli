@@ -91,8 +91,33 @@ browser-panel {
   animation: browser-pulse 1.2s ease-in-out infinite;
 }
 
-.browser-collapse {
+.browser-fullscreen {
+  flex: none;
   margin-left: auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-muted);
+  background: transparent;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.browser-fullscreen:hover,
+.browser-fullscreen[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.browser-fullscreen svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.browser-collapse {
   flex: none;
   width: 20px;
   height: 20px;
