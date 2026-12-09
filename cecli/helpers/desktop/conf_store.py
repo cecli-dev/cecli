@@ -42,6 +42,11 @@ def _default_project_path(workspace: Path) -> Path:
     return workspace / ".cecli" / "conf.yml"
 
 
+def global_conf_file() -> Path:
+    """The global cecli config file, honoring ``CECLI_DESKTOP_GLOBAL_CONF``."""
+    return _default_global_path()
+
+
 def _read_yaml(path: Path) -> dict[str, Any]:
     """Read one YAML mapping, treating a missing or broken file as empty."""
     try:

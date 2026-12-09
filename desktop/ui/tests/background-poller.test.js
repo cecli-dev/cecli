@@ -3,6 +3,25 @@ import test from 'node:test';
 
 import { BackgroundPoller, POLL_COLLAPSED_MS, POLL_VISIBLE_MS } from '../src/core/background-poller.js';
 
+test('an inactive poller does not schedule a tick', () => {
+  let delay = null;
+  const poller = new BackgroundPoller({
+    fetch_state: async () => ({ background: [] }),
+    on_state: () => {},
+    is_active: () => false,
+  });
+
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, value) => { delay = value; return 1; };
+  try {
+    poller.set_bridge('b1');
+    assert.equal(delay, null);
+  } finally {
+    poller.stop();
+    globalThis.setTimeout = original;
+  }
+});
+
 test('visible and collapsed intervals differ', () => {
   let collapsed = false;
   let delay = null;
@@ -14,14 +33,17 @@ test('visible and collapsed intervals differ', () => {
 
   const original = globalThis.setTimeout;
   globalThis.setTimeout = (fn, value) => { delay = value; return 1; };
-  poller.set_bridge('b1');
-  assert.equal(delay, POLL_VISIBLE_MS);
+  try {
+    poller.set_bridge('b1');
+    assert.equal(delay, POLL_VISIBLE_MS);
 
-  collapsed = true;
-  poller.schedule();
-  assert.equal(delay, POLL_COLLAPSED_MS);
-  poller.stop();
-  globalThis.setTimeout = original;
+    collapsed = true;
+    poller.schedule();
+    assert.equal(delay, POLL_COLLAPSED_MS);
+  } finally {
+    poller.stop();
+    globalThis.setTimeout = original;
+  }
 });
 
 test('a stale bridge response is ignored', async () => {

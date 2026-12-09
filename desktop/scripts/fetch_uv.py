@@ -9,6 +9,7 @@ runtime directory, which keeps the installer small.
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,10 @@ binaries = desktop / "src-tauri" / "binaries"
 
 latest_url = "https://github.com/astral-sh/uv/releases/latest/download"
 release_url = "https://github.com/astral-sh/uv/releases/download"
+
+# Keep in sync with MIN_UV_VERSION in src-tauri/src/main.rs: the runtime setup
+# passes --managed-python and --native-tls, which older uv releases reject.
+MIN_UV_VERSION = (0, 5, 0)
 
 uv_targets = {
     "x86_64-unknown-linux-gnu": "x86_64-unknown-linux-gnu",
@@ -40,11 +45,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stage the uv sidecar")
     parser.add_argument("--triple", default=None, help="target triple (defaults to the Rust host)")
     parser.add_argument(
-        "--version", default="latest", help="uv release tag, for example 0.13.7 (default: latest)"
+        "--version",
+        default="latest",
+        help="uv release tag, for example 0.13.7 (default: latest)",
+    )
+    parser.add_argument(
+        "--min-version",
+        default="0.5.0",
+        help="minimum accepted uv version (default: 0.5.0)",
     )
     args = parser.parse_args(argv)
 
-    triple = args.triple or host_triple()
+    host = None
+
+    if args.triple is None:
+        host = host_triple()
+    else:
+        try:
+            host = host_triple()
+        except (OSError, subprocess.CalledProcessError):
+            host = None
+
+    triple = args.triple or host
     asset = uv_targets.get(triple)
 
     if asset is None:
@@ -70,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if suffix == "":
         target.chmod(target.stat().st_mode | 0o111)
+
+    verify_min_version(target, args.min_version, host is not None and triple == host)
 
     size = target.stat().st_size / (1024 * 1024)
     print(f"{target.name}: {size:.1f} MiB")
@@ -131,6 +155,46 @@ def find_member(members: list[str], name: str) -> str:
 
     listing = "\n".join(f"  {member}" for member in members)
     raise FileNotFoundError(f"{name} not found in uv archive; members:\n{listing}")
+
+
+def verify_min_version(binary: Path, minimum: str, runnable: bool) -> None:
+    """Fail when the staged uv cannot run the runtime setup flags."""
+    if not runnable:
+        print(f"skipping the uv version check for {binary.name}: not the host target")
+        return
+
+    probe = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    version = parse_version(probe.stdout)
+
+    if probe.returncode != 0 or version is None:
+        raise SystemExit(f"could not read the uv version from {binary}")
+
+    minimum_version = parse_version(minimum)
+
+    if minimum_version is None:
+        raise SystemExit(f"could not parse the minimum uv version {minimum!r}")
+
+    if version < minimum_version:
+        raise SystemExit(
+            f"uv {format_version(version)} is older than {minimum}; "
+            "the runtime setup needs --managed-python and --native-tls"
+        )
+
+    print(f"uv {format_version(version)} >= {minimum}")
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    """Parse ``uv 0.5.11 (hash date)`` or a bare ``0.5.11`` into a triple."""
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+
+    if match is None:
+        return None
+
+    return tuple(int(part) for part in match.groups())
+
+
+def format_version(version: tuple[int, int, int]) -> str:
+    return ".".join(str(part) for part in version)
 
 
 if __name__ == "__main__":

@@ -97,6 +97,10 @@ async def select_default_model(args, io):
     When ``args.configure_provider`` is set, the onboarding wizard is always launched
     first, even if a model or API keys are already configured.
 
+    In ACP mode the desktop owns onboarding, so a missing model waits for the
+    desktop's HTTP wizard to persist one instead of launching a TUI prompt or
+    exiting (the desktop bridge shares this process).
+
     Args:
         args: The command line arguments object.
         io: The InputOutput object for user interaction.
@@ -106,9 +110,10 @@ async def select_default_model(args, io):
     """
     from cecli.helpers.onboarding import run_onboarding
 
+    acp = bool(getattr(args, "acp", False))
     configure_provider = getattr(args, "configure_provider", False)
     onboarded = False
-    if configure_provider:
+    if configure_provider and not acp:
         onboarded = True
         model = await run_onboarding(io)
         if model:
@@ -119,6 +124,14 @@ async def select_default_model(args, io):
     if model:
         io.tool_warning(f"Using {model} model with API key from environment.")
         return model
+    if acp:
+        if getattr(args, "desktop_bridge", False):
+            return await wait_for_configured_model(io)
+
+        # Headless ACP clients cannot answer the TUI wizard; let startup exit
+        # cleanly instead of prompting into a terminal nobody is watching.
+        io.tool_warning("No LLM model was specified and no API keys were provided.")
+        return None
     if onboarded:
         await io.offer_url(urls.models_and_keys, "Open documentation URL for more info?")
         return None
@@ -138,7 +151,11 @@ def exchange_code_for_key(code, code_verifier, io):
         response = requests.post(
             "https://openrouter.ai/api/v1/auth/keys",
             headers={"Content-Type": "application/json"},
-            json={"code": code, "code_verifier": code_verifier, "code_challenge_method": "S256"},
+            json={
+                "code": code,
+                "code_verifier": code_verifier,
+                "code_challenge_method": "S256",
+            },
             timeout=30,
         )
         response.raise_for_status()
@@ -290,6 +307,72 @@ def start_openrouter_oauth_flow(io):
     else:
         io.tool_error("Authentication with OpenRouter failed.")
         return None
+
+
+async def wait_for_configured_model(io, poll_interval=1.0, timeout=None):
+    """Wait for the desktop's onboarding wizard to persist a default model.
+
+    ``cecli --acp --desktop-bridge`` hosts the desktop bridge in this process,
+    so exiting on a missing model would take the whole app down.  The wizard
+    writes keys to ``~/.cecli/.env`` and the chosen model to ``~/.cecli/conf.yml``
+    over HTTP while this loop waits.
+
+    With ``timeout`` set, give up after that many seconds; the default keeps
+    waiting so the desktop app never self-terminates during onboarding.
+    """
+    import asyncio
+    import time
+
+    io.tool_warning("No LLM model is configured; waiting for the desktop onboarding to choose one.")
+    started = time.monotonic()
+    while True:
+        model = persisted_default_model() or try_to_select_default_model()
+        if model:
+            load_persisted_api_keys()
+            io.tool_output(f"Using {model} model configured in the desktop.", log_only=True)
+            return model
+
+        if timeout is not None and time.monotonic() - started >= timeout:
+            io.tool_warning("Timed out waiting for the desktop onboarding to choose a model.")
+            return None
+
+        await asyncio.sleep(poll_interval)
+
+
+def persisted_default_model():
+    """The default model the desktop onboarding wizard saved, if any."""
+    import yaml
+
+    from cecli.helpers.desktop.conf_store import global_conf_file
+
+    path = global_conf_file()
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError):
+        return None
+
+    if not isinstance(config, dict):
+        return None
+
+    model = config.get("model") or config.get("agent-model")
+    return model if isinstance(model, str) and model.strip() else None
+
+
+def load_persisted_api_keys():
+    """Load API keys the onboarding wizard just wrote to ``~/.cecli/.env``."""
+    from pathlib import Path
+
+    import dotenv
+
+    path = Path.home() / ".cecli" / ".env"
+    if not path.exists():
+        return
+
+    try:
+        dotenv.load_dotenv(str(path), override=True)
+    except Exception:
+        pass
 
 
 def main():

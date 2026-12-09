@@ -11,6 +11,61 @@ function create_store() {
   return new Store(create_initial_state());
 }
 
+test('identical session and workspace polls keep references and skip emits', async () => {
+  const store = create_store();
+  store.set_sessions([{ bridgeId: 's1', status: 'ready' }], 8);
+  store.set_workspaces([{ path: '/tmp/one' }]);
+  await Promise.resolve();
+
+  let emits = 0;
+  const sessions = store.sessions;
+  const workspaces = store.workspaces;
+  store.subscribe(() => {
+    emits += 1;
+  });
+
+  store.set_sessions([{ bridgeId: 's1', status: 'ready' }], 8);
+  store.set_workspaces([{ path: '/tmp/one' }]);
+  await Promise.resolve();
+
+  assert.equal(emits, 0);
+  assert.equal(store.sessions, sessions);
+  assert.equal(store.workspaces, workspaces);
+});
+
+test('repeated details and snapshots do not bump the bridge revision', async () => {
+  const store = create_store();
+  store.set_active('s1');
+  const details = {
+    type: 'details',
+    bridgeId: 's1',
+    details: { skills: [], mcpServers: [], workflows: [], contextFiles: [], usage: {} },
+    subagents: [],
+  };
+  const snapshot = {
+    status: 'ready',
+    busy: false,
+    activity: 'idle',
+    subagents: [],
+    skills: [],
+    mcpServers: [],
+    hooks: [],
+    workflows: [],
+    contextFiles: [],
+  };
+
+  handle_event(store, details);
+  apply_snapshot(store, snapshot, 's1');
+  await Promise.resolve();
+  const before = store.revision('s1');
+
+  handle_event(store, JSON.parse(JSON.stringify(details)));
+  apply_snapshot(store, JSON.parse(JSON.stringify(snapshot)), 's1');
+  await Promise.resolve();
+
+  assert.equal(store.revision('s1'), before);
+});
+
 test('no-op reducers do not bump the bridge revision', () => {
   const store = create_store();
   store.set_active('s1');

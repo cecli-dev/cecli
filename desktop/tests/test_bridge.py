@@ -282,7 +282,11 @@ class BridgeTest(unittest.TestCase):
         raise AssertionError(f"state never matched; last state: {last}")
 
     def request(
-        self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 5.0
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        timeout: float = 5.0,
     ) -> tuple[int, dict[str, Any]]:
         data = None if body is None else json.dumps(body).encode("utf-8")
         request = urllib.request.Request(
@@ -567,7 +571,11 @@ class BridgeTest(unittest.TestCase):
 
         self.ws_command(
             "mcp.connect",
-            {"bridgeId": bridge_id, "name": "child-server", "agentSessionId": "child-1"},
+            {
+                "bridgeId": bridge_id,
+                "name": "child-server",
+                "agentSessionId": "child-1",
+            },
         )
         child_servers = self.ws_command(
             "mcp.list", {"bridgeId": bridge_id, "agentSessionId": "child-1"}
@@ -1146,6 +1154,41 @@ def subagent_option_value(state: dict[str, Any], session_id: str, config_id: str
             if option.get("id") == config_id:
                 return option.get("currentValue")
     return None
+
+
+class DetailsPollTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unchanged_details_are_broadcast_once(self) -> None:
+        from unittest import mock
+
+        from cecli.helpers.desktop.bridge import AcpBridge
+
+        session = AcpBridge("cecli", [], str(Path.cwd()))
+        session.status = "ready"
+        session.session_id = "s1"
+        session._request = mock.AsyncMock(
+            return_value={
+                "skills": [{"name": "one"}],
+                "mcpServers": [],
+                "workflows": [],
+                "contextFiles": [],
+            }
+        )
+        session._broadcast = mock.AsyncMock()
+
+        await session.refresh_details()
+        await session.refresh_details()
+
+        self.assertEqual(session._broadcast.await_count, 1)
+
+        session._request.return_value = {
+            "skills": [{"name": "two"}],
+            "mcpServers": [],
+            "workflows": [],
+            "contextFiles": [],
+        }
+        await session.refresh_details()
+
+        self.assertEqual(session._broadcast.await_count, 2)
 
 
 class WaitFirstTests(unittest.IsolatedAsyncioTestCase):

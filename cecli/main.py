@@ -83,7 +83,11 @@ def attach_debug_thread_monitor(argv=None):
     in argv. A debug value supplied only by a config file is not known this
     early and is handled once args are parsed.
     """
-    env_override = os.getenv("CECLI_DEBUG_THREAD_LOG", "").lower() in ("1", "true", "yes")
+    env_override = os.getenv("CECLI_DEBUG_THREAD_LOG", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     env_debug = os.getenv("CECLI_DEBUG", "").lower() in ("1", "true", "yes")
 
     if argv is None:
@@ -333,7 +337,8 @@ async def check_gitignore(git_root, io, ask=True):
     if ask:
         io.tool_output("You can skip this check with --no-gitignore")
         if not await io.confirm_ask(
-            f"Add {', '.join(patterns_to_add)} to .gitignore (recommended)?", acknowledge=True
+            f"Add {', '.join(patterns_to_add)} to .gitignore (recommended)?",
+            acknowledge=True,
         ):
             return
     content += "\n".join(patterns_to_add) + "\n"
@@ -507,7 +512,9 @@ async def sanity_check_repo(repo, io):
         io.tool_output("You may be able to convert your repo: git update-index --index-version=2")
         io.tool_output("Or run cecli --no-git to proceed without using git.")
         await io.offer_url(
-            urls.git_index_version, "Open documentation url for more info?", acknowledge=True
+            urls.git_index_version,
+            "Open documentation url for more info?",
+            acknowledge=True,
         )
         return False
     io.tool_error("Unable to read git repository, it may be corrupt?")
@@ -627,6 +634,8 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
 
     attach_debug_thread_monitor(argv)
 
+    desktop_bridge = False
+
     if "--acp" in (sys.argv[1:] if argv is None else argv):
         from cecli.helpers.server.acp.agent import AcpAgent, get_agent, set_agent
 
@@ -642,6 +651,9 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             desktop_options, cli_args = parse_desktop_args(cli_args)
 
         if desktop_options is not None:
+            # The desktop's onboarding wizard configures the model over HTTP in
+            # this same process; tell startup to wait for it instead of exiting.
+            desktop_bridge = True
             desktop_link = DesktopAgentLink()
             set_agent(AcpAgent(desktop_link.transport))
             start_desktop_bridge(desktop_link, desktop_options)
@@ -683,6 +695,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                             force_git_root,
                             return_coder,
                             from_coder=reload_from_coder,
+                            desktop_bridge=desktop_bridge,
                         ),
                         loop_factory=asyncio.SelectorEventLoop,
                     )
@@ -694,6 +707,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                     force_git_root,
                     return_coder,
                     from_coder=reload_from_coder,
+                    desktop_bridge=desktop_bridge,
                 )
             )
         except ReloadProgramSignal as sig:
@@ -715,6 +729,7 @@ async def main_async(
     force_git_root=None,
     return_coder=False,
     from_coder=None,
+    desktop_bridge=False,
 ):
     import logging
 
@@ -831,6 +846,7 @@ async def main_async(
     # values from .cecli.conf.yml which were previously ignored).
     loaded_dotenvs = load_dotenv_files(git_root, args.env_file, args.encoding)
     args, unknown = parser.parse_known_args(argv)
+    args.desktop_bridge = desktop_bridge
     os.unlink(_tmp_cfg)
 
     if args.acp:
@@ -839,7 +855,10 @@ async def main_async(
         if not get_agent().launched:
             # Set by a config file or CECLI_ACP, too late: the client's first
             # session/new has to pick the project before any config is read
-            print("Ignoring the acp setting: pass --acp on the command line", file=sys.stderr)
+            print(
+                "Ignoring the acp setting: pass --acp on the command line",
+                file=sys.stderr,
+            )
             args.acp = False
 
     if args.acp:
@@ -939,7 +958,9 @@ async def main_async(
             setattr(args, key, interpolate_env_vars(value))
         elif isinstance(value, list):
             setattr(
-                args, key, [interpolate_env_vars(v) if isinstance(v, str) else v for v in value]
+                args,
+                key,
+                [interpolate_env_vars(v) if isinstance(v, str) else v for v in value],
             )
 
     # ── Workflows config plumbing (consumers wired in later phases) ──
@@ -1208,7 +1229,14 @@ async def main_async(
     if args.git and not force_git_root and git is not None and not suppress_pre_init:
         right_repo_root = guessed_wrong_repo(pre_init_io, git_root, fnames, git_dname)
         if right_repo_root:
-            return await main_async(argv, input, output, right_repo_root, return_coder=return_coder)
+            return await main_async(
+                argv,
+                input,
+                output,
+                right_repo_root,
+                return_coder=return_coder,
+                desktop_bridge=desktop_bridge,
+            )
 
     if (args.check_update or args.upgrade) and not args.just_check_update and not suppress_pre_init:
         await check_version(pre_init_io, verbose=args.verbose, upgrade=args.upgrade)
@@ -1343,7 +1371,9 @@ async def main_async(
                 f"Unable to proceed without an OpenRouter API key for model '{args.model}'."
             )
             await io.offer_url(
-                urls.models_and_keys, "Open documentation URL for more info?", acknowledge=True
+                urls.models_and_keys,
+                "Open documentation URL for more info?",
+                acknowledge=True,
             )
             return await graceful_exit(None, 1)
 
@@ -1482,7 +1512,11 @@ async def main_async(
             args.mcp_servers_files.extend(args.mcp_servers_file_deprecated)
 
         mcp_servers = load_mcp_servers(
-            args.mcp_servers, args.mcp_servers_files, io, args.verbose, args.mcp_transport
+            args.mcp_servers,
+            args.mcp_servers_files,
+            io,
+            args.verbose,
+            args.mcp_transport,
         )
         # Create the manager without connecting. Connections are established
         # later on the coder's event loop (connect_all below for CLI mode, or
@@ -1578,7 +1612,9 @@ async def main_async(
     except UnknownEditFormat as err:
         pre_init_io.tool_error(str(err))
         await pre_init_io.offer_url(
-            urls.edit_formats, "Open documentation about edit formats?", acknowledge=True
+            urls.edit_formats,
+            "Open documentation about edit formats?",
+            acknowledge=True,
         )
         return await graceful_exit(None, 1)
     except ValueError as err:
@@ -1768,7 +1804,7 @@ async def main_async(
 
                 session_manager = SessionManager(coder, io)
                 await session_manager.load_session(
-                    args.auto_save_session_name if args.auto_save_session_name else "auto-save",
+                    (args.auto_save_session_name if args.auto_save_session_name else "auto-save"),
                     switch=False,
                 )
             except Exception:
@@ -1859,7 +1895,10 @@ async def main_async(
             old_coder = coder
             coder = await Coder.create(**kwargs)
 
-            if old_coder.edit_format in ("agent", "subagent") and coder.edit_format not in (
+            if old_coder.edit_format in (
+                "agent",
+                "subagent",
+            ) and coder.edit_format not in (
                 "agent",
                 "subagent",
             ):
@@ -1996,7 +2035,9 @@ async def check_and_load_imports(io, is_first_run, verbose=False):
                 io.tool_error(str(err))
                 io.tool_output("Error loading required imports. Did you install cecli properly?")
                 await io.offer_url(
-                    urls.install_properly, "Open documentation url for more info?", acknowledge=True
+                    urls.install_properly,
+                    "Open documentation url for more info?",
+                    acknowledge=True,
                 )
                 sys.exit(1)
             if verbose:

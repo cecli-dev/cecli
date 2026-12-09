@@ -9,10 +9,18 @@
     },
     "linux": {
       "deb": {
+        "depends": [
+          "libc6 (>= 2.34)"
+        ],
         "preInstallScript": "../scripts/stop_bridge_before_update.sh",
         "postInstallScript": "../scripts/stop_bridge_before_update.sh"
       },
       "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "glibc"
+        ],
         "preInstallScript": "../scripts/stop_bridge_before_update.sh",
         "postInstallScript": "../scripts/stop_bridge_before_update.sh"
       }

@@ -20,6 +20,8 @@ import {
   upsert_tool,
 } from './transcript.js';
 
+import { same_json } from './equality.js';
+
 /** Route one decoded SSE payload. */
 export function handle_event(store, payload, hooks = {}) {
   if (!payload || typeof payload !== 'object') return;
@@ -283,15 +285,34 @@ function apply_details(store, payload) {
   const details = payload.details || {};
   if (Array.isArray(payload.subagents)) apply_subagents(store, payload);
   store.update((state) => {
-    const next = {
-      ...state,
-      skills: Array.isArray(details.skills) ? details.skills : state.skills,
-      mcp_servers: Array.isArray(details.mcpServers) ? details.mcpServers : state.mcp_servers,
-      workflows: Array.isArray(details.workflows) ? details.workflows : state.workflows,
-      context_files: Array.isArray(details.contextFiles)
-        ? details.contextFiles
-        : state.context_files,
-    };
+    const next = { ...state };
+
+    if (Array.isArray(details.skills) && !same_json(details.skills, state.skills)) {
+      next.skills = details.skills;
+    }
+
+    if (Array.isArray(details.mcpServers) && !same_json(details.mcpServers, state.mcp_servers)) {
+      next.mcp_servers = details.mcpServers;
+    }
+
+    if (Array.isArray(details.workflows) && !same_json(details.workflows, state.workflows)) {
+      next.workflows = details.workflows;
+    }
+
+    if (
+      Array.isArray(details.contextFiles) &&
+      !same_json(details.contextFiles, state.context_files)
+    ) {
+      next.context_files = details.contextFiles;
+    }
+
+    const changed =
+      next.skills !== state.skills ||
+      next.mcp_servers !== state.mcp_servers ||
+      next.workflows !== state.workflows ||
+      next.context_files !== state.context_files;
+
+    if (!changed) return details.usage ? apply_usage(state, details.usage) : state;
     return details.usage ? apply_usage(next, details.usage) : next;
   });
 }
@@ -462,19 +483,40 @@ export function set_mode(state, current_mode_id, session_id = null) {
 
 /** Store the per-agent registries and options carried by a subagent entry. */
 export function apply_agent_details(state, agents) {
-  const agent_config_options = { ...state.agent_config_options };
-  const agent_skills = { ...state.agent_skills };
-  const agent_mcp_servers = { ...state.agent_mcp_servers };
+  let agent_config_options = state.agent_config_options;
+  let agent_skills = state.agent_skills;
+  let agent_mcp_servers = state.agent_mcp_servers;
 
   for (const agent of agents || []) {
     if (!agent?.sessionId) continue;
-    if (Array.isArray(agent.configOptions)) {
+
+    if (
+      Array.isArray(agent.configOptions) &&
+      !same_json(agent.configOptions, agent_config_options?.[agent.sessionId])
+    ) {
+      if (agent_config_options === state.agent_config_options) {
+        agent_config_options = { ...state.agent_config_options };
+      }
+
       agent_config_options[agent.sessionId] = agent.configOptions;
     }
-    if (Array.isArray(agent.skills)) {
+
+    if (Array.isArray(agent.skills) && !same_json(agent.skills, agent_skills?.[agent.sessionId])) {
+      if (agent_skills === state.agent_skills) {
+        agent_skills = { ...state.agent_skills };
+      }
+
       agent_skills[agent.sessionId] = agent.skills;
     }
-    if (Array.isArray(agent.mcpServers)) {
+
+    if (
+      Array.isArray(agent.mcpServers) &&
+      !same_json(agent.mcpServers, agent_mcp_servers?.[agent.sessionId])
+    ) {
+      if (agent_mcp_servers === state.agent_mcp_servers) {
+        agent_mcp_servers = { ...state.agent_mcp_servers };
+      }
+
       agent_mcp_servers[agent.sessionId] = agent.mcpServers;
     }
   }
@@ -556,10 +598,16 @@ function apply_subagents(store, payload) {
       by_id.set(agent.sessionId, { ...by_id.get(agent.sessionId), ...agent, removed: false });
     }
 
-    const subagent_transcripts = { ...state.subagent_transcripts };
+    const next_subagents = [...by_id.values()];
+    const subagents = same_json(next_subagents, state.subagents)
+      ? state.subagents
+      : next_subagents;
+    const current_transcripts = state.subagent_transcripts || {};
+    let subagent_transcripts = current_transcripts;
+
     for (const agent of incoming) {
       if (agent?.sessionId && !subagent_transcripts[agent.sessionId]) {
-        subagent_transcripts[agent.sessionId] = [];
+        subagent_transcripts = { ...subagent_transcripts, [agent.sessionId]: [] };
       }
     }
 
@@ -571,7 +619,7 @@ function apply_subagents(store, payload) {
     return {
       ...state,
       active_agent_session_id,
-      subagents: [...by_id.values()],
+      subagents,
       ...apply_agent_details(state, incoming),
       subagent_transcripts,
     };

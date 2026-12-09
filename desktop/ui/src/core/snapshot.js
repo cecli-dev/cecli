@@ -9,6 +9,7 @@ import {
   set_workspace,
 } from './events.js';
 import { add_permission, has_pending_permissions } from './transcript.js';
+import { same_json } from './equality.js';
 
 export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = null) {
   if (!snapshot || typeof snapshot !== 'object') return;
@@ -21,21 +22,31 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
 
   const scoped = store.scoped(target);
   scoped.update((state) => set_workspace(state, snapshot.workspace));
-  scoped.update((state) => ({ ...state, bridge_id: target }));
+  scoped.update((state) => (state.bridge_id === target ? state : { ...state, bridge_id: target }));
   if (snapshot.terminal) {
-    scoped.update((state) => ({ ...state, terminal: snapshot.terminal }));
+    scoped.update((state) => {
+      const terminal = same_json(snapshot.terminal, state.terminal)
+        ? state.terminal
+        : snapshot.terminal;
+
+      return terminal === state.terminal ? state : { ...state, terminal };
+    });
   }
   if (snapshot.cliPane) {
-    scoped.update((state) => ({ ...state, cliPane: { ...state.cliPane, ...snapshot.cliPane } }));
+    scoped.update((state) => {
+      const cliPane = { ...state.cliPane, ...snapshot.cliPane };
+      return same_json(cliPane, state.cliPane) ? state : { ...state, cliPane };
+    });
   }
   if (snapshot.cli) {
-    scoped.update((state) => ({
-      ...state,
-      cli: {
-        terminals: Array.isArray(snapshot.cli.terminals) ? snapshot.cli.terminals : state.cli.terminals,
-        background: Array.isArray(snapshot.cli.background) ? snapshot.cli.background : state.cli.background,
-      },
-    }));
+    scoped.update((state) => {
+      const current = state.cli || {};
+      const terminals = prefer_unchanged(current.terminals, snapshot.cli.terminals);
+      const background = prefer_unchanged(current.background, snapshot.cli.background);
+
+      if (terminals === current.terminals && background === current.background) return state;
+      return { ...state, cli: { terminals, background } };
+    });
   }
   if (snapshot.sessionId !== undefined) {
     scoped.update((state) => ({ ...state, session_id: snapshot.sessionId }));
@@ -48,7 +59,11 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
     scoped.update((state) => ({ ...state, git_branch: snapshot.gitBranch }));
   }
   if (snapshot.agent) scoped.update((state) => apply_agent(state, snapshot.agent));
-  if (snapshot.modes) scoped.update((state) => ({ ...state, modes: snapshot.modes }));
+  if (snapshot.modes) {
+    scoped.update((state) =>
+      same_json(snapshot.modes, state.modes) ? state : { ...state, modes: snapshot.modes },
+    );
+  }
   if (Array.isArray(snapshot.configOptions)) {
     replace_config_options(scoped, snapshot.configOptions);
   }
@@ -58,18 +73,16 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
     activity: snapshot.activity || state.activity,
     activity_detail:
       snapshot.activityDetail || (snapshot.status === 'exited' ? snapshot.detail || '' : ''),
-    subagents: Array.isArray(snapshot.subagents) ? snapshot.subagents : state.subagents,
+    subagents: prefer_unchanged(state.subagents, snapshot.subagents),
     ...apply_agent_details(
       state,
       Array.isArray(snapshot.subagents) ? snapshot.subagents : state.subagents,
     ),
-    skills: Array.isArray(snapshot.skills) ? snapshot.skills : state.skills,
-    mcp_servers: Array.isArray(snapshot.mcpServers) ? snapshot.mcpServers : state.mcp_servers,
-    hooks: Array.isArray(snapshot.hooks) ? snapshot.hooks : state.hooks,
-    workflows: Array.isArray(snapshot.workflows) ? snapshot.workflows : state.workflows,
-    context_files: Array.isArray(snapshot.contextFiles)
-      ? snapshot.contextFiles
-      : state.context_files,
+    skills: prefer_unchanged(state.skills, snapshot.skills),
+    mcp_servers: prefer_unchanged(state.mcp_servers, snapshot.mcpServers),
+    hooks: prefer_unchanged(state.hooks, snapshot.hooks),
+    workflows: prefer_unchanged(state.workflows, snapshot.workflows),
+    context_files: prefer_unchanged(state.context_files, snapshot.contextFiles),
     details_supported:
       snapshot.detailsSupported === undefined
         ? state.details_supported
@@ -126,4 +139,8 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
 
   apply_status(scoped, snapshot.status);
   scoped.update((state) => (state.stopping ? state : restore_turn_state(state)));
+}
+
+function prefer_unchanged(current, incoming) {
+  return Array.isArray(incoming) && !same_json(incoming, current) ? incoming : current;
 }

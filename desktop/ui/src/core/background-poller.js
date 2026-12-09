@@ -4,11 +4,19 @@ export const POLL_VISIBLE_MS = 2000;
 export const POLL_COLLAPSED_MS = 5000;
 
 export class BackgroundPoller {
-  constructor({ fetch_state, on_state, on_error, is_visible = () => true, is_collapsed = () => false }) {
+  constructor({
+    fetch_state,
+    on_state,
+    on_error,
+    is_visible = () => true,
+    is_active = () => true,
+    is_collapsed = () => false,
+  }) {
     this.fetch_state = fetch_state;
     this.on_state = on_state;
     this.on_error = on_error;
     this.is_visible = is_visible;
+    this.is_active = is_active;
     this.is_collapsed = is_collapsed;
     this.bridge_id = null;
     this.supported = true;
@@ -41,6 +49,7 @@ export class BackgroundPoller {
     this.stop();
     if (!this.bridge_id || !this.supported) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    if (!this.is_active()) return;
 
     const delay = this.is_collapsed() ? POLL_COLLAPSED_MS : POLL_VISIBLE_MS;
     this._timer = setTimeout(() => this.tick(), delay);
@@ -48,6 +57,11 @@ export class BackgroundPoller {
 
   async tick() {
     if (!this.bridge_id || this._inflight || !this.supported) return;
+    if (!this.is_active()) {
+      this.schedule();
+      return;
+    }
+
     if (!this.is_visible()) {
       this.schedule();
       return;
