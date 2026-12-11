@@ -1542,6 +1542,20 @@ async def main_async(
             security_config=args.security_config,
         )
 
+        # Auto-load hooks from default locations (global ~/.cecli/hooks/ and
+        # project-local .cecli/hooks/) so they register on the primary agent's
+        # per-coder HookManager. Supports Anthropic JSON and cecli YAML/JSON
+        # formats; the --hooks arg below adds session-specific hooks on top.
+        try:
+            hook_registry = HookService.get_registry(coder)
+            default_hooks = hook_registry.load_default_hooks()
+            if args.verbose and default_hooks:
+                io.tool_output(
+                    f"Loaded {len(default_hooks)} hooks from default locations:"
+                    f" {', '.join(default_hooks)}"
+                )
+        except Exception as e:
+            io.tool_warning(f"Failed to load default hooks: {e}")
         # Load hooks if specified (after coder creation so they register
         # on the primary agent's per-coder HookManager)
         if args.hooks:
