@@ -46,6 +46,7 @@ from cecli.helpers.server.acp.events import (
     STATE_REQUIRES_ACTION,
     STATE_RUNNING,
     state_update,
+    voice_update,
 )
 
 PROTOCOL_VERSION = 1
@@ -196,6 +197,10 @@ class AcpAgent:
         self._shutdown_started = False
         self._termination_requested = False
         self._background_emitter = None
+        self._voice_task: asyncio.Task | None = None
+        self._voice_stop_queue = None
+        self._voice_language: str | None = None
+        self._voice_instance: Any = None
 
     # ── Lifecycle ───────────────────────────────────────────────
 
@@ -317,6 +322,7 @@ class AcpAgent:
                 self._on_response(msg)
 
     def _on_eof(self) -> None:
+        self._cancel_voice()
         self._cancel_pending_requests()
         if self.turn is not None:
             self.turn.cancelled = True
@@ -355,6 +361,7 @@ class AcpAgent:
             "cecli/complete": self._on_cecli_complete,
             "cecli/background": self._on_cecli_background,
             "cecli/browser": self._on_cecli_browser,
+            "cecli/voice": self._on_cecli_voice,
             "cecli/subagent/message": self._on_cecli_subagent_message,
         }
         handler = handlers.get(method)
@@ -404,6 +411,7 @@ class AcpAgent:
                 f"This cecli process serves {self.cwd}; start another agent for {cwd}",
             )
         self.mcp.want(params.get("mcpServers"))
+        self._cancel_voice()
         if not self._ready:
             self._deferred_new.append(request_id)
             return _DEFERRED
@@ -514,6 +522,157 @@ class AcpAgent:
             }
         )
         return {"ok": True, "steered": True}
+
+    def _on_cecli_voice(self, params: dict, request_id: Any) -> dict:
+        """Start or stop microphone transcription for this session."""
+        self._require_session(params.get("sessionId"))
+        action = str(params.get("action") or "toggle")
+
+        if action == "toggle":
+            action = "stop" if self._voice_task is not None else "start"
+
+        if action in ("stop", "cancel"):
+            return self._stop_voice(cancel=action == "cancel")
+
+        if action != "start":
+            raise AcpError(INVALID_PARAMS, "action must be start, stop, cancel, or toggle")
+
+        return self._start_voice()
+
+    def _start_voice(self) -> dict:
+        """Begin recording without blocking the dispatcher until the user stops."""
+        import queue
+
+        from cecli import voice as voice_module
+
+        if self._voice_task is not None and not self._voice_task.done():
+            return {"ok": True, "recording": True, "language": self._voice_language}
+
+        try:
+            import moonshine_voice  # noqa: F401
+        except ImportError as err:
+            raise AcpError(
+                INTERNAL_ERROR, "moonshine-voice is not installed (pip install moonshine-voice)"
+            ) from err
+
+        coder = self._require_coder()
+        commands = getattr(coder, "commands", None)
+        get_user_language = getattr(coder, "get_user_language", None)
+        language = voice_module.resolve_moonshine_language(
+            getattr(commands, "voice_language", None),
+            get_user_language() if callable(get_user_language) else None,
+        )
+
+        try:
+            instance = voice_module.Voice(
+                audio_format=getattr(commands, "voice_format", None) or "wav",
+                device_name=getattr(commands, "voice_input_device", None),
+            )
+        except voice_module.SoundDeviceError as err:
+            raise AcpError(INTERNAL_ERROR, f"No microphone is available: {err}") from err
+
+        stop_queue = queue.Queue()
+        self._voice_stop_queue = stop_queue
+        self._voice_language = language
+        self._voice_instance = instance
+        loop = self._loop or asyncio.get_running_loop()
+        self._voice_task = loop.create_task(self._run_voice(instance, stop_queue, language))
+        self._voice_task.add_done_callback(self._on_voice_done)
+        self.send_update(voice_update(state="recording", language=language))
+        return {"ok": True, "recording": True, "language": language}
+
+    def _stop_voice(self, cancel: bool = False) -> dict:
+        """Ask the recording worker to finish and transcribe what it has."""
+        task = self._voice_task
+        if task is None or task.done():
+            return {"ok": True, "recording": False}
+
+        if self._voice_stop_queue is not None:
+            self._voice_stop_queue.put(None)
+
+        if cancel:
+            task.cancel()
+        else:
+            self.send_update(voice_update(state="transcribing"))
+
+        return {"ok": True, "recording": False, "stopping": True}
+
+    async def _run_voice(self, instance: Any, stop_queue: Any, language: str | None) -> None:
+        """Stream partial transcripts to the client until the recording ends."""
+
+        def on_text(text: str) -> None:
+            self.send_update(voice_update(state="partial", text=str(text or "")))
+
+        def on_status(message: str) -> None:
+            text = str(message or "").strip().lstrip("⬤⏺").strip()
+
+            # The CLI's stop-key hint is keyboard chrome; the desktop renders its
+            # own shortcut in the composer hint row.
+            if text.lower().startswith("recording:"):
+                return
+            if "Transcribing" in text:
+                phase = "transcribing"
+            elif "Downloading" in text:
+                phase = "preparing"
+            else:
+                phase = "status"
+            self.send_update(voice_update(state=phase, message=text))
+
+        try:
+            text = await instance.record_and_transcribe(
+                language=language,
+                on_text=on_text,
+                on_status=on_status,
+                stop_queue=stop_queue,
+            )
+            self.send_update(voice_update(state="final", text=str(text or "")))
+        except asyncio.CancelledError:
+            self.send_update(voice_update(state="cancelled"))
+            raise
+        except Exception as err:
+            log(f"voice recording failed: {err!r}")
+            self.send_update(voice_update(state="error", message=str(err)))
+        finally:
+            self._voice_task = None
+            self._voice_stop_queue = None
+            if self._voice_instance is instance:
+                self._voice_instance = None
+            close_future = asyncio.get_running_loop().run_in_executor(None, instance.close)
+            close_future.add_done_callback(lambda future: future.cancelled() or future.exception())
+            try:
+                await asyncio.shield(close_future)
+            except asyncio.CancelledError:
+                pass
+
+    def _on_voice_done(self, task: asyncio.Task) -> None:
+        """Release a recording task that was cancelled before its coroutine ran."""
+        if self._voice_task is not task:
+            return
+
+        self._voice_task = None
+        self._voice_stop_queue = None
+        instance = self._voice_instance
+        if instance is None:
+            return
+        try:
+            self.send_update(voice_update(state="cancelled"))
+        except Exception:
+            pass
+
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.run_in_executor(None, instance.close)
+        except RuntimeError:
+            pass
+
+    def _cancel_voice(self) -> None:
+        """Stop recording during shutdown without waiting on transcription."""
+        if self._voice_stop_queue is not None:
+            self._voice_stop_queue.put(None)
+        if self._voice_task is not None and not self._voice_task.done():
+            self._voice_task.cancel()
 
     def _on_session_cancel(self, params: dict, request_id: Any) -> None:
         if params.get("sessionId") != self.session_id:

@@ -67,6 +67,43 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
   if (Array.isArray(snapshot.configOptions)) {
     replace_config_options(scoped, snapshot.configOptions);
   }
+  const voice_phases = ['recording', 'preparing', 'transcribing', 'status', 'partial'];
+  if (
+    snapshot.voice &&
+    typeof snapshot.voice === 'object' &&
+    voice_phases.includes(snapshot.voice.state)
+  ) {
+    scoped.update((state) => {
+      const phase = snapshot.voice.state || state.voice.phase || 'idle';
+      const partial =
+        typeof snapshot.voice.text === 'string' ? snapshot.voice.text : state.voice.partial;
+      const message = snapshot.voice.message || state.voice.message || '';
+      if (state.voice.active && partial.length < (state.voice.partial || '').length) {
+        return state;
+      }
+
+      if (
+        state.voice.phase === phase &&
+        state.voice.partial === partial &&
+        state.voice.message === message
+      ) {
+        return state;
+      }
+
+      return {
+        ...state,
+        voice: {
+          ...state.voice,
+          ...snapshot.voice,
+          phase,
+          partial,
+          message,
+          active: voice_phases.includes(phase),
+          revision: (state.voice.revision || 0) + 1,
+        },
+      };
+    });
+  }
 
   scoped.update((state) => ({
     ...state,

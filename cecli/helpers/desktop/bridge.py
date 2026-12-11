@@ -196,6 +196,7 @@ class AcpBridge:
         self.shared_browser: dict[str, Any] | None = None
         self.background_event_sink = None
         self._browser_announced = False
+        self.voice_state: dict[str, Any] = {}
 
     async def start(self) -> None:
         """Launch the child and perform the ACP handshake in the background."""
@@ -233,6 +234,7 @@ class AcpBridge:
             "createdAt": self.created_at,
             "lastActivity": self.last_activity,
             "subagents": self._subagent_entries(),
+            "voice": self.voice_state,
             "detailsSupported": self.details_supported,
             "skills": self.details.get("skills", []),
             "mcpServers": self.details.get("mcpServers", []),
@@ -282,6 +284,22 @@ class AcpBridge:
             raise BridgeError(409, "The agent is not ready to steer")
         self.last_activity = time.time()
 
+    async def voice(self, action: str) -> dict:
+        """Start or stop recording through the agent's ``cecli/voice`` method."""
+        if self.status != "ready" or self.session_id is None:
+            raise BridgeError(409, "The agent is not ready")
+        try:
+            result = await self._request(
+                "cecli/voice",
+                {"sessionId": self.session_id, "action": action},
+                timeout=20.0,
+            )
+        except AcpError as err:
+            raise BridgeError(502, str(err)) from err
+
+        self.last_activity = time.time()
+        return result if isinstance(result, dict) else {}
+
     async def cancel(self) -> None:
         """Send the cancellation notification for the current turn."""
         if self.session_id is None:
@@ -303,6 +321,7 @@ class AcpBridge:
         self.session_id = None
         self.config_options = []
         self.modes = {}
+        self.voice_state = {}
         self.active_agent_session_id = None
         self.status = "starting"
         self.status_detail = None
@@ -558,6 +577,7 @@ class AcpBridge:
         self.activity_detail = ""
         self.busy = False
         self.session_id = None
+        self.voice_state = {}
         print(
             f"session {self.bridge_id} failed to start: {self.status_detail}",
             file=sys.stderr,
@@ -695,6 +715,7 @@ class AcpBridge:
         self.connection = None
         self.busy = False
         self.session_id = None
+        self.voice_state = {}
         self._session_pending = False
         self._cancel_task(self._poll_task)
         self._cancel_task(self._details_task)
@@ -825,6 +846,7 @@ class AcpBridge:
         self.session_id = None
         self.config_options = []
         self.modes = {}
+        self.voice_state = {}
         self._session_pending = False
         self._fail_pending(self.status_detail)
         await self._cancel_permissions()
@@ -897,6 +919,10 @@ class AcpBridge:
                     self.activity_detail = ""
             if update.get("scope") in DETAIL_SCOPES:
                 self._schedule_details_refresh()
+        elif kind == "voice_update":
+            if update.get("state") == "recording":
+                self.voice_state = {}
+            self.voice_state = {**self.voice_state, **update}
         elif kind == "subagent_update":
             self._track_subagent(params.get("sessionId"), update)
             await self._broadcast(self._subagents_event())
@@ -2060,6 +2086,8 @@ class DesktopServer:
             return await self._complete(body)
         if path == "/api/details":
             return await self._details(body)
+        if path == "/api/voice":
+            return await self._voice(body)
         if path == "/api/subagent/message":
             return await self._subagent_message(body)
         if path == "/api/subagent/cancel":
@@ -2509,6 +2537,24 @@ class DesktopServer:
 
         _append_prompt_history(bridge.workspace, text.strip())
         return self._json(202, {"ok": True, "steered": steered})
+
+    async def _voice(self, body: bytes) -> tuple[int, bytes, str]:
+        """Start or stop microphone recording for one bridge's session."""
+        data = self._decode_json(body)
+        if data is None:
+            return self._json(400, {"ok": False, "error": "invalid JSON"})
+
+        action = str(data.get("action") or "toggle")
+        if action not in ("start", "stop", "toggle", "cancel"):
+            return self._json(400, {"ok": False, "error": "unknown voice action"})
+
+        try:
+            bridge = self.sessions.get_mutation(data.get("bridgeId"))
+            result = await bridge.voice(action)
+        except BridgeError as err:
+            return self._json(err.status, {"ok": False, "error": str(err)})
+
+        return self._json(200, {"ok": True, "result": result})
 
     async def _paste(self, body: bytes) -> tuple[int, bytes, str]:
         """Save a clipboard image to a temp file, then add it to the chat."""

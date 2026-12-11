@@ -323,3 +323,20 @@ export function group_context_files(files) {
 
   return groups;
 }
+
+/** Locate the live voice transcript inside a composer value after user edits. */
+export function voice_span(value, range, last) {
+  const start = Math.min(range.start, value.length);
+  const end = Math.min(Math.max(range.end, start), value.length);
+  if (!last || value.slice(start, end) === last) return { start, end };
+
+  let found = -1;
+  let index = value.indexOf(last);
+  while (index !== -1) {
+    if (found === -1 || Math.abs(index - start) < Math.abs(found - start)) found = index;
+    index = value.indexOf(last, index + 1);
+  }
+
+  if (found === -1) return { start, end };
+  return { start: found, end: found + last.length };
+}

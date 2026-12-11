@@ -696,6 +696,37 @@ class BridgeTest(unittest.TestCase):
         self.request("POST", "/api/cancel")
         reader.collect_until(lambda event: event.get("type") == "prompt_done", timeout=6.0)
 
+    def test_voice_route_streams_partials_and_final(self) -> None:
+        self.wait_ready()
+        reader = self.open_events()
+        reader.drain()
+
+        status, body = self.request("POST", "/api/voice", {"action": "start"})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["result"]["recording"])
+
+        events = reader.collect_until(
+            lambda event: event.get("type") == "update"
+            and event["update"].get("sessionUpdate") == "voice_update"
+            and event["update"].get("state") == "partial"
+        )
+        self.assertEqual(events[-1]["update"]["text"], "hello")
+
+        status, body = self.request("POST", "/api/voice", {"action": "stop"})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["result"]["stopping"])
+
+        events = reader.collect_until(
+            lambda event: event.get("type") == "update" and event["update"].get("state") == "final"
+        )
+        self.assertEqual(events[-1]["update"]["text"], "hello world")
+
+        state = self.wait_state(lambda snapshot: snapshot.get("voice", {}).get("state") == "final")
+        self.assertEqual(state["voice"]["text"], "hello world")
+
+        status, _ = self.request("POST", "/api/voice", {"action": "sing"})
+        self.assertEqual(status, 400)
+
     def test_cancel_reports_cancelled(self) -> None:
         self.wait_ready()
         reader = self.open_events()

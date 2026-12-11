@@ -554,6 +554,18 @@ def handle_steer(request_id: Any, params: dict[str, Any]) -> None:
     )
 
 
+def handle_voice(request_id: Any, params: dict[str, Any]) -> None:
+    """Echo one recording cycle so the bridge can forward voice updates."""
+    if params.get("action") == "stop":
+        result(request_id, {"ok": True, "recording": False, "stopping": True})
+        update({"sessionUpdate": "voice_update", "state": "final", "text": "hello world"})
+        return
+
+    result(request_id, {"ok": True, "recording": True, "language": "en"})
+    update({"sessionUpdate": "voice_update", "state": "recording", "language": "en"})
+    update({"sessionUpdate": "voice_update", "state": "partial", "text": "hello"})
+
+
 def handle_subagent_message(request_id: Any, params: dict[str, Any]) -> None:
     """Echo a user message into a child session, like the real agent does."""
     session_id = params.get("sessionId")
@@ -672,6 +684,8 @@ def dispatch(message: dict[str, Any]) -> None:
         handle_background(request_id, params)
     elif method == "cecli/steer":
         handle_steer(request_id, params)
+    elif method == "cecli/voice":
+        handle_voice(request_id, params)
     elif method == "cecli/subagent/message":
         handle_subagent_message(request_id, params)
     elif method in ("cecli/skill", "cecli/mcp"):

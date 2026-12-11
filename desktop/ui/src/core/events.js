@@ -104,6 +104,7 @@ function handle_status_event(store, payload) {
   if (payload.detail) push_log(store, String(payload.detail), 'info');
 
   if (payload.status === 'exited') {
+    reset_voice(store);
     store.update((state) => {
       const finalized = finalize_assistant(state);
       return {
@@ -124,6 +125,7 @@ function handle_status_event(store, payload) {
 /** Session creation/replacement resets stale transcript contents. */
 function handle_session_event(store, payload) {
   adopt_session(store, payload.sessionId);
+  reset_voice(store);
   if (payload.modes) store.update((state) => ({ ...state, modes: payload.modes }));
   if (Array.isArray(payload.configOptions)) {
     replace_config_options(store, payload.configOptions);
@@ -136,7 +138,14 @@ function handle_update(store, update, session_id = null, bridge_id = null) {
 
   const kind = update_kind(update);
   const quiet = store.state.suppress_transcript;
-  const non_transcript = ['usage_update', 'config_option_update', 'current_mode_update', 'state_update', 'subagent_update'];
+  const non_transcript = [
+    'usage_update',
+    'config_option_update',
+    'current_mode_update',
+    'state_update',
+    'subagent_update',
+    'voice_update',
+  ];
   if (quiet && !non_transcript.includes(kind)) return;
 
   if (update_kind(update) === 'subagent_update') {
@@ -191,7 +200,8 @@ function handle_update(store, update, session_id = null, bridge_id = null) {
     case 'state_update':
       handle_state_update(store, update, agent_id);
       break;
-    default:
+    case 'voice_update':
+      handle_voice_update(store, update);
       break;
   }
 }
@@ -236,6 +246,64 @@ function handle_state_update(store, update, agent_id = null) {
         busy_message: '',
       };
     });
+  }
+}
+
+/** Return a recording's UI state to idle without wiping the draft. */
+function reset_voice(store) {
+  store.update((state) => {
+    const voice = state.voice || {};
+    if (!voice.active && !voice.partial && voice.phase === 'idle') return state;
+
+    return {
+      ...state,
+      voice: {
+        ...voice,
+        active: false,
+        phase: 'idle',
+        partial: '',
+        message: '',
+        revision: (voice.revision || 0) + 1,
+      },
+    };
+  });
+}
+
+/** Mirror voice recording state and surface failures. */
+function handle_voice_update(store, update) {
+  const phase = typeof update.state === 'string' ? update.state : 'idle';
+  const active = ['recording', 'preparing', 'transcribing', 'status', 'partial'].includes(phase);
+  const has_text = typeof update.text === 'string';
+
+  store.update((state) => {
+    const previous = state.voice || {};
+    const partial = has_text ? update.text : previous.partial || '';
+    const message =
+      typeof update.message === 'string'
+        ? update.message
+        : phase === 'recording'
+          ? ''
+          : active
+            ? previous.message || ''
+            : '';
+
+    return {
+      ...state,
+      voice: {
+        active,
+        phase,
+        partial,
+        message,
+        language: update.language || previous.language || null,
+        revision: (previous.revision || 0) + 1,
+      },
+    };
+  });
+
+  if (phase === 'error' && update.message) {
+    push_toast(store, `Voice: ${update.message}`, 'error');
+  } else if (phase === 'final' && !String(update.text || '').trim()) {
+    push_toast(store, 'No speech detected', 'info');
   }
 }
 

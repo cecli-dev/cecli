@@ -65,3 +65,18 @@ def state_update(
         payload["scope"] = scope
     payload.update(extra)
     return payload
+
+
+def voice_update(state: str, text: str | None = None, **extra: Any) -> dict[str, Any]:
+    """Build a ``voice_update`` payload for microphone recording.
+
+    ``state`` moves through ``recording``, ``preparing`` (model download),
+    ``transcribing``, ``partial``, ``final``, ``cancelled`` and ``error``.
+    ``text`` carries the cumulative transcript on partial and final events;
+    ``message`` (via ``extra``) carries status or error text.
+    """
+    payload = session_update("voice_update", state=state)
+    if text is not None:
+        payload["text"] = text
+    payload.update(extra)
+    return payload

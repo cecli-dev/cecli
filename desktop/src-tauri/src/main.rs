@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 mod bridge_mode;
@@ -1202,7 +1203,13 @@ fn build_window(
         .inner_size(1180.0, 840.0)
         .zoom_hotkeys_enabled(true)
         .min_inner_size(720.0, 520.0)
-        .background_color(webview_background(&theme));
+        .background_color(webview_background(&theme))
+        // Voice capture is normally done by the Python bridge, but allow the
+        // webview microphone so a future client-side recorder works too.
+        .on_permission_request(|_webview, kind| match kind {
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        });
 
     let window_icon = app
         .default_window_icon()
@@ -1219,6 +1226,22 @@ fn build_window(
     }
 
     let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+
+        // WebKitGTK disables media streams by default, which makes
+        // navigator.mediaDevices.getUserMedia fail even after the permission
+        // request is allowed. Enable capture on the underlying GTK webview.
+        window.with_webview(|webview| {
+            let view = webview.inner();
+            if let Some(settings) = view.settings() {
+                settings.set_enable_media_stream(true);
+                settings.set_enable_webrtc(true);
+            }
+        })?;
+    }
     set_window_theme(&window, &theme);
     spawn_theme_watcher(window.clone(), theme.clone(), shutdown);
 

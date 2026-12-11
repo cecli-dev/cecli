@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
@@ -142,6 +143,7 @@ def test_run_record_process_device_selection():
         patch("os.remove"),
         patch("os.path.exists", return_value=True),
         patch("os.dup"),
+        patch("cecli.voice._silence_native_stderr", contextlib.nullcontext),
         patch("os.fdopen"),
     ):
         # Setup mocks
@@ -199,6 +201,7 @@ def test_run_record_process_no_device_found():
         patch("os.remove"),
         patch("os.path.exists", return_value=True),
         patch("os.dup"),
+        patch("cecli.voice._silence_native_stderr", contextlib.nullcontext),
         patch("os.fdopen"),
     ):
         # Setup mocks - device not found
@@ -348,6 +351,7 @@ def test_worker_queue_mode_skips_stdin(streaming, payload):
         ),
         patch("cecli.voice.sys.stdin") as stdin,
         patch("cecli.voice.os.dup") as dup,
+        patch("cecli.voice._silence_native_stderr", contextlib.nullcontext),
         patch("cecli.voice.os.fdopen") as fdopen,
         patch("cecli.voice.tempfile.NamedTemporaryFile") as tempfile,
         patch("cecli.voice.os.path.exists", return_value=False),
@@ -479,3 +483,70 @@ def test_open_input_stream_reports_when_nothing_starts():
 
     assert "No microphone input device could be started" in str(excinfo.value)
     assert "Wait timed out" in str(excinfo.value)
+
+
+def test_streaming_returns_streamed_text_when_stop_is_empty():
+    """Streamed lines survive a streaming model that returns no final transcript."""
+    import queue
+    import types
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from cecli.voice import _record_and_stream
+
+    transcriber_module = types.ModuleType("moonshine_voice.transcriber")
+
+    class LineEvent:
+        def __init__(self, line):
+            self.line = line
+
+    class LineStarted(LineEvent):
+        pass
+
+    class LineTextChanged(LineEvent):
+        pass
+
+    class LineCompleted(LineEvent):
+        pass
+
+    transcriber_module.LineStarted = LineStarted
+    transcriber_module.LineTextChanged = LineTextChanged
+    transcriber_module.LineCompleted = LineCompleted
+
+    transcriber = MagicMock()
+    transcriber.stop.return_value = SimpleNamespace(lines=[])
+    text_queue = queue.Queue()
+    stop_queue = queue.Queue()
+    stop_queue.put(None)
+
+    def on_audio(data, sample_rate):
+        transcriber._listener(LineTextChanged(SimpleNamespace(text="hello world")))
+
+    transcriber.add_listener.side_effect = lambda callback: setattr(
+        transcriber, "_listener", callback
+    )
+    transcriber.add_audio.side_effect = on_audio
+
+    audio = queue.Queue()
+    audio.put(np.zeros(160, dtype=np.float32))
+
+    with (
+        patch.dict("sys.modules", {"moonshine_voice.transcriber": transcriber_module}),
+        patch("cecli.voice._build_transcriber", return_value=transcriber),
+        patch("cecli.voice._open_input_stream", return_value=nullcontext(MagicMock())),
+    ):
+        result = _record_and_stream(
+            audio,
+            MagicMock(),
+            16000,
+            None,
+            "en",
+            text_queue,
+            status_queue=queue.Queue(),
+            stop_queue=stop_queue,
+        )
+
+    assert result == "hello world"
+    transcriber.close.assert_called_once()
