@@ -36,7 +36,7 @@ class ConversationFiles:
         self._file_context_versions: Dict[str, int] = {}
         self._file_stub_contents: Dict[str, str] = {}
         self._file_to_message_id: Dict[str, str] = {}
-        self._image_files: Dict[str, bool] = {}
+        self._media_files: Dict[str, str] = {}
         self._numbered_contexts: Dict[str, List[Tuple[int, int]]] = {}
         self._last_merged_ranges: Dict[str, List[Tuple[int, int]]] = {}
         self._emitted_contexts: Dict[str, List[Tuple[int, int]]] = (
@@ -425,30 +425,28 @@ class ConversationFiles:
             self._file_stub_contents.pop(abs_fname, None)
             self._file_json_contents.pop(abs_fname, None)
             self._file_to_message_id.pop(abs_fname, None)
-            self._image_files.pop(abs_fname, None)
+            self._media_files.pop(abs_fname, None)
             self._emitted_contexts.pop(abs_fname, None)
             if clear_contexts:
                 self._numbered_contexts.pop(abs_fname, None)
 
-    def add_image_file(self, fname: str) -> None:
-        """
-        Track an image file.
-
-        Args:
-            fname: Absolute file path of image
-        """
+    def add_media_file(self, fname: str, kind: str = "image") -> None:
+        """Track a non-text file and the modality it was sent as."""
         abs_fname = os.path.abspath(fname)
-        self._image_files[abs_fname] = True
+        self._media_files[abs_fname] = kind
+
+    def remove_media_file(self, fname: str) -> None:
+        """Remove a non-text file from tracking."""
+        abs_fname = os.path.abspath(fname)
+        self._media_files.pop(abs_fname, None)
+
+    def add_image_file(self, fname: str) -> None:
+        """Backward-compatible alias for :meth:`add_media_file`."""
+        self.add_media_file(fname, "image")
 
     def remove_image_file(self, fname: str) -> None:
-        """
-        Remove an image file from tracking.
-
-        Args:
-            fname: Absolute file path of image
-        """
-        abs_fname = os.path.abspath(fname)
-        self._image_files.pop(abs_fname, None)
+        """Backward-compatible alias for :meth:`remove_media_file`."""
+        self.remove_media_file(fname)
 
     def get_all_tracked_files(self) -> set:
         """
@@ -458,8 +456,8 @@ class ConversationFiles:
             Set of all tracked file paths
         """
         regular_files = set(self._file_contents_original.keys())
-        image_files = set(self._image_files.keys())
-        return regular_files.union(image_files)
+        media_files = set(self._media_files.keys())
+        return regular_files.union(media_files)
 
     def update_file_context(
         self, file_path: str, start_line: int, end_line: int, auto_remove=True

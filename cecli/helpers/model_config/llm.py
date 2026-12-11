@@ -16,6 +16,8 @@ RESPONSES_ENDPOINT = "/v1/responses"
 CHAT_ENDPOINT = "/v1/chat/completions"
 MESSAGES_ENDPOINT = "/v1/messages"
 
+_FILE_MODALITIES = frozenset({"file", "document", "pdf"})
+
 
 def derive_llm_config(provider: Optional[str], route: str, record: Optional[Dict]) -> Dict:
     """Return the ``llm`` config block for a model.
@@ -30,6 +32,7 @@ def derive_llm_config(provider: Optional[str], route: str, record: Optional[Dict
     """
     reasoning = supports_reasoning(record)
     record = record or {}
+    modalities = _modalities(record)
     endpoints = record.get("supported_endpoints") or []
     mode = _endpoint_mode(endpoints, provider, route, record)
     llm: Dict = {
@@ -51,8 +54,40 @@ def derive_llm_config(provider: Optional[str], route: str, record: Optional[Dict
         "supports_response_schema": bool(record.get("supports_response_schema", True)),
         "supports_reasoning": reasoning,
         "supports_tool_choice": bool(record.get("supports_tool_choice", True)),
-        "supports_vision": bool(record.get("supports_vision", False)),
+        "supports_vision": _supports_modality(record, modalities, "image", "supports_vision"),
     }
+
+    audio_support = _explicit_flag(record, "supports_audio_input", "supports_audio")
+
+    if audio_support is None and "audio" in modalities:
+        audio_support = True
+
+    if audio_support is not None:
+        llm["supports_audio"] = audio_support
+
+    video_support = _explicit_flag(record, "supports_video_input", "supports_video")
+
+    if video_support is None and "video" in modalities:
+        video_support = True
+
+    if video_support is not None:
+        llm["supports_video"] = video_support
+
+    if "supports_pdf_input" in record:
+        llm["supports_pdf_input"] = bool(record.get("supports_pdf_input", False))
+        llm["supports_file_input"] = bool(
+            record.get("supports_file_input", record.get("supports_pdf_input", False))
+        )
+
+    elif "supports_file_input" in record:
+        llm["supports_file_input"] = bool(record.get("supports_file_input", False))
+
+    elif modalities & _FILE_MODALITIES:
+        llm["supports_file_input"] = True
+
+        if "pdf" in modalities:
+            llm["supports_pdf_input"] = True
+
     endpoint = _endpoint_for_mode(mode, endpoints, provider, route, record)
 
     if endpoint:
@@ -106,3 +141,32 @@ def _should_use_responses(provider, route, record):
         return True
 
     return False
+
+
+def _modalities(record: Dict) -> set:
+    """Return the normalized input modalities advertised by a metadata record."""
+    modalities = record.get("supported_modalities") or []
+
+    if not isinstance(modalities, list):
+        return set()
+
+    return {str(modality).lower() for modality in modalities}
+
+
+def _explicit_flag(record: Dict, *keys: str) -> Optional[bool]:
+    """Return the first explicit capability flag present in ``keys``."""
+    for key in keys:
+        if key in record:
+            return bool(record[key])
+
+    return None
+
+
+def _supports_modality(record: Dict, modalities: set, modality: str, *keys: str) -> bool:
+    """Resolve a capability from explicit flags, then ``supported_modalities``."""
+    explicit = _explicit_flag(record, *keys)
+
+    if explicit is not None:
+        return explicit
+
+    return modality in modalities
