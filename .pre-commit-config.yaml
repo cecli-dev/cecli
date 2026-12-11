@@ -21,7 +21,6 @@ repos:
         args: ["--skip", "cecli/website/docs/languages.md"]
         additional_dependencies:
           - tomli
-  - repo: local
     hooks:
       - id: filter-model-metadata
         name: Filter model metadata to chat mode only
