@@ -94,6 +94,7 @@ class Tool(BaseTool):
         Accepts an array of read operations to perform.
         Uses utility functions for path resolution and error handling.
         """
+        from cecli.helpers import mxc
         from cecli.helpers.conversation import ConversationService
 
         already_up_to_date = []
@@ -179,6 +180,21 @@ class Tool(BaseTool):
 
                 # 2. Resolve path
                 abs_path, rel_path = resolve_paths(coder, file_path)
+                try:
+                    mxc.check_read(coder, file_path)
+                except mxc.MxcError as exc:
+                    error_outputs.append(
+                        cls.format_error(
+                            coder,
+                            str(exc),
+                            file_path,
+                            range_start,
+                            range_end,
+                            read_index,
+                        )
+                    )
+                    continue
+
                 if not os.path.exists(abs_path):
                     # Check existence after resolving, as resolve_paths doesn't guarantee existence
                     error_outputs.append(

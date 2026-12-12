@@ -26,6 +26,7 @@ import {
   set_thought_open,
 } from './transcript.js';
 
+const SYNC_MS = 5000;
 export class Session {
   constructor(source) {
     this.store = source;
@@ -36,17 +37,28 @@ export class Session {
     this.reconnect_timer = null;
     this.reconnect_delay = RECONNECT_MIN_MS;
     this.pending_asides = false;
+    this.sync_timer = null;
+    this._activity_bound = false;
+    this._activity_inactive = true;
   }
 
   /** Open the SSE stream. */
   start() {
     this.connect();
     this.refresh_onboarding();
-    this.sync_timer = setInterval(() => this.sync_now(), 5000);
+    this._watch_activity();
+    if (!this._activity_bound) this._start_sync();
+  }
+
+  /** Stop periodic sync and detach window activity listeners. */
+  stop() {
+    this._stop_sync();
+    this._unwatch_activity();
   }
 
   /** Keep the agent tree and registries fresh when SSE is quiet. */
   sync_now() {
+    if (this._window_inactive()) return;
     if (!this.store.state.connected) return;
     this.refresh_sessions();
     if (!this.store.state.busy) this.refresh_state(this.store.active_bridge_id);
@@ -855,6 +867,71 @@ export class Session {
     for (const key of [...this.state_generations.keys()]) {
       if (!live.has(key)) this.state_generations.delete(key);
     }
+  }
+
+  _start_sync() {
+    if (this.sync_timer !== null) return;
+
+    this.sync_timer = setInterval(() => this.sync_now(), SYNC_MS);
+  }
+
+  _stop_sync() {
+    if (this.sync_timer === null) return;
+
+    clearInterval(this.sync_timer);
+    this.sync_timer = null;
+  }
+
+  _watch_activity() {
+    if (this._activity_bound || typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    this._activity_bound = true;
+    this._on_activity = () => this._sync_activity();
+    document.addEventListener('visibilitychange', this._on_activity);
+    window.addEventListener('focus', this._on_activity);
+    window.addEventListener('blur', this._on_activity);
+    this._sync_activity();
+  }
+
+  _unwatch_activity() {
+    if (!this._activity_bound) return;
+
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._on_activity);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', this._on_activity);
+      window.removeEventListener('blur', this._on_activity);
+    }
+
+    this._activity_bound = false;
+    this._on_activity = null;
+  }
+
+  _sync_activity() {
+    const inactive = this._window_inactive();
+    const was_inactive = this._activity_inactive;
+    this._activity_inactive = inactive;
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (root) root.toggleAttribute('data-window-inactive', inactive);
+
+    if (inactive) {
+      this._stop_sync();
+      return;
+    }
+
+    this._start_sync();
+    if (was_inactive) this.sync_now();
+  }
+
+  _window_inactive() {
+    if (typeof document === 'undefined') return true;
+    if (document.hidden) return true;
+
+    return typeof document.hasFocus === 'function' && !document.hasFocus();
   }
 }
 

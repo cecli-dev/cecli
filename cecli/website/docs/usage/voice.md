@@ -14,6 +14,22 @@ Type `/voice` and press Enter to start recording. Speak, then press Enter again 
 
 In the TUI you can start a recording at any time by pressing `ctrl+r`.
 
+## Voice in the desktop app
+
+The desktop app has a microphone button next to **Send** and uses the same
+`ctrl+r` shortcut. Press it to start recording, speak, then press it again to
+stop and transcribe. Partial transcripts appear in the composer as you speak;
+the final text can be edited before you send. Recording stops and inserts at the
+current cursor position, so it can append to an existing draft or replace a
+selection.
+
+The shortcut follows the TUI config: set `tui-config.key_bindings.voice` in
+your cecli config (the desktop mirrors it into `desktop.yml`), and both editors
+use the new key. Audio is captured and transcribed inside the cecli process by
+`sounddevice`/Moonshine, so the desktop app needs the same microphone setup as
+the CLI described below. On macOS the app asks for microphone permission on
+first use.
+
 ---
 
 ## Audio setup in WSL

@@ -143,6 +143,7 @@ class Tool(BaseTool):
         Can handle single edit or array of edits across multiple files.
         Each edit object must include its own file_path.
         """
+        from cecli.helpers import mxc
         from cecli.helpers.conversation import ConversationService, MessageTag
 
         if not coder.edit_allowed:
@@ -188,6 +189,8 @@ class Tool(BaseTool):
 
             for file_path_key, file_edits in edits_by_file.items():
                 try:
+                    mxc.check_write(coder, file_path_key)
+
                     create_edits = [(i, e) for i, e in file_edits if e.get("operation") == "create"]
 
                     if create_edits:

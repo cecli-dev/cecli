@@ -190,11 +190,13 @@ class AcpBridge:
         self.extra_sinks: list[Any] = []
         self.details_supported: bool | None = None
         self._details_task: asyncio.Task[Any] | None = None
+        self._details_signature: str | None = None
         self._poll_task: asyncio.Task[Any] | None = None
         self.available_commands: list[dict[str, Any]] = []
         self.shared_browser: dict[str, Any] | None = None
         self.background_event_sink = None
         self._browser_announced = False
+        self.voice_state: dict[str, Any] = {}
 
     async def start(self) -> None:
         """Launch the child and perform the ACP handshake in the background."""
@@ -232,6 +234,7 @@ class AcpBridge:
             "createdAt": self.created_at,
             "lastActivity": self.last_activity,
             "subagents": self._subagent_entries(),
+            "voice": self.voice_state,
             "detailsSupported": self.details_supported,
             "skills": self.details.get("skills", []),
             "mcpServers": self.details.get("mcpServers", []),
@@ -281,6 +284,22 @@ class AcpBridge:
             raise BridgeError(409, "The agent is not ready to steer")
         self.last_activity = time.time()
 
+    async def voice(self, action: str) -> dict:
+        """Start or stop recording through the agent's ``cecli/voice`` method."""
+        if self.status != "ready" or self.session_id is None:
+            raise BridgeError(409, "The agent is not ready")
+        try:
+            result = await self._request(
+                "cecli/voice",
+                {"sessionId": self.session_id, "action": action},
+                timeout=20.0,
+            )
+        except AcpError as err:
+            raise BridgeError(502, str(err)) from err
+
+        self.last_activity = time.time()
+        return result if isinstance(result, dict) else {}
+
     async def cancel(self) -> None:
         """Send the cancellation notification for the current turn."""
         if self.session_id is None:
@@ -302,6 +321,7 @@ class AcpBridge:
         self.session_id = None
         self.config_options = []
         self.modes = {}
+        self.voice_state = {}
         self.active_agent_session_id = None
         self.status = "starting"
         self.status_detail = None
@@ -351,7 +371,10 @@ class AcpBridge:
         """Tell the child which live browser browser-harness should use."""
         identity = (endpoint.get("cdpUrl"), endpoint.get("port"))
         if self._browser_announced and self.shared_browser is not None:
-            current = (self.shared_browser.get("cdpUrl"), self.shared_browser.get("port"))
+            current = (
+                self.shared_browser.get("cdpUrl"),
+                self.shared_browser.get("port"),
+            )
             if current == identity:
                 self.shared_browser = dict(endpoint)
                 return
@@ -378,7 +401,9 @@ class AcpBridge:
 
         try:
             await self._request(
-                "cecli/browser", {"sessionId": self.session_id, "action": "clear"}, timeout=10.0
+                "cecli/browser",
+                {"sessionId": self.session_id, "action": "clear"},
+                timeout=10.0,
             )
         except (AcpError, asyncio.TimeoutError):
             return
@@ -552,6 +577,7 @@ class AcpBridge:
         self.activity_detail = ""
         self.busy = False
         self.session_id = None
+        self.voice_state = {}
         print(
             f"session {self.bridge_id} failed to start: {self.status_detail}",
             file=sys.stderr,
@@ -689,6 +715,7 @@ class AcpBridge:
         self.connection = None
         self.busy = False
         self.session_id = None
+        self.voice_state = {}
         self._session_pending = False
         self._cancel_task(self._poll_task)
         self._cancel_task(self._details_task)
@@ -819,6 +846,7 @@ class AcpBridge:
         self.session_id = None
         self.config_options = []
         self.modes = {}
+        self.voice_state = {}
         self._session_pending = False
         self._fail_pending(self.status_detail)
         await self._cancel_permissions()
@@ -838,7 +866,11 @@ class AcpBridge:
             self._resolve_response(message)
             return
         await self._broadcast(
-            {"type": "log", "level": "warning", "message": "ignored malformed child message"}
+            {
+                "type": "log",
+                "level": "warning",
+                "message": "ignored malformed child message",
+            }
         )
 
     async def _handle_notification(self, message: dict[str, Any]) -> None:
@@ -887,6 +919,10 @@ class AcpBridge:
                     self.activity_detail = ""
             if update.get("scope") in DETAIL_SCOPES:
                 self._schedule_details_refresh()
+        elif kind == "voice_update":
+            if update.get("state") == "recording":
+                self.voice_state = {}
+            self.voice_state = {**self.voice_state, **update}
         elif kind == "subagent_update":
             self._track_subagent(params.get("sessionId"), update)
             await self._broadcast(self._subagents_event())
@@ -978,13 +1014,17 @@ class AcpBridge:
 
         if isinstance(result, dict):
             self._apply_details(result)
-            await self._broadcast(
-                {
-                    "type": "details",
-                    "details": self.details,
-                    "subagents": self._subagent_entries(),
-                }
-            )
+            payload = {
+                "type": "details",
+                "details": self.details,
+                "subagents": self._subagent_entries(),
+            }
+            signature = json.dumps(payload, sort_keys=True, default=str)
+
+            if signature != self._details_signature:
+                self._details_signature = signature
+                await self._broadcast(payload)
+
         return self.details
 
     def _apply_details(self, result: dict[str, Any]) -> None:
@@ -1044,7 +1084,10 @@ class AcpBridge:
         await self._send_response(
             request_id,
             None,
-            error={"code": -32601, "message": f"Method not found: {message.get('method')}"},
+            error={
+                "code": -32601,
+                "message": f"Method not found: {message.get('method')}",
+            },
         )
 
     def _resolve_response(self, message: dict[str, Any]) -> None:
@@ -1209,7 +1252,10 @@ class AcpBridge:
         if self.status != "ready" or self.session_id is None:
             return
 
-        mode = next((option for option in self.config_options if option.get("id") == "mode"), None)
+        mode = next(
+            (option for option in self.config_options if option.get("id") == "mode"),
+            None,
+        )
         if mode is None:
             return
         if mode.get("currentValue") == "agent":
@@ -1254,7 +1300,11 @@ class AcpBridge:
             self._pending_permissions.pop(request_id, None)
             await self._send_response(request_id, {"outcome": {"outcome": "cancelled"}})
             await self._broadcast(
-                {"type": "permission_resolved", "requestId": request_id, "optionId": None}
+                {
+                    "type": "permission_resolved",
+                    "requestId": request_id,
+                    "optionId": None,
+                }
             )
 
     def _sync_modes(self, options: list[dict[str, Any]]) -> None:
@@ -1326,7 +1376,11 @@ class AcpBridge:
             try:
                 sink(event)
             except Exception as err:
-                print(f"cecli desktop event sink failed: {err}", file=sys.stderr, flush=True)
+                print(
+                    f"cecli desktop event sink failed: {err}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     def _cancel_task(self, task: asyncio.Task[Any] | None) -> None:
         if task is not None and not task.done():
@@ -1706,7 +1760,9 @@ class DesktopServer:
 
                 if headers.get("transfer-encoding"):
                     await self._write_json(
-                        writer, 400, {"ok": False, "error": "chunked bodies are not supported"}
+                        writer,
+                        400,
+                        {"ok": False, "error": "chunked bodies are not supported"},
                     )
                     return
 
@@ -1732,7 +1788,9 @@ class DesktopServer:
                     media_type = headers.get("content-type", "").split(";")[0].strip().lower()
                     if media_type != "application/json":
                         await self._write_json(
-                            writer, 415, {"ok": False, "error": "application/json is required"}
+                            writer,
+                            415,
+                            {"ok": False, "error": "application/json is required"},
                         )
                         return
 
@@ -2028,11 +2086,19 @@ class DesktopServer:
             return await self._complete(body)
         if path == "/api/details":
             return await self._details(body)
+        if path == "/api/voice":
+            return await self._voice(body)
         if path == "/api/subagent/message":
             return await self._subagent_message(body)
         if path == "/api/subagent/cancel":
             return await self._subagent_cancel(body)
-        if path in ("/api/skills", "/api/mcp", "/api/hooks", "/api/workflows", "/api/context"):
+        if path in (
+            "/api/skills",
+            "/api/mcp",
+            "/api/hooks",
+            "/api/workflows",
+            "/api/context",
+        ):
             return await self._registry_action(path.rsplit("/", 1)[-1], body)
 
         return self._json(404, {"ok": False, "error": "not found"})
@@ -2416,9 +2482,12 @@ class DesktopServer:
                 if action in (None, "list"):
                     await bridge.refresh_details()
                     return self._json(200, {"ok": True, "hooks": bridge.details["hooks"]})
-                if action not in ("load", "remove", "enable", "disable") or not isinstance(
-                    name, str
-                ):
+                if action not in (
+                    "load",
+                    "remove",
+                    "enable",
+                    "disable",
+                ) or not isinstance(name, str):
                     return self._json(400, {"ok": False, "error": "action and name are required"})
                 await bridge.set_hook(action, name)
                 return self._json(200, {"ok": True, "hooks": bridge.details["hooks"]})
@@ -2469,6 +2538,24 @@ class DesktopServer:
         _append_prompt_history(bridge.workspace, text.strip())
         return self._json(202, {"ok": True, "steered": steered})
 
+    async def _voice(self, body: bytes) -> tuple[int, bytes, str]:
+        """Start or stop microphone recording for one bridge's session."""
+        data = self._decode_json(body)
+        if data is None:
+            return self._json(400, {"ok": False, "error": "invalid JSON"})
+
+        action = str(data.get("action") or "toggle")
+        if action not in ("start", "stop", "toggle", "cancel"):
+            return self._json(400, {"ok": False, "error": "unknown voice action"})
+
+        try:
+            bridge = self.sessions.get_mutation(data.get("bridgeId"))
+            result = await bridge.voice(action)
+        except BridgeError as err:
+            return self._json(err.status, {"ok": False, "error": str(err)})
+
+        return self._json(200, {"ok": True, "result": result})
+
     async def _paste(self, body: bytes) -> tuple[int, bytes, str]:
         """Save a clipboard image to a temp file, then add it to the chat."""
         data = self._decode_json(body) if body else {}
@@ -2484,7 +2571,9 @@ class DesktopServer:
         try:
             if isinstance(encoded, str) and encoded:
                 path = await asyncio.to_thread(
-                    _write_pasted_image, encoded, str(data.get("mimeType") or "image/png")
+                    _write_pasted_image,
+                    encoded,
+                    str(data.get("mimeType") or "image/png"),
                 )
                 text = ""
             else:
@@ -2604,7 +2693,11 @@ class DesktopServer:
         try:
             state = await self._browser_bridge().start()
         except BrowserError as err:
-            print(f"warning: could not start the browser: {err}", file=sys.stderr, flush=True)
+            print(
+                f"warning: could not start the browser: {err}",
+                file=sys.stderr,
+                flush=True,
+            )
             return
 
         self._announce_browser(state)
@@ -3080,7 +3173,10 @@ class DesktopServer:
             commands = result.get("commands")
             return self._json(
                 200,
-                {"ok": True, "commands": commands if isinstance(commands, list) else []},
+                {
+                    "ok": True,
+                    "commands": commands if isinstance(commands, list) else [],
+                },
             )
         output = result.get("output")
         command = result.get("command")
@@ -3214,7 +3310,8 @@ class DesktopServer:
                 writer,
                 0x1,
                 json.dumps(
-                    {"type": "state", "state": browser.snapshot()}, separators=(",", ":")
+                    {"type": "state", "state": browser.snapshot()},
+                    separators=(",", ":"),
                 ).encode("utf-8"),
             )
             writer_task = asyncio.create_task(self._browser_ws_writer(queue, writer))
@@ -3253,7 +3350,9 @@ class DesktopServer:
                     except (ValueError, binascii.Error):
                         continue
                     meta = json.dumps(
-                        event.get("meta") or {}, separators=(",", ":"), ensure_ascii=False
+                        event.get("meta") or {},
+                        separators=(",", ":"),
+                        ensure_ascii=False,
                     ).encode("utf-8")
                     await self._ws_write(writer, 0x2, struct.pack("!I", len(meta)) + meta + raw)
                     continue
@@ -3535,7 +3634,9 @@ class DesktopServer:
             first = start if reset or since is None else max(int(since), start)
             if reset:
                 await self._ws_write(
-                    writer, 0x1, json.dumps({"type": "reset", "seq": start}).encode("utf-8")
+                    writer,
+                    0x1,
+                    json.dumps({"type": "reset", "seq": start}).encode("utf-8"),
                 )
             await self._ws_write(
                 writer,
@@ -3554,7 +3655,10 @@ class DesktopServer:
             if output:
                 await self._ws_write(writer, 0x2, struct.pack("!Q", seq) + output)
             if not session.running:
-                exit_event = {"type": "exit", "code": getattr(session, "exit_code", None)}
+                exit_event = {
+                    "type": "exit",
+                    "code": getattr(session, "exit_code", None),
+                }
                 await self._ws_write(
                     writer,
                     0x1,
@@ -4030,7 +4134,12 @@ class DesktopServer:
             return bridge.details["hooks"]
         if command in ("hooks.load", "hooks.remove", "hooks.enable", "hooks.disable"):
             return await bridge.set_hook(command.split(".", 1)[1], str(params.get("name")))
-        if command in ("skills.load", "skills.remove", "skills.include", "skills.exclude"):
+        if command in (
+            "skills.load",
+            "skills.remove",
+            "skills.include",
+            "skills.exclude",
+        ):
             return await bridge.set_skill(
                 command.split(".", 1)[1],
                 str(params.get("name")),
@@ -4237,7 +4346,11 @@ class DesktopServer:
         return data if isinstance(data, dict) else None
 
     def _json(self, status: int, value: dict[str, Any]) -> tuple[int, bytes, str]:
-        return status, json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json"
+        return (
+            status,
+            json.dumps(value, ensure_ascii=False).encode("utf-8"),
+            "application/json",
+        )
 
     async def _write_json(
         self,

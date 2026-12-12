@@ -272,6 +272,38 @@ def test_vision_flag():
     assert get_default_config("nv", [{"nv": no_vision}])["llm"]["supports_vision"] is False
 
 
+def test_supported_modalities_fill_capabilities():
+    record = _record(supported_modalities=["text", "image", "audio", "video"])
+    record.pop("supports_vision")
+    llm = get_default_config("m", [{"m": record}])["llm"]
+
+    assert llm["supports_vision"] is True
+    assert llm["supports_audio"] is True
+    assert llm["supports_video"] is True
+
+
+def test_explicit_capability_flags_override_modalities():
+    record = _record(
+        supports_vision=False,
+        supports_audio_input=False,
+        supports_video_input=False,
+        supported_modalities=["text", "image", "audio", "video"],
+    )
+    llm = get_default_config("m", [{"m": record}])["llm"]
+
+    assert llm["supports_vision"] is False
+    assert llm["supports_audio"] is False
+    assert llm["supports_video"] is False
+
+
+def test_supported_modalities_fill_file_support():
+    record = _record(supported_modalities=["text", "file"])
+    record.pop("supports_vision")
+    llm = get_default_config("m", [{"m": record}])["llm"]
+
+    assert llm["supports_file_input"] is True
+
+
 def test_anthropic_thinking_and_cache_control():
     config = get_default_config("anthropic/claude-opus-4-7", [])
 

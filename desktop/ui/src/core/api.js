@@ -191,3 +191,13 @@ export async function post_complete(bridge_id, text, agent_session_id = null) {
 export async function paste_clipboard(bridge_id) {
   return post_json('/api/paste', bridge_id ? { bridgeId: bridge_id } : {});
 }
+
+/** Start microphone recording and transcribing in the agent. */
+export async function start_voice(bridge_id) {
+  return post_json('/api/voice', { action: 'start', ...(bridge_id ? { bridgeId: bridge_id } : {}) });
+}
+
+/** Stop recording; the agent emits the final transcript over SSE. */
+export async function stop_voice(bridge_id) {
+  return post_json('/api/voice', { action: 'stop', ...(bridge_id ? { bridgeId: bridge_id } : {}) });
+}

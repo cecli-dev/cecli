@@ -1438,8 +1438,9 @@ fn default_bridge_file_path() -> PathBuf {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-            if !runtime.is_empty() {
-                return PathBuf::from(runtime).join("cecli").join("bridge.json");
+            let runtime_path = PathBuf::from(&runtime);
+            if !runtime.is_empty() && runtime_path.is_dir() {
+                return runtime_path.join("cecli").join("bridge.json");
             }
         }
         if let Some(home) = std::env::var_os("HOME") {

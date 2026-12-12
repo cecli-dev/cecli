@@ -93,14 +93,17 @@ def test_gemini_http_url_becomes_file_data():
     assert parts[2] == {"fileData": {"fileUri": HTTP_URL}}
 
 
-def test_gemini_unknown_part_falls_back_to_text():
+def test_gemini_audio_url_becomes_file_data():
     resolved = resolve_model_config("gemini/gemini-3-flash-preview")
     msgs = [
         {
             "role": "user",
             "content": [
                 {"type": "text", "text": "hi"},
-                {"type": "audio_url", "audio_url": {"url": "https://example.com/a.mp3"}},
+                {
+                    "type": "audio_url",
+                    "audio_url": {"url": "https://example.com/a.mp3"},
+                },
                 "not-a-dict",
             ],
         }
@@ -108,8 +111,25 @@ def test_gemini_unknown_part_falls_back_to_text():
     payload = gemini_payload(resolved, msgs, None, {})
     parts = payload["contents"][0]["parts"]
     assert parts[0] == {"text": "hi"}
-    assert parts[1]["text"].startswith("{")
+    assert parts[1] == {"fileData": {"fileUri": "https://example.com/a.mp3"}}
     assert parts[2] == {"text": '"not-a-dict"'}
+
+
+def test_gemini_unknown_part_falls_back_to_text():
+    resolved = resolve_model_config("gemini/gemini-3-flash-preview")
+    msgs = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hi"},
+                {"type": "hologram_url", "hologram_url": {"url": "x"}},
+            ],
+        }
+    ]
+    payload = gemini_payload(resolved, msgs, None, {})
+    parts = payload["contents"][0]["parts"]
+    assert parts[0] == {"text": "hi"}
+    assert parts[1]["text"].startswith("{")
 
 
 # ---------------------------------------------------------------------------

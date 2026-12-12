@@ -10,7 +10,8 @@ from cecli.commands.utils.helpers import (
     parse_quoted_filenames,
     quote_filename,
 )
-from cecli.utils import is_image_file, run_fzf, safe_relpath
+from cecli.helpers.llms.media import media_unsupported_message
+from cecli.utils import classify_media_file, run_fzf, safe_relpath
 
 
 class AddCommand(BaseCommand):
@@ -126,11 +127,17 @@ class AddCommand(BaseCommand):
                     io.tool_error(f"Cannot add {matched_file} as it's not part of the repository")
             else:
                 active_model = coder.get_active_model()
-                if is_image_file(matched_file) and not active_model.info.get("supports_vision"):
-                    io.tool_error(
-                        f"Cannot add image file {matched_file} as the"
-                        f" {active_model.name} does not support images."
-                    )
+                unsupported = media_unsupported_message(
+                    active_model.info, matched_file, active_model.name
+                )
+                if unsupported:
+                    io.tool_error(unsupported)
+                    continue
+                if classify_media_file(matched_file):
+                    coder.abs_fnames.add(abs_file_path)
+                    fname = coder.get_rel_fname(abs_file_path)
+                    io.tool_output(f"Added {fname} to the chat")
+                    coder.check_added_files()
                     continue
                 try:
                     content = io.read_text(abs_file_path)

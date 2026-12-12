@@ -226,8 +226,9 @@ fn fallback_log(line: &str) {
 
 /// Forward arguments to the app-harness CLI.
 ///
-/// Release bundles run the CLI from the uv-managed runtime. Development builds
-/// fall back to a Python on `PATH`, overridable with `CECLI_HARNESS_PYTHON`.
+/// Packaged builds run the CLI from the uv-managed runtime, using whichever uv
+/// qualifies. Development builds fall back to a Python on `PATH`, overridable
+/// with `CECLI_HARNESS_PYTHON`.
 fn run_harness_cli(args: &[String]) -> i32 {
     let mut command = match harness_command() {
         Ok(command) => command,
@@ -247,7 +248,7 @@ fn run_harness_cli(args: &[String]) -> i32 {
 }
 
 fn harness_command() -> Result<std::process::Command, String> {
-    if let Some(uv) = crate::bundled_uv() {
+    if let Some(uv) = crate::resolve_uv() {
         let runtime = crate::ensure_runtime(&uv)
             .map_err(|error| format!("cannot provision the app-harness runtime: {error}"))?;
 

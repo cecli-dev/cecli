@@ -3,13 +3,68 @@ import test from 'node:test';
 
 import { handle_event } from '../src/core/events.js';
 import { apply_snapshot } from '../src/core/snapshot.js';
-import { group_context_files } from '../src/core/format.js';
+import { group_context_files, voice_span } from '../src/core/format.js';
 import { create_initial_state } from '../src/core/state.js';
 import { Store, selectors } from '../src/core/store.js';
 
 function create_store() {
   return new Store(create_initial_state());
 }
+
+test('identical session and workspace polls keep references and skip emits', async () => {
+  const store = create_store();
+  store.set_sessions([{ bridgeId: 's1', status: 'ready' }], 8);
+  store.set_workspaces([{ path: '/tmp/one' }]);
+  await Promise.resolve();
+
+  let emits = 0;
+  const sessions = store.sessions;
+  const workspaces = store.workspaces;
+  store.subscribe(() => {
+    emits += 1;
+  });
+
+  store.set_sessions([{ bridgeId: 's1', status: 'ready' }], 8);
+  store.set_workspaces([{ path: '/tmp/one' }]);
+  await Promise.resolve();
+
+  assert.equal(emits, 0);
+  assert.equal(store.sessions, sessions);
+  assert.equal(store.workspaces, workspaces);
+});
+
+test('repeated details and snapshots do not bump the bridge revision', async () => {
+  const store = create_store();
+  store.set_active('s1');
+  const details = {
+    type: 'details',
+    bridgeId: 's1',
+    details: { skills: [], mcpServers: [], workflows: [], contextFiles: [], usage: {} },
+    subagents: [],
+  };
+  const snapshot = {
+    status: 'ready',
+    busy: false,
+    activity: 'idle',
+    subagents: [],
+    skills: [],
+    mcpServers: [],
+    hooks: [],
+    workflows: [],
+    contextFiles: [],
+  };
+
+  handle_event(store, details);
+  apply_snapshot(store, snapshot, 's1');
+  await Promise.resolve();
+  const before = store.revision('s1');
+
+  handle_event(store, JSON.parse(JSON.stringify(details)));
+  apply_snapshot(store, JSON.parse(JSON.stringify(snapshot)), 's1');
+  await Promise.resolve();
+
+  assert.equal(store.revision('s1'), before);
+});
 
 test('no-op reducers do not bump the bridge revision', () => {
   const store = create_store();
@@ -279,4 +334,51 @@ test('a sessions frame prunes views for bridges that disappeared', () => {
 
   assert.equal(store.revision('s2'), 0);
   assert.equal(store.state_for('s2').status, 'starting');
+});
+
+
+test('voice updates patch phase, partial text and the active flag', async () => {
+  const store = create_store();
+  store.set_active('s1');
+  store.update((state) => ({ ...state, session_id: 's1' }));
+
+  handle_event(store, {
+    type: 'update',
+    bridgeId: 's1',
+    update: { sessionUpdate: 'voice_update', state: 'partial', text: 'hello' },
+  });
+  await Promise.resolve();
+
+  assert.equal(store.state.voice.phase, 'partial');
+  assert.equal(store.state.voice.partial, 'hello');
+  assert.equal(store.state.voice.active, true);
+  assert.equal(store.state.voice.revision, 1);
+
+  handle_event(store, {
+    type: 'update',
+    bridgeId: 's1',
+    update: { sessionUpdate: 'voice_update', state: 'final', text: 'hello world' },
+  });
+  await Promise.resolve();
+
+  assert.equal(store.state.voice.phase, 'final');
+  assert.equal(store.state.voice.partial, 'hello world');
+  assert.equal(store.state.voice.active, false);
+  assert.equal(store.state.voice.revision, 2);
+});
+
+
+test('voice_span follows the live transcript through user edits', () => {
+  assert.deepEqual(voice_span('hello', { start: 0, end: 0 }, ''), { start: 0, end: 0 });
+  assert.deepEqual(voice_span('hello', { start: 0, end: 5 }, 'hello'), { start: 0, end: 5 });
+
+  // Text deleted before the transcript shifts it left.
+  assert.deepEqual(voice_span('90hello', { start: 10, end: 15 }, 'hello'), { start: 2, end: 7 });
+  // Text inserted before the transcript shifts it right.
+  assert.deepEqual(voice_span('pre hello post', { start: 0, end: 5 }, 'hello'), {
+    start: 4,
+    end: 9,
+  });
+  // Edited inside: keep the old span so the next partial replaces it instead of duplicating.
+  assert.deepEqual(voice_span('hexlo', { start: 0, end: 5 }, 'hello'), { start: 0, end: 5 });
 });

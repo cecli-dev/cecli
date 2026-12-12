@@ -25,6 +25,7 @@ import json
 import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+from ..media import MediaRef, media_emit, media_fallback_text
 from ..runtime import VERIFY_SSL, make_client
 from ..types import (
     Choice,
@@ -39,7 +40,7 @@ from ..types import (
     Usage,
     parts_message_to_message,
 )
-from ..utils import split_data_url, sse_json_lines, system_prompt
+from ..utils import sse_json_lines, system_prompt
 
 DEFAULT_TIMEOUT = 120.0
 
@@ -469,21 +470,14 @@ def _user_content(content: Any) -> List[Dict[str, Any]]:
                 blocks.append({"type": "text", "text": part["text"]})
                 continue
 
-            if part.get("type") == "image_url":
-                image_url = part.get("image_url")
-                url = image_url.get("url") if isinstance(image_url, dict) else None
-                parsed = split_data_url(url)
+            emitted = media_emit(part, _INTERACTIONS_MEDIA_EMITTERS)
 
-                if parsed:
-                    mime, data = parsed
-                    blocks.append({"type": "image", "mime_type": mime, "data": data})
-                    continue
+            if emitted is not None:
+                blocks.extend(emitted)
+                continue
 
-                if isinstance(url, str) and url.startswith(("http://", "https://")):
-                    blocks.append({"type": "image", "uri": url})
-                    continue
-
-            blocks.append({"type": "text", "text": json.dumps(part)})
+            placeholder = media_fallback_text(part)
+            blocks.append({"type": "text", "text": placeholder or json.dumps(part)})
 
         return blocks or [{"type": "text", "text": ""}]
 
@@ -493,8 +487,30 @@ def _user_content(content: Any) -> List[Dict[str, Any]]:
     return [{"type": "text", "text": json.dumps(content)}]
 
 
+_INTERACTIONS_MEDIA_EMITTERS = {
+    "image": lambda ref: _interactions_media(ref, "image"),
+    "audio": lambda ref: _interactions_media(ref, "audio"),
+    "video": lambda ref: _interactions_media(ref, "video"),
+    "file": lambda ref: _interactions_media(ref, "document"),
+}
+
+
+def _interactions_media(ref: MediaRef, block_type: str) -> Optional[List[Dict[str, Any]]]:
+    """Emit an Interactions Content block for inline data or a supported URI."""
+    if ref.is_data_url and ref.data:
+        mime_type = ref.mime_type or "application/octet-stream"
+        return [{"type": block_type, "mime_type": mime_type, "data": ref.data}]
+
+    if _interactions_uri_supported(ref.url):
+        return [{"type": block_type, "uri": ref.url}]
+
+    return None
+
+
 def _result_content(content: Any) -> List[Dict[str, Any]]:
     """Normalize a tool result payload into Content blocks."""
+    if isinstance(content, list):
+        return _user_content(content)
     if isinstance(content, list):
         return content
 
@@ -506,6 +522,18 @@ def _result_content(content: Any) -> List[Dict[str, Any]]:
         text = json.dumps(content)
 
     return [{"type": "text", "text": text}]
+
+
+def _interactions_uri_supported(url: str) -> bool:
+    """Whether Interactions can fetch a URI server-side (Files API / YouTube)."""
+    return url.startswith(
+        (
+            "https://generativelanguage.googleapis.com/",
+            "https://www.youtube.com/",
+            "https://youtube.com/",
+            "https://youtu.be/",
+        )
+    )
 
 
 def _call_names(messages: List[Dict[str, Any]]) -> Dict[str, str]:

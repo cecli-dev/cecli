@@ -24,7 +24,9 @@ def _env_file() -> Path:
 
 
 def _conf_file() -> Path:
-    return Path.home() / ".cecli" / "conf.yml"
+    from cecli.helpers.desktop.conf_store import global_conf_file
+
+    return global_conf_file()
 
 
 def _persist_api_keys(api_keys: Optional[Dict[str, str]]) -> None:

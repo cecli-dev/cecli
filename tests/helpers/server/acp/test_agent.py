@@ -1458,3 +1458,87 @@ def test_remove_context_path_clears_every_list():
     assert coder.abs_read_only_fnames == set()
     assert coder.abs_read_only_stubs_fnames == set()
     assert coder.abs_rules_fnames == set()
+
+
+async def test_voice_streams_partials_and_finalizes_on_stop(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+
+    from cecli import voice as voice_module
+
+    monkeypatch.setitem(sys.modules, "moonshine_voice", ModuleType("moonshine_voice"))
+
+    class FakeVoice:
+        def __init__(self, audio_format="wav", device_name=None):
+            self.audio_format = audio_format
+            self.device_name = device_name
+            self.closed = False
+
+        async def record_and_transcribe(
+            self,
+            history=None,
+            language=None,
+            on_text=None,
+            on_status=None,
+            stop_binding=None,
+            stop_queue=None,
+        ):
+            assert language == "en"
+            on_status("\n⏺ recording: ctrl+r to stop")
+            on_text("hello")
+            on_text("hello world")
+            await asyncio.get_running_loop().run_in_executor(None, stop_queue.get)
+            return "hello world"
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(voice_module, "Voice", FakeVoice)
+
+    agent, transport = await ready_agent(tmp_path)
+    coder = SimpleNamespace(
+        commands=SimpleNamespace(voice_language=None, voice_format="wav", voice_input_device=None),
+        get_user_language=lambda: "en",
+    )
+    agent._coder_ref = lambda: coder
+    agent._ready = True
+
+    transport.feed(
+        {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "cecli/voice",
+            "params": {"sessionId": "s1", "action": "start"},
+        }
+    )
+    await settle()
+
+    started = transport.results()[20]["result"]
+    assert started["recording"] is True
+    assert started["language"] == "en"
+    assert any(update.get("state") == "partial" for update in transport.updates())
+    # The stop-key hint is rendered by the client, so the agent filters it out.
+    assert not any("to stop" in str(update.get("message", "")) for update in transport.updates())
+
+    transport.feed(
+        {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "cecli/voice",
+            "params": {"sessionId": "s1", "action": "stop"},
+        }
+    )
+
+    final = None
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        final = next(
+            (update for update in transport.updates() if update.get("state") == "final"),
+            None,
+        )
+        if final is not None:
+            break
+
+    assert transport.results()[21]["result"]["stopping"] is True
+    assert final == {"sessionUpdate": "voice_update", "state": "final", "text": "hello world"}
+    assert agent._voice_task is None

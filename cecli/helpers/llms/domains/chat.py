@@ -20,6 +20,7 @@ import os
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from ..media import MediaRef, media_emit, media_fallback_text, media_ref
 from ..runtime import VERIFY_SSL, make_client
 from ..types import (
     Choice,
@@ -50,6 +51,8 @@ def chat_payload(
 
     if resolved.get("_echo_reasoning_content", True):
         messages = _coerce_reasoning_content(messages, api_block)
+
+    messages = _canonical_chat_messages(messages, resolved)
 
     payload: Dict[str, Any] = {
         "model": resolved["route"],
@@ -454,6 +457,111 @@ def _request_timeout(kwargs: Dict[str, Any]) -> float:
         return float(kwargs.get("timeout") or DEFAULT_TIMEOUT)
     except (TypeError, ValueError):
         return DEFAULT_TIMEOUT
+
+
+def _canonical_chat_messages(
+    messages: List[Dict[str, Any]], resolved: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Rewrite canonical media parts into OpenAI chat-completions parts."""
+    emitters = _chat_media_emitters(resolved)
+    out: List[Dict[str, Any]] = []
+
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+
+        if not isinstance(content, list):
+            out.append(message)
+
+            continue
+
+        new_content: List[Any] = []
+        changed = False
+
+        for part in content:
+            emitted = media_emit(part, emitters)
+
+            if emitted is not None:
+                new_content.extend(emitted)
+                changed = True
+
+                continue
+
+            ref = media_ref(part)
+
+            if ref is not None and ref.kind != "image":
+                placeholder = media_fallback_text(part) or json.dumps(part)
+                new_content.append({"type": "text", "text": placeholder})
+                changed = True
+            else:
+                new_content.append(part)
+
+        if changed:
+            out.append({**message, "content": new_content})
+        else:
+            out.append(message)
+
+    return out
+
+
+_OPENAI_CHAT_MEDIA_EMITTERS = {
+    "audio": lambda ref: _chat_audio(ref),
+    "file": lambda ref: _chat_file(ref),
+}
+
+_CHAT_VIDEO_MEDIA_EMITTERS = {
+    **_OPENAI_CHAT_MEDIA_EMITTERS,
+    "video": lambda ref: _chat_video(ref),
+}
+
+_CHAT_MEDIA_EMITTERS_BY_PROVIDER = {
+    "openai": _OPENAI_CHAT_MEDIA_EMITTERS,
+    "azure": _OPENAI_CHAT_MEDIA_EMITTERS,
+    "openrouter": _CHAT_VIDEO_MEDIA_EMITTERS,
+    "meta": _CHAT_VIDEO_MEDIA_EMITTERS,
+}
+
+
+def _chat_media_emitters(resolved: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the media emitters for a chat provider (images always pass through)."""
+    provider = (resolved.get("provider") or resolved.get("litellm_provider") or "").lower()
+    return _CHAT_MEDIA_EMITTERS_BY_PROVIDER.get(provider, {})
+
+
+def _chat_audio(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit OpenAI ``input_audio`` for inline audio (remote URLs are unsupported)."""
+    if not ref.data:
+        return None
+
+    return [
+        {
+            "type": "input_audio",
+            "input_audio": {"data": ref.data, "format": ref.format or "wav"},
+        }
+    ]
+
+
+def _chat_video(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Pass canonical video parts through for video-capable chat providers."""
+    return [{"type": "video_url", "video_url": {"url": ref.url}}]
+
+
+def _chat_file(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit an OpenAI chat ``file`` part for inline data or a provider file id."""
+    if ref.is_data_url:
+        return [
+            {
+                "type": "file",
+                "file": {
+                    "filename": ref.filename or "document",
+                    "file_data": ref.url,
+                },
+            }
+        ]
+
+    if ref.file_id:
+        return [{"type": "file", "file": {"file_id": ref.file_id}}]
+
+    return None
 
 
 __all__ = [
