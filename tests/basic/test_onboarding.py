@@ -520,31 +520,28 @@ class TestOnboarding:
         warning_texts = [call.args[0] for call in io_mock.tool_warning.call_args_list]
         assert any("Timed out" in text for text in warning_texts)
 
-    def test_persisted_default_model_reads_global_conf(self, tmp_path, monkeypatch):
+    def test_persisted_default_model_reads_global_conf(self, fake_home, monkeypatch):
         """The wizard writes the chosen model to ``~/.cecli/conf.yml``."""
-        home = tmp_path / "home"
-        (home / ".cecli").mkdir(parents=True)
-        (home / ".cecli" / "conf.yml").write_text("model: desktop/model\nagent: true\n")
-        monkeypatch.setenv("HOME", str(home))
+        (fake_home / ".cecli").mkdir(parents=True)
+        (fake_home / ".cecli" / "conf.yml").write_text("model: desktop/model\nagent: true\n")
         monkeypatch.delenv("CECLI_DESKTOP_GLOBAL_CONF", raising=False)
 
         assert persisted_default_model() == "desktop/model"
 
-    def test_persisted_default_model_missing_file(self, tmp_path, monkeypatch):
+    def test_persisted_default_model_missing_file(self, fake_home, monkeypatch):
         """A missing conf file simply means nothing is configured yet."""
-        monkeypatch.setenv("HOME", str(tmp_path / "empty"))
         monkeypatch.delenv("CECLI_DESKTOP_GLOBAL_CONF", raising=False)
 
         assert persisted_default_model() is None
 
-    def test_persisted_default_model_respects_global_conf_override(self, tmp_path, monkeypatch):
+    def test_persisted_default_model_respects_global_conf_override(
+        self, fake_home, tmp_path, monkeypatch
+    ):
         """CECLI_DESKTOP_GLOBAL_CONF overrides the default global config path."""
-        home = tmp_path / "home"
-        (home / ".cecli").mkdir(parents=True)
-        (home / ".cecli" / "conf.yml").write_text("model: home/model\n")
+        (fake_home / ".cecli").mkdir(parents=True)
+        (fake_home / ".cecli" / "conf.yml").write_text("model: home/model\n")
         override = tmp_path / "override.yml"
         override.write_text("model: override/model\n")
-        monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("CECLI_DESKTOP_GLOBAL_CONF", str(override))
 
         assert persisted_default_model() == "override/model"

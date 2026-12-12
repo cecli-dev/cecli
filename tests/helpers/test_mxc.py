@@ -133,6 +133,7 @@ def test_interactive_command_bypasses_mxc_with_notice():
 
 
 def test_injection_preserves_fields_and_defaults_cwd(monkeypatch):
+    monkeypatch.setattr(mxc.executor.platform, "system", lambda: "Linux")
     runtime = mxc._Runtime(executable="/opt/lxc-exec", request=REQUEST, root="/repo")
 
     injected = mxc._inject_command(runtime.request, "echo hi", runtime.root)
@@ -144,6 +145,15 @@ def test_injection_preserves_fields_and_defaults_cwd(monkeypatch):
     assert injected["filesystem"] == REQUEST["filesystem"]
     assert injected["network"] == REQUEST["network"]
     assert injected["containment"] == "bubblewrap"
+
+
+def test_injection_uses_cmd_exe_on_windows(monkeypatch):
+    monkeypatch.setattr(mxc.executor.platform, "system", lambda: "Windows")
+
+    injected = mxc._inject_command({"version": "1.0.0"}, "echo hi", "/repo")
+
+    assert injected["process"]["commandLine"] == "cmd.exe /c echo hi"
+    assert injected["process"]["cwd"] == "/repo"
 
 
 def test_injection_respects_existing_cwd():
