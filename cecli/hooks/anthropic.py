@@ -10,7 +10,6 @@ from typing import Any, Dict, Optional
 from cecli.hooks.base import BaseHook
 from cecli.hooks.types import HookType
 
-
 # Mapping of Anthropic hook event names to cecli HookTypes. SubagentStop maps
 # to END (fires on sub-agent coders); events without a cecli equivalent
 # (PreCompact, Notification, ...) are skipped with a warning at load time.
@@ -66,7 +65,9 @@ class AnthropicCommandHook(BaseHook):
         self.matcher = matcher or "*"
         self.timeout = timeout or 600
         self.plugin_root = plugin_root
-        self.event_name = event_name or EVENT_NAME_BY_TYPE.get(hook_type, hook_type.value)
+        self.event_name = event_name or EVENT_NAME_BY_TYPE.get(
+            hook_type, hook_type.value
+        )
         # SubagentStop hooks must only fire on sub-agent coders; the
         # HookManager matcher filter reads this marker.
         self.is_subagent_stop = event_name == "SubagentStop"
@@ -144,13 +145,17 @@ class AnthropicCommandHook(BaseHook):
 
         stdin_data = json.dumps(envelope)
 
-        primary_root = getattr(coder, "primary_root", None) or getattr(coder, "root", ".")
+        primary_root = getattr(coder, "primary_root", None) or getattr(
+            coder, "root", "."
+        )
         plugin_root_str = str(self.plugin_root) if self.plugin_root else primary_root
 
         formatted_cmd = self.command
         formatted_cmd = formatted_cmd.replace("${CLAUDE_PROJECT_DIR}", str(coder.root))
         formatted_cmd = formatted_cmd.replace("${CLAUDE_PLUGIN_ROOT}", plugin_root_str)
-        formatted_cmd = formatted_cmd.replace("${CLAUDE_PLUGIN_DATA}", str(Path(coder.root) / ".cecli" / "data"))
+        formatted_cmd = formatted_cmd.replace(
+            "${CLAUDE_PLUGIN_DATA}", str(Path(coder.root) / ".cecli" / "data")
+        )
 
         env = os.environ.copy()
         env["CLAUDE_PROJECT_DIR"] = str(coder.root)
@@ -239,12 +244,18 @@ class AnthropicCommandHook(BaseHook):
                             perm_decision = hook_specific.get("permissionDecision")
 
                             if decision == "block" or perm_decision == "deny":
-                                reason = data.get("reason") or hook_specific.get("reason") or "Blocked by hook output"
+                                reason = (
+                                    data.get("reason")
+                                    or hook_specific.get("reason")
+                                    or "Blocked by hook output"
+                                )
                                 if self.type == HookType.PRE_TOOL:
                                     coder.io.tool_warning(f"Tool call denied: {reason}")
                                     return False
                                 if self.type == HookType.ON_MESSAGE:
-                                    coder.io.tool_warning(f"Prompt blocked by hook: {reason}")
+                                    coder.io.tool_warning(
+                                        f"Prompt blocked by hook: {reason}"
+                                    )
                                     return False
                                 if self.type == HookType.END_MESSAGE:
                                     # Stop hooks block via stdout with exit 0;
@@ -257,15 +268,22 @@ class AnthropicCommandHook(BaseHook):
                                     self._inject_context(coder, reason)
                                     return True
 
-                            add_context = data.get("additionalContext") or hook_specific.get("additionalContext")
+                            add_context = data.get(
+                                "additionalContext"
+                            ) or hook_specific.get("additionalContext")
                             if add_context:
                                 self._inject_context(coder, add_context)
                     else:
-                        if self.type in (HookType.START, HookType.ON_MESSAGE) and stdout_str:
+                        if (
+                            self.type in (HookType.START, HookType.ON_MESSAGE)
+                            and stdout_str
+                        ):
                             self._inject_context(coder, stdout_str)
                 except Exception as parse_err:
                     if coder.verbose:
-                        print(f"[AnthropicHook {self.name}] Failed to parse stdout JSON: {parse_err}")
+                        print(
+                            f"[AnthropicHook {self.name}] Failed to parse stdout JSON: {parse_err}"
+                        )
 
             return True
 

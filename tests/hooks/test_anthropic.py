@@ -48,7 +48,9 @@ def script_cmd(python_cmd, mode):
 def cur_contents(coder):
     """Return the text of the coder's current (CUR) conversation messages."""
     manager = ConversationService.get_manager(coder)
-    return [m["content"] for m in manager.get_messages_dict(MessageTag.CUR, reload=True)]
+    return [
+        m["content"] for m in manager.get_messages_dict(MessageTag.CUR, reload=True)
+    ]
 
 
 class RecordingStartHook(BaseHook):
@@ -168,7 +170,10 @@ class TestLoadAnthropicConfig:
         config = {
             "hooks": {
                 "PreToolUse": [
-                    {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "echo a"}]}
+                    {
+                        "matcher": "Edit|Write",
+                        "hooks": [{"type": "command", "command": "echo a"}],
+                    }
                 ]
             }
         }
@@ -184,8 +189,14 @@ class TestLoadAnthropicConfig:
         config = {
             "hooks": {
                 "SessionStart": [
-                    {"matcher": "startup", "hooks": [{"type": "command", "command": "echo a"}]},
-                    {"matcher": "resume", "hooks": [{"type": "command", "command": "echo b"}]},
+                    {
+                        "matcher": "startup",
+                        "hooks": [{"type": "command", "command": "echo a"}],
+                    },
+                    {
+                        "matcher": "resume",
+                        "hooks": [{"type": "command", "command": "echo b"}],
+                    },
                 ]
             }
         }
@@ -219,19 +230,26 @@ class TestLoadAnthropicConfig:
 
     def test_timeout_defaults_and_overrides(self, registry, load_fixture):
         registry.load_anthropic_config(load_fixture("total_war_modding_hooks.json"))
-        assert registry.hook_manager._hooks_by_name["anthropic:SessionStart:0:0"].timeout == 30
+        assert (
+            registry.hook_manager._hooks_by_name["anthropic:SessionStart:0:0"].timeout
+            == 30
+        )
 
     def test_plugin_root_from_source_dir(self, registry):
-        config = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo x"}]}]}}
+        config = {
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo x"}]}]}
+        }
         registry.load_anthropic_config(config, source_dir="/some/plugin/dir")
         hook = registry.hook_manager._hooks_by_name["anthropic:Stop:0:0"]
         assert hook.plugin_root == "/some/plugin/dir"
 
     def test_invalid_entries_skipped_never_abort(self, registry, load_fixture):
-        loaded = registry.load_anthropic_config(load_fixture("invalid_mixed_hooks.json"))
+        loaded = registry.load_anthropic_config(
+            load_fixture("invalid_mixed_hooks.json")
+        )
         # Only the single valid command handler survives.
         assert loaded == ["anthropic:PreToolUse:0:4"]
-        hook = registry.hook_manager._hooks_by_name["anthropic:PreToolUse:0:0"]
+        hook = registry.hook_manager._hooks_by_name["anthropic:PreToolUse:0:4"]
         assert hook.command == "echo valid-one"
         # Unknown event / non-list event value produced no hooks.
         assert registry.hook_manager.hook_exists("anthropic:PreCompact:0:0") is False
@@ -275,13 +293,19 @@ class TestJsonFileLoading:
 
     def test_cli_json_string_anthropic_format(self, registry):
         payload = json.dumps(
-            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]}}
+            {
+                "hooks": {
+                    "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]
+                }
+            }
         )
         loaded = registry.load_hooks_from_json(payload)
         assert "anthropic:Stop:0:0" in loaded
 
     def test_cli_json_string_cecli_format(self, registry):
-        payload = json.dumps({"hooks": {"start": [{"name": "cli-hook", "command": "echo hi"}]}})
+        payload = json.dumps(
+            {"hooks": {"start": [{"name": "cli-hook", "command": "echo hi"}]}}
+        )
         loaded = registry.load_hooks_from_json(payload)
         assert "cli-hook" in loaded
         assert registry.hook_manager.hook_exists("cli-hook")
@@ -317,7 +341,9 @@ class TestCoexistence:
         )
         yaml_config = tmp_path / "hooks.yml"
         yaml_config.write_text(
-            yaml.safe_dump({"hooks": {"start": [{"name": "yaml-start", "command": "echo yaml"}]}}),
+            yaml.safe_dump(
+                {"hooks": {"start": [{"name": "yaml-start", "command": "echo yaml"}]}}
+            ),
             encoding="utf-8",
         )
 
@@ -340,7 +366,11 @@ class TestCoexistence:
                         {
                             "matcher": "*",
                             "hooks": [
-                                {"type": "command", "command": "echo anthropic", "priority": 5}
+                                {
+                                    "type": "command",
+                                    "command": "echo anthropic",
+                                    "priority": 5,
+                                }
                             ],
                         }
                     ]
@@ -349,7 +379,9 @@ class TestCoexistence:
         )
         yaml_config = tmp_path / "hooks.yml"
         yaml_config.write_text(
-            yaml.safe_dump({"hooks": {"start": [{"name": "yaml-last", "command": "echo yaml"}]}}),
+            yaml.safe_dump(
+                {"hooks": {"start": [{"name": "yaml-last", "command": "echo yaml"}]}}
+            ),
             encoding="utf-8",
         )
         registry.load_hooks_from_config(yaml_config)
@@ -361,7 +393,9 @@ class TestCoexistence:
             "yaml-last",
         ]
 
-    def test_subagentstop_only_fires_for_subagent_coders(self, mock_coder, registry, load_fixture):
+    def test_subagentstop_only_fires_for_subagent_coders(
+        self, mock_coder, registry, load_fixture
+    ):
         registry.load_anthropic_config(load_fixture("mixed_hooks.json"))
         manager = registry.hook_manager
         hook = manager._hooks_by_name["anthropic:SubagentStop:0:0"]
@@ -388,7 +422,10 @@ class TestCoexistence:
                         {
                             "matcher": "Bash",
                             "hooks": [
-                                {"type": "command", "command": script_cmd(python_cmd, "deny")}
+                                {
+                                    "type": "command",
+                                    "command": script_cmd(python_cmd, "deny"),
+                                }
                             ],
                         }
                     ]
@@ -431,8 +468,12 @@ class TestMatcherSemantics:
             command="echo x", hook_type=HookType.PRE_TOOL, matcher="Edit"
         )
         manager = HookManager.get_instance(mock_coder)
-        assert manager._hook_matches(hook, "pre_tool", mock_coder, {"tool_name": "Edit"})
-        assert not manager._hook_matches(hook, "pre_tool", mock_coder, {"tool_name": "Bash"})
+        assert manager._hook_matches(
+            hook, "pre_tool", mock_coder, {"tool_name": "Edit"}
+        )
+        assert not manager._hook_matches(
+            hook, "pre_tool", mock_coder, {"tool_name": "Bash"}
+        )
 
     def test_hook_matches_uses_source_for_start(self, mock_coder):
         hook = AnthropicCommandHook(
@@ -440,7 +481,9 @@ class TestMatcherSemantics:
         )
         manager = HookManager.get_instance(mock_coder)
         assert manager._hook_matches(hook, "start", mock_coder, {"source": "startup"})
-        assert not manager._hook_matches(hook, "start", mock_coder, {"source": "compact"})
+        assert not manager._hook_matches(
+            hook, "start", mock_coder, {"source": "compact"}
+        )
 
     def test_other_events_run_unconditionally(self, mock_coder):
         hook = AnthropicCommandHook(
@@ -469,9 +512,7 @@ def echo_out(tmp_path, monkeypatch):
 
 
 class TestEnvelope:
-    async def test_pre_tool_envelope_fields(
-        self, mock_coder, python_cmd, echo_out
-    ):
+    async def test_pre_tool_envelope_fields(self, mock_coder, python_cmd, echo_out):
         hook = AnthropicCommandHook(
             command=script_cmd(python_cmd, "echo"), hook_type=HookType.PRE_TOOL
         )
@@ -494,7 +535,11 @@ class TestEnvelope:
         hook = AnthropicCommandHook(
             command=script_cmd(python_cmd, "echo"), hook_type=HookType.POST_TOOL
         )
-        metadata = {"tool_name": "Bash", "arg_string": "{}", "output": "tool output text"}
+        metadata = {
+            "tool_name": "Bash",
+            "arg_string": "{}",
+            "output": "tool output text",
+        }
         assert await hook.execute(mock_coder, metadata) is True
         envelope = json.loads(echo_out.read_text(encoding="utf-8"))
         assert envelope["tool_input"] == {}
@@ -506,7 +551,9 @@ class TestEnvelope:
         hook = AnthropicCommandHook(
             command=script_cmd(python_cmd, "echo"), hook_type=HookType.PRE_TOOL
         )
-        await hook.execute(mock_coder, {"tool_name": "Bash", "arg_string": "plain args"})
+        await hook.execute(
+            mock_coder, {"tool_name": "Bash", "arg_string": "plain args"}
+        )
         envelope = json.loads(echo_out.read_text(encoding="utf-8"))
         assert envelope["tool_input"] == "plain args"
 
@@ -607,9 +654,7 @@ class TestDecisionParsing:
 
 
 class TestPlaceholdersAndEnv:
-    async def test_claude_env_vars_exported(
-        self, mock_coder, python_cmd, echo_out
-    ):
+    async def test_claude_env_vars_exported(self, mock_coder, python_cmd, echo_out):
         plugin_root = str(Path(mock_coder.root) / "plugin")
         hook = AnthropicCommandHook(
             command=script_cmd(python_cmd, "envprobe"),
@@ -624,9 +669,7 @@ class TestPlaceholdersAndEnv:
             Path(mock_coder.root) / ".cecli" / "data"
         )
 
-    async def test_placeholders_substituted_in_command(
-        self, mock_coder, python_cmd
-    ):
+    async def test_placeholders_substituted_in_command(self, mock_coder, python_cmd):
         plugin_root = str(Path(mock_coder.root) / "plugin")
         hook = AnthropicCommandHook(
             command="echo ROOT=${CLAUDE_PLUGIN_ROOT} PROJECT=${CLAUDE_PROJECT_DIR}",
