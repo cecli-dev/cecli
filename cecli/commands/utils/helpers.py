@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from typing import List
 
-from cecli.helpers.file_system import FileSystemService
+from cecli.helpers.file_system import FileSystemService, directory_completions
 
 
 class CommandError(Exception):
@@ -174,38 +174,13 @@ def get_file_completions(
             completions = []
 
     elif completion_type == "directory":
-        # Handle directory-based prefix matching (like read-only commands)
-        # Fallback: iterate filesystem directory
-        if "/" in args:
-            # Has directory component
-            dir_part, file_part = args.rsplit("/", 1)
-            if dir_part == "":
-                search_dir = Path("/")
-                path_prefix = "/"
-            else:
-                search_dir = (root / dir_part).resolve()
-                path_prefix = dir_part + "/"
-            search_prefix = file_part.lower()
-        else:
-            search_dir = root
-            search_prefix = args.lower()
-            path_prefix = ""
-
-        completions = []
-        try:
-            if search_dir.exists() and search_dir.is_dir():
-                for entry in search_dir.iterdir():
-                    name = entry.name
-                    if search_prefix and not name.lower().startswith(search_prefix):
-                        continue
-
-                    # Add trailing slash for directories if requested
-                    if entry.is_dir() and include_directories:
-                        completions.append(path_prefix + name + "/")
-                    elif entry.is_file():
-                        completions.append(path_prefix + name)
-        except (PermissionError, OSError):
-            pass
+        # Single-directory browse so out-of-root paths work without an index
+        completions = directory_completions(
+            args,
+            root,
+            include_directories=include_directories,
+            match_prefix=True,
+        )
 
     else:  # "all" completion type
         # Get all available files

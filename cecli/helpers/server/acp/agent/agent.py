@@ -2429,26 +2429,10 @@ def _path_completions(coder: Any, prefix: str) -> list[str]:
 
 
 def _filesystem_completions(root: str, prefix: str) -> list[str]:
-    if "/" in prefix:
-        dir_part, file_part = prefix.rsplit("/", 1)
-        search_dir = os.path.join(root, dir_part)
-        path_prefix = dir_part + "/"
-    else:
-        search_dir = root
-        file_part = prefix
-        path_prefix = ""
+    """List a single directory layer when the file index has no match."""
+    from cecli.helpers.file_system import directory_completions
 
-    completions = []
-    try:
-        for entry in os.scandir(search_dir):
-            if file_part.lower() not in entry.name.lower():
-                continue
-            suffix = "/" if entry.is_dir() else ""
-            completions.append(path_prefix + entry.name + suffix)
-    except OSError:
-        pass
-
-    return sorted(completions)
+    return directory_completions(prefix, root)
 
 
 def _require_cwd(params: dict) -> str:
