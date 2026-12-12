@@ -5234,6 +5234,14 @@ class Coder(metaclass=UsageMeta):
             self.commands.cmd_running_event.set()  # Command finished
 
     async def handle_shell_commands(self, commands_str, group):
+        from cecli.helpers import mxc
+
+        try:
+            mxc.validate_mxc_config(self)
+        except mxc.MxcError as exc:
+            self.io.tool_error(f"MXC sandbox error: {exc}")
+            return
+
         commands = [
             cmd
             for cmd in command_parser.split_shell_commands(commands_str)
@@ -5263,20 +5271,29 @@ class Coder(metaclass=UsageMeta):
             if not command or command.startswith("#"):
                 continue
 
-            command = self.format_command_with_prefix(command)
+            display_command = command
+            try:
+                command = self.format_command_for_execution(command)
+            except mxc.MxcError as exc:
+                self.io.tool_error(f"MXC sandbox error: {exc}")
+                accumulated_output += f"Output from {command}\nMXC sandbox error: {exc}\n"
+                continue
 
             self.io.tool_output()
-            self.io.tool_output(f"Running {command}")
+            self.io.tool_output(f"Running {display_command}")
             # Add the command to input history
             # self.io.add_to_input_history(f"/run {command.strip()}")
-            exit_status, output = await run_cmd_async(
-                command,
-                self.interrupt_event,
-                cwd=self.root,
-            )
+            try:
+                exit_status, output = await run_cmd_async(
+                    command,
+                    self.interrupt_event,
+                    cwd=self.root,
+                )
+            finally:
+                mxc.cleanup_request_file(mxc.take_request_file(self))
 
             if output:
-                accumulated_output += f"Output from {command}\n{output}\n"
+                accumulated_output += f"Output from {display_command}\n{output}\n"
 
         self.io.tool_output(accumulated_output)
 
@@ -5316,6 +5333,19 @@ class Coder(metaclass=UsageMeta):
         else:
             # Append the command to the prefix with a space
             return f"{command_prefix} {command}"
+
+    def format_command_for_execution(self, command, interactive=False):
+        """Apply the command prefix and, when enabled, the MXC sandbox wrapper.
+
+        Interactive commands bypass MXC because they need a real TTY and often
+        host access. Approval and display still use the unprefixed/unwrapped
+        command, so users approve the command they actually asked for.
+        """
+        from cecli.helpers import mxc
+
+        command = self.format_command_with_prefix(command)
+
+        return mxc.wrap_command(self, command, interactive=interactive)
 
     @staticmethod
     def is_meaningful_reasoning(text):

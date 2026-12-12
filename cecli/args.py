@@ -567,7 +567,9 @@ def get_parser(default_config_files, git_root):
         metavar="SECURITY_CONFIG_JSON",
         help=(
             'Specify Security configuration as a JSON string (e.g., \'{"allowed-domains":'
-            ' ["github.com"]}\')'
+            ' ["github.com"]}\'). For MXC sandboxing add: \'{"mxc": {"enabled": true,'
+            ' "request_path": ".cecli/mxc-policy.json"}}\' (requires wxc-exec.exe on Windows,'
+            " lxc-exec on Linux, or mxc-exec-mac on macOS)."
         ),
         default=None,
     )

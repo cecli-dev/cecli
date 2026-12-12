@@ -749,6 +749,7 @@ async def main_async(
     from cecli.helpers.copypaste import ClipboardWatcher
     from cecli.helpers.file_searcher import handle_core_files
     from cecli.helpers.key_detection import detect_api_keys, register_api_keys
+    from cecli.helpers.mxc import bootstrap as mxc_bootstrap
     from cecli.helpers.workspaces.config import (
         find_active_workspace_name,
         load_workspace_config,
@@ -1081,6 +1082,18 @@ async def main_async(
     output_queue = None
     input_queue = None
     pre_init_io = get_io(args.pretty)
+
+    if getattr(args, "security_config", None):
+        try:
+            await asyncio.to_thread(
+                mxc_bootstrap.ensure_executor_from_security_config,
+                args.security_config,
+                io=pre_init_io,
+                verbose=args.verbose,
+            )
+        except Exception as exc:
+            pre_init_io.tool_warning(f"MXC setup failed: {exc}")
+
     # Check if we're in "send message and exit" mode to skip non-essential initialization
     suppress_pre_init = (
         args.message or args.message_file or args.apply_clipboard_edits or args.terminal_setup
