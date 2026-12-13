@@ -197,31 +197,10 @@ class HookRegistry:
 
     @staticmethod
     def detect_format(config: Any) -> str:
-        """Detect whether a hooks config is Anthropic JSON format or cecli format.
+        """Detect whether a hooks config is Anthropic JSON format or cecli format."""
+        from cecli.hooks.adapters.anthropic import is_anthropic_config
 
-        Anthropic configs use matcher groups ({matcher, hooks: [...]}) and/or
-        Anthropic event names (e.g. PreToolUse, SessionStart).
-        """
-        from cecli.hooks.adapters.anthropic import ANTHROPIC_EVENT_MAP
-
-        if not isinstance(config, dict):
-            return "cecli"
-
-        hooks_section = config.get("hooks", config)
-
-        if not isinstance(hooks_section, dict):
-            return "cecli"
-
-        for event_name, event_defs in hooks_section.items():
-            if event_name in ANTHROPIC_EVENT_MAP:
-                return "anthropic"
-
-            if isinstance(event_defs, list):
-                for entry in event_defs:
-                    if isinstance(entry, dict) and "hooks" in entry:
-                        return "anthropic"
-
-        return "cecli"
+        return "anthropic" if is_anthropic_config(config) else "cecli"
 
     def load_anthropic_config(
         self,
@@ -229,93 +208,19 @@ class HookRegistry:
         source_dir: Optional[str] = None,
         source_name: Optional[str] = None,
     ) -> List[str]:
-        """Load an Anthropic JSON hooks configuration.
+        """Load an Anthropic JSON hooks configuration via the Anthropic adapter."""
+        from cecli.hooks.adapters.anthropic import parse_anthropic_config
 
-        Parses the 3-level nesting hooks.<Event> -> matcher groups -> handlers.
-        Only "command" handlers are supported; other handler types and unknown
-        events are skipped with a diagnostic warning.
-
-        Args:
-            config: Parsed hooks config dict (bare event map or {"hooks": ...}).
-            source_dir: Directory the config was loaded from; used to resolve
-                ${CLAUDE_PLUGIN_ROOT} in hook commands.
-            source_name: Optional config stem used to namespace auto-generated
-                hook names across multiple files.
-
-        Returns:
-            List of hook names that were loaded.
-        """
-        from cecli.hooks.adapters.anthropic import (
-            ANTHROPIC_EVENT_MAP,
-            AnthropicCommandHook,
+        loaded: List[str] = []
+        hooks = parse_anthropic_config(
+            config,
+            source_dir=source_dir,
+            source_name=source_name,
+            on_warning=self._record_diagnostic,
         )
 
-        loaded = []
-        hooks_section = config.get("hooks", config)
-
-        if not isinstance(hooks_section, dict):
-            self._record_diagnostic("Anthropic hooks config must be an object")
-            return loaded
-
-        for event_name, matcher_groups in hooks_section.items():
-            hook_type = ANTHROPIC_EVENT_MAP.get(event_name)
-
-            if hook_type is None:
-                self._record_diagnostic(f"Unsupported hook event '{event_name}' skipped")
-                continue
-
-            if not isinstance(matcher_groups, list):
-                continue
-
-            for group_idx, group in enumerate(matcher_groups):
-                if not isinstance(group, dict):
-                    continue
-
-                matcher = group.get("matcher", "*")
-                handlers = group.get("hooks", [])
-
-                if not isinstance(handlers, list):
-                    continue
-
-                for handler_idx, handler in enumerate(handlers):
-                    if not isinstance(handler, dict):
-                        continue
-
-                    if handler.get("type") != "command":
-                        self._record_diagnostic(
-                            f"Unsupported handler type '{handler.get('type')}'"
-                            f" for event '{event_name}' skipped"
-                        )
-                        continue
-
-                    command = handler.get("command")
-
-                    if not command:
-                        self._record_diagnostic(
-                            f"Command handler for event '{event_name}'" " missing 'command' skipped"
-                        )
-                        continue
-
-                    prefix = f"anthropic:{source_name}" if source_name else "anthropic"
-                    name = handler.get("name") or f"{prefix}:{event_name}:{group_idx}:{handler_idx}"
-
-                    try:
-                        hook = AnthropicCommandHook(
-                            command=command,
-                            hook_type=hook_type,
-                            matcher=matcher,
-                            timeout=handler.get("timeout", 600),
-                            plugin_root=source_dir,
-                            event_name=event_name,
-                            name=name,
-                            priority=handler.get("priority", 10),
-                            enabled=handler.get("enabled", True),
-                        )
-                    except Exception as e:
-                        self._record_diagnostic(f"Could not create Anthropic hook '{name}': {e}")
-                        continue
-
-                    self._register_or_count_hook(hook, loaded)
+        for hook in hooks:
+            self._register_or_count_hook(hook, loaded)
 
         return loaded
 

@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from cecli.helpers import mxc
 from cecli.hooks.base import BaseHook
@@ -371,3 +371,107 @@ class AnthropicCommandHook(BaseHook):
             return
 
         print(message)
+
+
+def is_anthropic_config(config: Any) -> bool:
+    """Return True if ``config`` looks like an Anthropic JSON hooks configuration."""
+    if not isinstance(config, dict):
+        return False
+
+    hooks_section = config.get("hooks", config)
+
+    if not isinstance(hooks_section, dict):
+        return False
+
+    for event_name, event_defs in hooks_section.items():
+        if event_name in ANTHROPIC_EVENT_MAP:
+            return True
+
+        if isinstance(event_defs, list):
+            for entry in event_defs:
+                if isinstance(entry, dict) and "hooks" in entry:
+                    return True
+
+    return False
+
+
+def parse_anthropic_config(
+    config: Dict[str, Any],
+    source_dir: Optional[str] = None,
+    source_name: Optional[str] = None,
+    on_warning: Optional[Callable[[str], None]] = None,
+) -> List[AnthropicCommandHook]:
+    """Parse an Anthropic JSON hooks config into ``AnthropicCommandHook`` instances.
+
+    Parses the 3-level nesting ``hooks.<Event> -> matcher groups -> handlers``.
+    Only ``"command"`` handlers are supported; unsupported handler types,
+    missing commands, and unknown events are reported via ``on_warning`` and
+    skipped.
+    """
+    warn = on_warning or (lambda msg: None)
+    hooks: List[AnthropicCommandHook] = []
+    hooks_section = config.get("hooks", config)
+
+    if not isinstance(hooks_section, dict):
+        warn("Anthropic hooks config must be an object")
+        return hooks
+
+    for event_name, matcher_groups in hooks_section.items():
+        hook_type = ANTHROPIC_EVENT_MAP.get(event_name)
+
+        if hook_type is None:
+            warn(f"Unsupported hook event '{event_name}' skipped")
+            continue
+
+        if not isinstance(matcher_groups, list):
+            continue
+
+        for group_idx, group in enumerate(matcher_groups):
+            if not isinstance(group, dict):
+                continue
+
+            matcher = group.get("matcher", "*")
+            handlers = group.get("hooks", [])
+
+            if not isinstance(handlers, list):
+                continue
+
+            for handler_idx, handler in enumerate(handlers):
+                if not isinstance(handler, dict):
+                    continue
+
+                if handler.get("type") != "command":
+                    warn(
+                        f"Unsupported handler type '{handler.get('type')}'"
+                        f" for event '{event_name}' skipped"
+                    )
+                    continue
+
+                command = handler.get("command")
+
+                if not command:
+                    warn(f"Command handler for event '{event_name}' missing 'command' skipped")
+                    continue
+
+                prefix = f"anthropic:{source_name}" if source_name else "anthropic"
+                name = handler.get("name") or f"{prefix}:{event_name}:{group_idx}:{handler_idx}"
+
+                try:
+                    hook = AnthropicCommandHook(
+                        command=command,
+                        hook_type=hook_type,
+                        matcher=matcher,
+                        timeout=handler.get("timeout", 600),
+                        plugin_root=source_dir,
+                        event_name=event_name,
+                        name=name,
+                        priority=handler.get("priority", 10),
+                        enabled=handler.get("enabled", True),
+                    )
+                except Exception as e:
+                    warn(f"Could not create Anthropic hook '{name}': {e}")
+                    continue
+
+                hooks.append(hook)
+
+    return hooks
