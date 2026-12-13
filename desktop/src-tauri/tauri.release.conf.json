@@ -5,14 +5,25 @@
       "binaries/uv"
     ],
     "macOS": {
-      "entitlements": "entitlements.plist"
+      "entitlements": "entitlements.plist",
+      "infoPlist": "Info.plist"
     },
     "linux": {
       "deb": {
+        "depends": [
+          "libc6 (>= 2.34)",
+          "libportaudio2"
+        ],
         "preInstallScript": "../scripts/stop_bridge_before_update.sh",
         "postInstallScript": "../scripts/stop_bridge_before_update.sh"
       },
       "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "glibc",
+          "portaudio"
+        ],
         "preInstallScript": "../scripts/stop_bridge_before_update.sh",
         "postInstallScript": "../scripts/stop_bridge_before_update.sh"
       }

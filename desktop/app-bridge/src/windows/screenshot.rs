@@ -21,6 +21,17 @@ pub fn capture(window: &WindowInfo) -> Result<Vec<u8>, ErrorInfo> {
     encode_png(width, height, &rgba)
 }
 
+/// Capture the whole virtual desktop as PNG bytes.
+///
+/// # Errors
+///
+/// `backend_error` when the virtual screen has no area or GDI fails.
+#[cfg(windows)]
+pub fn capture_full_screen() -> Result<Vec<u8>, ErrorInfo> {
+    let (width, height, rgba) = win32::capture_full_rgba()?;
+    encode_png(width, height, &rgba)
+}
+
 /// Encode tightly packed RGBA pixels as PNG bytes.
 pub(crate) fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
     let expected = rgba_len(width, height)?;
@@ -117,12 +128,14 @@ mod win32 {
     use windows::Win32::Foundation::{GetLastError, HWND, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetWindowDC,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetWindowDC,
         ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
         HBITMAP, HDC, HGDIOBJ, ROP_CODE, SRCCOPY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, GetWindowRect, IsWindow, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
+        GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, IsWindow, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE,
+        WDA_MONITOR,
     };
 
     use super::{dib_to_rgba, ErrorInfo, WindowInfo};
@@ -143,6 +156,54 @@ mod win32 {
         let (width, height) = capture_size(hwnd, window)?;
         let dib = MemoryDib::create(width, height)?;
         render(hwnd, &dib, width, height)?;
+        let rgba = dib_to_rgba(width as u32, height as u32, dib.bytes(), true)?;
+        Ok((width as u32, height as u32, rgba))
+    }
+
+    /// Capture the virtual desktop into tightly packed RGBA plus dimensions.
+    pub(super) fn capture_full_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+        let origin_x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let origin_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+
+        if width <= 0 || height <= 0 {
+            return Err(ErrorInfo::new(
+                error_kind::INVALID_REQUEST,
+                format!("the virtual screen has no area ({width}x{height})"),
+            ));
+        }
+
+        let dib = MemoryDib::create(width, height)?;
+        let screen_dc = unsafe { GetDC(None) };
+        if screen_dc.0.is_null() {
+            return Err(win32_failure("GetDC"));
+        }
+
+        let rop = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
+        let result = unsafe {
+            BitBlt(
+                dib.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen_dc),
+                origin_x,
+                origin_y,
+                rop,
+            )
+        };
+        let last_error = unsafe { GetLastError() }.0;
+        unsafe { ReleaseDC(None, screen_dc) };
+
+        result.map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("BitBlt failed for the virtual screen (Win32 error {last_error}): {error}"),
+            )
+        })?;
+
         let rgba = dib_to_rgba(width as u32, height as u32, dib.bytes(), true)?;
         Ok((width as u32, height as u32, rgba))
     }

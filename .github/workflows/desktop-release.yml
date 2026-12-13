@@ -41,6 +41,9 @@ jobs:
     name: Linux packages (x64)
     needs: create-release
     if: ${{ !cancelled() }}
+    # Ubuntu 22.04 keeps the AppImage and deb libraries at glibc 2.35. The RPM
+    # binary must stay <= 2.34 so it installs on RHEL 9 / Rocky 9 / Alma 9;
+    # check_linux_bundle.sh enforces that ceiling in the verify step below.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +52,8 @@ jobs:
         run: |
           bash .github/scripts/apt-install.sh \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf libxdo-dev zlib1g-dev build-essential
+            librsvg2-dev patchelf libxdo-dev zlib1g-dev build-essential \
+            rpm cpio
 
       - uses: actions/setup-node@v4
         with:
@@ -116,7 +120,9 @@ jobs:
 
       - name: Stage uv sidecar
         shell: bash
-        run: python3 desktop/scripts/fetch_uv.py
+        env:
+          UV_VERSION: '0.13.13'
+        run: python3 desktop/scripts/fetch_uv.py --version "$UV_VERSION"
 
       - name: Verify runtime spec resolves
         uses: ./.github/actions/wait-for-pypi
@@ -145,7 +151,7 @@ jobs:
             --config src-tauri/tauri.rpm.version.conf.json \
             --bundles rpm
 
-      - name: Verify Linux packages expose ce-underscore
+      - name: Verify Linux packages (contents, deps, glibc floor)
         shell: bash
         run: bash desktop/scripts/check_linux_bundle.sh target/release/bundle
 
@@ -243,7 +249,9 @@ jobs:
 
       - name: Stage uv sidecar
         shell: bash
-        run: python desktop/scripts/fetch_uv.py
+        env:
+          UV_VERSION: '0.13.13'
+        run: python desktop/scripts/fetch_uv.py --version "$UV_VERSION"
 
       - name: Verify runtime spec resolves
         uses: ./.github/actions/wait-for-pypi
@@ -450,7 +458,9 @@ jobs:
 
       - name: Stage uv sidecar
         shell: bash
-        run: python3 desktop/scripts/fetch_uv.py
+        env:
+          UV_VERSION: '0.13.13'
+        run: python3 desktop/scripts/fetch_uv.py --version "$UV_VERSION"
 
       - name: Verify runtime spec resolves
         uses: ./.github/actions/wait-for-pypi

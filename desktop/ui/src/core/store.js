@@ -1,4 +1,5 @@
 import { create_initial_state } from './state.js';
+import { same_json } from './equality.js';
 
 export class Store {
   constructor(initial_state) {
@@ -111,15 +112,24 @@ export class Store {
 
   /** Replace the sidebar list, upserting by bridgeId so races never duplicate. */
   set_sessions(sessions, max_sessions) {
-    if (Array.isArray(sessions)) {
-      this._sessions = [...sessions];
-    }
-    if (Number.isFinite(max_sessions)) this._max_sessions = max_sessions;
+    const sessions_changed = Array.isArray(sessions) && !same_json(sessions, this._sessions);
+    const max_changed = Number.isFinite(max_sessions) && max_sessions !== this._max_sessions;
 
-    this._prune_views();
+    if (sessions_changed) {
+      this._sessions = [...sessions];
+      this._prune_views();
+    }
+
+    if (max_changed) {
+      this._max_sessions = max_sessions;
+    }
 
     if (!this._active_bridge_id && this._sessions.length) {
       this.set_active(this._sessions[0].bridgeId);
+      return;
+    }
+
+    if (!sessions_changed && !max_changed) {
       return;
     }
 
@@ -129,6 +139,8 @@ export class Store {
   /** Replace the configured workspace list; sessions stay the live subset. */
   set_workspaces(workspaces) {
     if (!Array.isArray(workspaces)) return;
+    if (same_json(workspaces, this._workspaces)) return;
+
     this._workspaces = [...workspaces];
     this.emit();
   }
@@ -157,6 +169,11 @@ export class Store {
     );
     this._sessions = this._sessions.map((item) => {
       if (item.bridgeId !== bridge_id) return item;
+
+      if (!Object.keys(values).some((key) => !same_json(item[key], values[key]))) {
+        return item;
+      }
+
       changed = true;
       return { ...item, ...values };
     });

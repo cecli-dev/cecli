@@ -47,6 +47,10 @@ class BaseHook(ABC):
         """
         pass
 
+    def matches(self, coder: Any, metadata: Dict[str, Any]) -> bool:
+        """Return whether this hook should run for the given coder and metadata."""
+        return True
+
     def __repr__(self) -> str:
         return (
             f"{self.__class__.__name__}(name='{self.name}', type={self.type},"
@@ -82,15 +86,19 @@ class CommandHook(BaseHook):
         """
         import subprocess
 
-        # Escape metadata values for shell safety
-        safe_metadata = {k: shlex.quote(str(v)) for k, v in metadata.items()}
+        from cecli.helpers import mxc
 
-        # Format command with metadata
+        safe_metadata = {k: shlex.quote(str(v)) for k, v in metadata.items()}
         formatted_command = self.command.format(**safe_metadata)
+        request_file = None
 
         try:
+            run_command, request_file = mxc.wrap_command_with_request(
+                coder, formatted_command, interactive=False
+            )
+
             exit_status, result = await asyncio.to_thread(
-                run_cmd, formatted_command, error_print=coder.io.tool_error, cwd=coder.root
+                run_cmd, run_command, error_print=coder.io.tool_error, cwd=coder.root
             )
 
             printed_result = ""
@@ -103,9 +111,19 @@ class CommandHook(BaseHook):
 
             return exit_status
 
+        except mxc.MxcError as e:
+            io = getattr(coder, "io", None)
+            tool_error = getattr(io, "tool_error", None)
+
+            if callable(tool_error):
+                tool_error(f"[Hook {self.name}] MXC policy error: {e}")
+
+            return 1
         except subprocess.TimeoutExpired:
             print(f"[Hook {self.name}] Timeout")
-            return 1  # Non-zero to abort
+            return 1
         except Exception as e:
             print(f"[Hook {self.name}] Error: {e}")
-            return 1  # Non-zero to abort
+            return 1
+        finally:
+            mxc.cleanup_request_file(request_file)

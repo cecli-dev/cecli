@@ -3176,6 +3176,7 @@ mod tests {
         let error = backend
             .screenshot(&ScreenshotRequest {
                 window: "anything".to_string(),
+                ..Default::default()
             })
             .unwrap_err();
 

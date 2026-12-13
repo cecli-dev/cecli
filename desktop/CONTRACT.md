@@ -111,6 +111,7 @@ All responses are JSON unless noted. Unknown paths return 404.
 | GET    | `/api/theme`      | -                                      | 200 `{"ok": true, "theme": "dark"\|null}` |
 | POST   | `/api/theme`      | `{"theme": "dark"}`                   | 202 `{"ok": true, "theme": "dark"}`; 400 for an unsupported value |
 | POST   | `/api/paste`      | `{bridgeId?, data?, mimeType?}`        | 200 `{ok, path, contextFiles}` for an image; `{ok, text}` when the clipboard only has text; 404 when empty. Without `data` it reads the host clipboard like the TUI `/paste` command. Each image is saved to a uniquely named temp file and added to the chat, so multiple pastes accumulate instead of replacing one another. |
+| POST   | `/api/voice`      | `{"action": "start"\|"stop"\|"toggle"\|"cancel", bridgeId?}` | 200 `{"ok": true, "result": {"recording": bool, ...}}`; 409 if the agent is not ready; 400 for an unknown action. Recording happens in the cecli process with `sounddevice`; the agent streams `voice_update` events over SSE and does not hold the request open. |
 | POST   | `/api/restart`    | -                                      | 202, kills and respawns the child |
 
 State snapshot:
@@ -125,6 +126,7 @@ State snapshot:
   "modes": {},
   "agent": {"name": "cecli", "version": "..."},
   "permissions": [{"requestId": 7, "toolCall": {}, "options": []}],
+  "voice": {"state": "recording | partial | final", "text": "..."},
   "clients": 1
 }
 ```
@@ -145,6 +147,10 @@ Event types:
 - `status` — `{status: "starting"|"ready"|"exited", detail?, agent?}`
 - `session` — `{sessionId, configOptions, modes}`
 - `update` — `{sessionId, update}` (raw ACP update, pass-through)
+- `voice_update` — an `update` whose `sessionUpdate` is `voice_update`, with
+  `{state: "recording"|"preparing"|"transcribing"|"partial"|"final"|"cancelled"|"error", text?, message?, language?}`.
+  `text` is the cumulative transcript on `partial` and `final`; clients replace
+  the text they inserted for this recording instead of appending partials.
 - `permission` — `{requestId, sessionId, toolCall, options}`
 - `permission_resolved` — `{requestId, optionId}` (`optionId` null when dismissed)
 - `prompt_done` — `{stopReason}`
@@ -156,6 +162,12 @@ On connect, immediately send the current `status` and, if a session exists, a
 Pending permission requests are replayed the same way, so reloading the page
 during an approval does not strand the turn.
 A heartbeat comment `: ping` goes out every 15 seconds. Remove dead clients.
+
+Voice recording is independent of the turn lifecycle: `/api/voice` returns
+immediately, partial transcripts arrive as `voice_update` updates, and a
+recording may continue while a prompt turn is running. Send `stop` to finish;
+the agent then emits `transcribing` and a final `voice_update` with the
+transcript. Closing stdin cancels an active recording.
 
 ## Behaviour requirements
 

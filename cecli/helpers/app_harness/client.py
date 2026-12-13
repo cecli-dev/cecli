@@ -23,11 +23,13 @@ from typing import Any, Sequence
 
 from . import clipboard
 from .constants import DEFAULT_LOCATOR_LIMIT
+from .keys import chord_to_sendkeys, chords_to_sendkeys, normalize_keys_spec
 from .locator import CompoundSelector, Locator, MatchPlan, compile_match, parse, select
 from .models import (
     ActionResult,
     DoctorReport,
     Element,
+    LaunchResult,
     Point,
     Snapshot,
     StateInfo,
@@ -685,13 +687,49 @@ class AppClient:
     def keys(
         self,
         window: str,
-        keys: str,
+        keys: str | None = None,
         target: dict[str, Any] | None = None,
+        *,
+        chord: str | None = None,
+        chords: Sequence[str] | None = None,
         delivery_mode: str | None = None,
     ) -> ActionResult:
-        """Send a keystroke specification to the window or target."""
+        """Send a keystroke specification, a chord, or several chords.
 
-        return self.action(window, "keys", target=target, keys=keys, delivery_mode=delivery_mode)
+        Human-readable chords are translated locally, so the request carries
+        the more widely supported ``args.keys`` string.
+        """
+
+        try:
+            spec = normalize_keys_spec(keys, chord=chord, chords=chords)
+        except ValueError as exc:
+            raise AppHarnessError("invalid_request", str(exc)) from exc
+
+        return self.action(window, "keys", target=target, keys=spec, delivery_mode=delivery_mode)
+
+    def send_keys(
+        self,
+        window: str,
+        keys: str | Sequence[str],
+        target: dict[str, Any] | None = None,
+        *,
+        delivery_mode: str | None = None,
+    ) -> ActionResult:
+        """Send a human-readable chord or a sequence of chords.
+
+        A string that already looks like SendKeys syntax (``^s``, ``{ENTER}``)
+        is passed through unchanged.
+        """
+
+        try:
+            if isinstance(keys, str):
+                spec = keys if _looks_like_sendkeys(keys) else chord_to_sendkeys(keys)
+            else:
+                spec = chords_to_sendkeys(keys)
+        except ValueError as exc:
+            raise AppHarnessError("invalid_request", str(exc)) from exc
+
+        return self.action(window, "keys", target=target, keys=spec, delivery_mode=delivery_mode)
 
     def click_point(
         self,
@@ -966,26 +1004,79 @@ class AppClient:
             point=point,
         )
 
-    def screenshot(self, window: str) -> bytes:
-        """Return raw PNG bytes for ``window``."""
+    def screenshot(
+        self,
+        window: str = "",
+        *,
+        target: dict[str, Any] | Element | None = None,
+        selector: str | None = None,
+        full_screen: bool = False,
+    ) -> bytes:
+        """Return raw PNG bytes for ``window``, an element, or the full screen.
 
-        data = self._request_raw("POST", "/api/app/screenshot", {"window": window})
+        ``full_screen`` cannot be combined with ``target`` or ``selector``.
+        ``selector`` resolves through a locator before the capture, so the
+        cropped image follows the element's current bounds.
+        """
 
-        if data.startswith(b"\x89PNG\r\n\x1a\n"):
-            return data
-
-        try:
-            payload = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if full_screen and (target is not None or selector is not None):
             raise AppHarnessError(
-                "backend_error", "the bridge returned neither a PNG nor a JSON envelope"
-            ) from exc
+                "invalid_request", "full_screen cannot be combined with a target or selector"
+            )
 
-        if isinstance(payload, dict):
-            _unwrap_envelope(payload)
-            raise AppHarnessError("backend_error", "the bridge returned JSON instead of a PNG")
+        if not full_screen and not window:
+            raise AppHarnessError("invalid_request", "missing window")
 
-        raise AppHarnessError("backend_error", "the bridge returned an unexpected body")
+        resolved = target
+
+        if selector is not None:
+            if not window:
+                raise AppHarnessError("invalid_request", "a selector needs a window")
+
+            resolved = self.locator(window, selector).wait()
+
+        payload: dict[str, Any] = {"window": window}
+
+        if resolved is not None:
+            payload["target"] = _target_dict(resolved)
+
+        if full_screen:
+            payload["full_screen"] = True
+
+        return self._screenshot_png(payload)
+
+    def launch(
+        self,
+        app: str,
+        args: Sequence[str] | None = None,
+        *,
+        cwd: str | None = None,
+        wait_ms: int | None = None,
+    ) -> LaunchResult:
+        """Launch ``app`` and return its process id and first window."""
+
+        if not app:
+            raise AppHarnessError("invalid_request", "missing app")
+
+        payload: dict[str, Any] = {"app": app, "args": list(args or [])}
+
+        if cwd is not None:
+            payload["cwd"] = cwd
+
+        if wait_ms is not None:
+            payload["wait_ms"] = int(wait_ms)
+
+        result = LaunchResult.from_dict(self._request("POST", "/api/app/launch", payload))
+
+        if self._snapshot_cache is not None:
+            self._snapshot_cache.clear()
+
+        return result
+
+    def close(self, window: str) -> ActionResult:
+        """Close ``window`` through its window-level close action."""
+
+        return self.action(window, "close")
 
     def doctor(self) -> DoctorReport:
         """Return permission and backend diagnostics."""
@@ -997,6 +1088,25 @@ class AppClient:
 
         data = self._request("POST", "/api/app/shutdown", {})
         return data if isinstance(data, dict) else {"ok": True}
+
+    def _screenshot_png(self, payload: dict[str, Any]) -> bytes:
+        """Request a screenshot and validate that the body is really a PNG."""
+
+        data = self._request_raw("POST", "/api/app/screenshot", payload)
+
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return data
+
+        try:
+            envelope = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppHarnessError(
+                "backend_error", "the bridge returned neither a PNG nor a JSON envelope"
+            ) from exc
+
+        if isinstance(envelope, dict):
+            _unwrap_envelope(envelope)
+            raise AppHarnessError("backend_error", "the bridge returned JSON instead of a PNG")
 
     def _resolve_bridge(self, ensure_bridge: bool) -> BridgeFile:
         try:
@@ -1095,6 +1205,8 @@ class AppClient:
             },
         )
 
+        stalled = f"the bridge did not answer in time: {method} {path}"
+
         try:
             with _url_opener().open(request, timeout=self.timeout_ms / 1000.0) as response:
                 return response.read()
@@ -1102,11 +1214,11 @@ class AppClient:
             raise _http_error(exc) from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                raise AppHarnessError("uncertain", "the bridge did not answer in time") from exc
+                raise AppHarnessError("uncertain", stalled) from exc
 
             raise BridgeUnavailable(f"cannot reach the bridge: {exc.reason}") from exc
         except (TimeoutError, socket.timeout) as exc:
-            raise AppHarnessError("uncertain", "the bridge did not answer in time") from exc
+            raise AppHarnessError("uncertain", stalled) from exc
         except OSError as exc:
             raise BridgeUnavailable(f"cannot reach the bridge: {exc}") from exc
 
@@ -1537,6 +1649,20 @@ def _snapshot_key(
         bool(actionable or collapse),
         bool(collapse),
     )
+
+
+def _looks_like_sendkeys(value: str) -> bool:
+    """Return True when ``value`` already resembles a SendKeys expression."""
+
+    text = value.strip()
+
+    if not text:
+        return False
+
+    if text.startswith(("^", "!", "+", "~", "%")):
+        return True
+
+    return "{" in text or "}" in text
 
 
 def _target_for(element: Element) -> dict[str, Any]:

@@ -436,7 +436,18 @@ impl X11Input {
         }
     }
 
-    /// Probe the XTEST extension; used by the doctor report.
+    /// Pixel dimensions of the X root window, used for full-screen capture.
+    pub fn screen_size(&self) -> Result<(u16, u16), ErrorInfo> {
+        let connection = self.connection()?;
+        let screen = connection
+            .setup()
+            .roots
+            .first()
+            .ok_or_else(|| ErrorInfo::new(error_kind::UNSUPPORTED, "X11 exposes no screen"))?;
+
+        Ok((screen.width_in_pixels, screen.height_in_pixels))
+    }
+
     /// Capture a rectangle from the X root window as tightly packed RGB bytes.
     pub fn capture_region(
         &self,
@@ -524,6 +535,59 @@ impl X11Input {
         Ok(())
     }
 
+    /// Ask the window manager to close a window via `_NET_CLOSE_WINDOW`.
+    ///
+    /// The request is asynchronous: the window manager may still show a save
+    /// prompt, so callers verify by re-enumerating windows rather than by the
+    /// return of this call.
+    pub fn close_window(&self, window: Window) -> Result<(), ErrorInfo> {
+        let connection = self.connection()?;
+        let root = root_window(&connection)?;
+        let atom = connection
+            .intern_atom(false, b"_NET_CLOSE_WINDOW")
+            .map_err(|error| {
+                ErrorInfo::new(
+                    error_kind::BACKEND_ERROR,
+                    format!("could not intern _NET_CLOSE_WINDOW: {error}"),
+                )
+            })?
+            .reply()
+            .map_err(|error| {
+                ErrorInfo::new(
+                    error_kind::BACKEND_ERROR,
+                    format!("could not resolve _NET_CLOSE_WINDOW: {error}"),
+                )
+            })?;
+
+        let event = ClientMessageEvent::new(
+            32,
+            window,
+            atom.atom,
+            ClientMessageData::from([x11rb::CURRENT_TIME, 2, 0, 0, 0]),
+        );
+
+        connection
+            .send_event(
+                false,
+                root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            )
+            .map_err(|error| {
+                ErrorInfo::new(
+                    error_kind::BACKEND_ERROR,
+                    format!("could not send _NET_CLOSE_WINDOW: {error}"),
+                )
+            })?;
+        connection.flush().map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("could not flush the close request: {error}"),
+            )
+        })?;
+
+        Ok(())
+    }
     pub fn probe_xtest(&self) -> Result<bool, ErrorInfo> {
         let connection = self.connection()?;
 

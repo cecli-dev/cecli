@@ -15,7 +15,7 @@ import os
 import ssl
 import threading
 import time
-from typing import Any
+from typing import Any, Dict
 
 from cecli.http import httpx
 
@@ -78,6 +78,20 @@ def log_error_response(response: Any) -> None:
     _append_error_record(response, body)
 
 
+def request_timeout(kwargs: Dict[str, Any], default: float) -> float:
+    """Resolve the HTTP client timeout from request kwargs.
+
+    ``timeout`` is a transport setting configured by the caller (see
+    ``cecli.models``); it must reach the httpx client without entering the
+    provider request body. Falls back to ``default`` when unset or invalid.
+    """
+    try:
+        return float(kwargs.get("timeout") or default)
+
+    except (TypeError, ValueError):
+        return default
+
+
 async def _log_error_response(response: Any) -> None:
     """Async httpx response hook: append 4xx/5xx bodies to :data:`ERROR_LOG_PATH`.
 
@@ -129,5 +143,6 @@ __all__ = [
     "VERIFY_SSL",
     "log_error_response",
     "make_client",
+    "request_timeout",
     "set_verify_ssl",
 ]

@@ -30,7 +30,8 @@ application recipes.
 `type_text`, `edit_text`, `wait_for_value`, `dialogs`, `accept_dialog`,
 `cancel_dialog`, `dismiss_dialogs`, `spreadsheet`, `paste_tsv`,
 `set_clipboard`, `get_clipboard`, `keys`, `focus`, `scroll`, `scroll_to`,
-`activate`, `screenshot`, `emit`, `expect`, and `refresh`.
+`activate`, `screenshot`, `launch`, `close`, `send_keys`, `emit`, `expect`, and
+`refresh`.
 
 Every action returns an `ActionResult` with `delivered`, `verified`, `outcome`,
 `message`, and `value`. Synthetic keystrokes cannot be verified
@@ -50,6 +51,36 @@ and restores the previous foreground window afterwards.
 and `scale_x`/`scale_y` (image pixels per screen unit) so pointer coordinates
 read from an image can be mapped back to accessibility bounds. Pass `--rescale`
 to resize the PNG to the window bounds when the capture and bounds differ.
+
+## Launching and closing applications
+
+`app-harness launch notepad --arg file.txt --cwd /tmp --wait-ms 500` starts an
+application and reports its pid plus the first window the bridge observed. In
+scripts, `launch(app, args=None, *, cwd=None, wait_ms=None)` returns a
+`LaunchResult` with `.app`, `.pid`, and `.window`.
+
+`app-harness close --window "<title>"` (or `close()` in a script) asks the window
+to close through its window-level close action.
+
+## Element and full-screen screenshots
+
+`app-harness screenshot --full-screen` captures the whole screen and needs no
+`--window`. Passing `--selector` or a target flag (`--name`, `--role`, `--path`,
+`--id`, `--runtime-id`, `--automation-id`) crops the capture to that element;
+full-screen and element targets cannot be combined.
+
+In scripts, `screenshot()`, `screenshot(full_screen=True)`, and
+`screenshot(selector="Button[name='Save']")` return PNG bytes, and
+`locator(...).screenshot()` crops to the resolved element.
+
+## Key chords
+
+`keys`, `send_keys`, and the `keys` verb accept human-readable chords such as
+`Ctrl+Shift+S`, `Alt+F4`, or `Cmd+C` and translate them to SendKeys syntax
+(`^+s`, `!{F4}`, `~c`). `--chord` sends one chord, `--chords` sends several in
+order, and `--keys` takes raw SendKeys syntax. Scripts can call
+`keys(chord="Ctrl+A")`, `keys(chords=["Ctrl+A", "Delete"])`, or
+`send_keys(["Ctrl+A", "Enter"])`.
 
 ## Scoping to a subtree
 

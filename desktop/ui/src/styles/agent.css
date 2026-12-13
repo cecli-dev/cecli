@@ -66,10 +66,13 @@
   background: var(--neutral-dot);
 }
 
-.agent-dot[data-status='running'],
-.agent-dot[data-status='ready'] {
+.agent-dot[data-status='running'] {
   background: var(--accent-c);
   animation: pulse 1.4s ease-in-out infinite;
+}
+
+.agent-dot[data-status='ready'] {
+  background: var(--accent-c);
 }
 
 .agent-dot[data-status='requires_action'] {

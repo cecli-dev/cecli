@@ -147,7 +147,8 @@ Use the tool installation so cecli doesn't interfere with your development envir
   * [ ] Add hot keys support for running repeatable commands like switching between preferred models
   * [x] Creator mode (from `/creator`) that will help users import and create skills and sub agents as needed
   * [x] Scheduled background jobs that can be ran on repeat at an interval while the program is active
-  * [ ] Support audio and video inputs across providers
+  * [x] Support audio and video inputs across providers
+  * [ ] Add support for calling image, audio and video generation models with simplified config syntax 
 
 ### All Contributors (Both Cecli and Aider main)
 

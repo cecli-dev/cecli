@@ -130,6 +130,36 @@ class Window:
 
 
 @dataclass
+class LaunchResult:
+    """An application launch and the window it produced."""
+
+    app: str = ""
+    pid: int | None = None
+    window: Window | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> LaunchResult:
+        """Build a launch result from a bridge payload."""
+
+        data = data or {}
+        return cls(
+            app=_as_str(data.get("app")),
+            pid=_as_optional_int(data.get("pid")),
+            window=_as_window(data.get("window")),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable representation."""
+
+        data: dict[str, Any] = {"app": self.app, "pid": self.pid}
+
+        if self.window is not None:
+            data["window"] = self.window.to_dict()
+
+        return data
+
+
+@dataclass
 class ScrollState:
     """Scroll position and viewport share as percentages."""
 
@@ -959,6 +989,15 @@ def _as_rect(data: Any) -> Rect | None:
         return Rect.from_dict(data)
 
     return None
+
+
+def _as_window(data: Any) -> Window | None:
+    """Build a window from a bridge payload; ``None`` when absent."""
+
+    if not isinstance(data, dict) or not data:
+        return None
+
+    return Window.from_dict(data)
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:

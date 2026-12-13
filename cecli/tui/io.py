@@ -619,6 +619,10 @@ class TextualInputOutput(InputOutput):
             elif group and group.preference:
                 res = group.preference
                 self.user_input(f"{question} - {res}", log_only=False)
+                is_yes = res == "all"
+                if group_response:
+                    self.group_responses[group_response] = is_yes
+                return is_yes
             else:
                 # Ring the bell to notify user
                 self.notify_user_input_required()

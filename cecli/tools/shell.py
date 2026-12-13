@@ -2,6 +2,7 @@
 import os
 import platform
 import re
+import threading
 
 # PTY support for interactive commands (avoids pipe buffering issues)
 try:
@@ -14,6 +15,7 @@ except ImportError:
 
 import xxhash
 
+from cecli.helpers import mxc
 from cecli.helpers.background_commands import BackgroundCommandManager
 from cecli.helpers.browser import configure_browser_environment
 from cecli.run_cmd import (
@@ -212,6 +214,13 @@ class Tool(BaseTool):
         if cls._requires_user_input(command):
             user_input_required = True
 
+        try:
+            mxc.validate_mxc_config(coder)
+        except mxc.MxcError as exc:
+            coder.io.tool_error(f"MXC sandbox error: {exc}")
+            response.append_error(f"MXC sandbox error: {exc}")
+            return response
+
         confirmed, block_reason = await cls._check_confirmation(coder, command, background)
 
         if not confirmed:
@@ -223,7 +232,14 @@ class Tool(BaseTool):
             return response
 
         browser_command = command
-        command = coder.format_command_with_prefix(command)
+
+        try:
+            command = coder.format_command_for_execution(command, interactive=user_input_required)
+        except mxc.MxcError as exc:
+            coder.io.tool_error(f"MXC sandbox error: {exc}")
+            response.append_error(f"MXC sandbox error: {exc}")
+            return response
+
         browser_config = getattr(getattr(coder, "args", None), "browser", None)
         configure_browser_environment(browser_config, command=browser_command)
 
@@ -398,6 +414,15 @@ class Tool(BaseTool):
             pages_dir=pages_dir,
         )
 
+        request_file = mxc.take_request_file(coder)
+
+        if request_file:
+            threading.Thread(
+                target=cls._cleanup_request_when_done,
+                args=(command_key, request_file),
+                daemon=True,
+            ).start()
+
         # Send stdin to the background command if provided
         if stdin:
             BackgroundCommandManager.send_command_input(command_key, stdin)
@@ -514,6 +539,15 @@ class Tool(BaseTool):
             master_fd=master_fd,
             command_key=command_key,
         )
+
+        request_file = mxc.take_request_file(coder)
+
+        if request_file:
+            threading.Thread(
+                target=cls._cleanup_request_when_done,
+                args=(command_key, request_file),
+                daemon=True,
+            ).start()
 
         # Now monitor the process with an event-driven race instead of
         # polling: wait for process completion, user interrupt, or timeout.
@@ -646,12 +680,17 @@ class Tool(BaseTool):
         coder.io.tool_output("⛭ Executing shell command.", type="tool-result")
 
         # Use run_cmd_subprocess for non-interactive execution
-        exit_status, combined_output = run_cmd_subprocess(
-            command_string,
-            verbose=coder.verbose,
-            cwd=coder.root,
-            should_print=should_print,
-        )
+        request_file = mxc.take_request_file(coder)
+
+        try:
+            exit_status, combined_output = run_cmd_subprocess(
+                command_string,
+                verbose=coder.verbose,
+                cwd=coder.root,
+                should_print=should_print,
+            )
+        finally:
+            mxc.cleanup_request_file(request_file)
 
         # Format the output for the result message
         output_content = combined_output or ""
@@ -963,3 +1002,18 @@ class Tool(BaseTool):
                     pass
         except Exception:
             pass
+
+    @staticmethod
+    def _cleanup_request_when_done(command_key, request_file):
+        """Delete an MXC request file once its background command exits."""
+        import time
+
+        while True:
+            info = BackgroundCommandManager.list_background_commands().get(command_key)
+
+            if not info or not info.get("running", False):
+                break
+
+            time.sleep(1.0)
+
+        mxc.cleanup_request_file(request_file)

@@ -19,6 +19,8 @@ exercised offline.
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 import cecli.helpers.llms as llms_pkg
 from cecli.helpers.llms.config import resolve_model_config
 from cecli.helpers.llms.domains.chat import chat_complete
@@ -263,6 +265,32 @@ def test_shim_forwards_extra_params(monkeypatch):
     assert captured["top_p"] == 0.9
     assert "drop_params" not in captured
     assert "base_url" not in captured
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["ollama/llama3", "openai/gpt-4o"],
+)
+def test_shim_forwards_timeout(monkeypatch, model):
+    """The configured timeout should reach the LLM dispatcher."""
+    captured = {}
+
+    async def fake_dispatch(**kwargs):
+        captured.update(kwargs)
+        return CompletionResponse(model=kwargs.get("model"))
+
+    monkeypatch.setattr(llms_pkg, "acompletion", fake_dispatch)
+
+    asyncio.run(
+        litellm.acompletion(
+            model=model,
+            messages=MSGS,
+            stream=False,
+            timeout=600,
+        )
+    )
+
+    assert captured["timeout"] == 600
 
 
 def test_shim_keeps_narrow_passthrough_for_non_ollama(monkeypatch):

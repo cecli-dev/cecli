@@ -153,6 +153,9 @@ class InputContainer(Vertical):
 
     def update_cost(self, cost_text: str):
         """Update the cost display in the border subtitle."""
+        if self.border_subtitle == cost_text:
+            return
+
         self.border_subtitle = cost_text
         self.refresh()
 
@@ -169,9 +172,14 @@ class InputContainer(Vertical):
         """Render *mode* plus sub-agent pills into the border title."""
         if sub_agents:
             pills_text = self._format_sub_agent_pills(sub_agents, self.show_squares)
-            self.border_title = f"agent: {pills_text}"
+            title = f"agent: {pills_text}"
         else:
-            self.border_title = mode
+            title = mode
+
+        if self.border_title == title:
+            return
+
+        self.border_title = title
         self.refresh()
 
     @staticmethod

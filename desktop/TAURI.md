@@ -227,15 +227,21 @@ development package is missing.
 `--use-system-ca` to `NODE_OPTIONS`, so the CLI and its `beforeDevCommand` /
 `beforeBuildCommand` children trust the system certificate store.
 
-On Linux the Rust shell chooses WebKitGTK's rendering path. Under WSL it
-defaults to the shared-memory transport (`WEBKIT_DISABLE_DMABUF_RENDERER=0`
-with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`). Set `CECLI_SOFTWARE_WEBKIT=1` to
-gate full software rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`,
-`WEBKIT_DISABLE_COMPOSITING_MODE=1`, `WEBKIT_DMABUF_RENDERER_FORCE_SHM=0`,
-`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`, and `GDK_BACKEND=x11` on
-WSL), which avoids the Mesa D3D12 `/dev/dxg` path if WSLg triggers a Windows
-`DPC_WATCHDOG_VIOLATION`. User-supplied variables always win: the shell and the
-dev/build wrapper only set values that are not already defined.
+On Linux the Rust shell chooses WebKitGTK's rendering path. WSL defaults to
+software-friendly settings (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`,
+`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`) without disabling the
+DMABUF renderer, which keeps WebKitGTK 2.46+ working while avoiding the Mesa
+D3D12 `/dev/dxg` path that can trigger a Windows `DPC_WATCHDOG_VIOLATION`. Set
+`CECLI_HARDWARE_WEBKIT=1` to opt back into GPU acceleration (D3D12 on WSL,
+NVIDIA or Wayland/XWayland on native Linux). User-supplied variables always
+win: the shell and the dev/build wrapper only set values that are not already
+defined.
+
+When startup fails, the shell writes the error to
+`app_local_data_dir()/logs/desktop.log` (falling back to
+`~/.cecli/desktop-startup.log`) and shows a GTK dialog on Linux before exiting.
+The shell resolves `CECLI_DESKTOP_UV` first, then the bundled uv, and finally a
+system `uv >= 0.5.0` on `PATH`.
 Point the app at a project and a cecli build with environment variables:
 
 ```bash
@@ -251,7 +257,7 @@ npm run dev
 | `CECLI_DESKTOP_WORKSPACE` | Project directory the agent edits (passed as `--workspace`) | First non-flag argument, then the current directory; debug builds under `src-tauri` walk up to the repo root |
 | `CECLI_DESKTOP_PORT` | Pin the loopback port | An ephemeral `127.0.0.1` port, reserved at startup |
 | `CECLI_DESKTOP_SERVER` | Explicit path to `server.py` | Dev path, then bundled resource path |
-| `CECLI_DESKTOP_UV` | Explicit path to the bundled `uv` binary | Next to the app executable, then the resource directory; never `PATH` |
+| `CECLI_DESKTOP_UV` | Explicit path to the `uv` binary | Next to the app executable, then the resource directory, then `uv >= 0.5.0` on `PATH` |
 | `CECLI_DESKTOP_RUNTIME` | Writable directory holding uv's CPython and the provisioned venv | `app_local_data_dir()/runtime` |
 | `CECLI_DESKTOP_RUNTIME_SPEC` | Package spec installed on first launch (overrides the compiled-in value) | `cecli-dev` at build time, pinned to `cecli-dev==<version>` for tagged releases |
 | `CECLI_DESKTOP_CECLI` | cecli executable (passed as `--cecli`) | The `cecli` shipped next to the app, then `CECLI_BIN`, then `cecli` on `PATH` |
@@ -341,9 +347,12 @@ cd desktop
 python3 scripts/fetch_uv.py            # writes src-tauri/binaries/uv-<triple>
 ```
 
-`fetch_uv.py` accepts `--triple` (defaults to `rustc --print host-tuple`) and
-`--version` (an uv tag such as `0.13.7`, or `latest`). Tauri strips the target
-triple while copying `externalBin`, so the bundle ends up with `uv` (or
+`fetch_uv.py` accepts `--triple` (defaults to `rustc --print host-tuple`),
+`--version` (an uv tag such as `0.13.13`, or `latest`), and `--min-version`
+(default `0.5.0`). It checks the staged binary reports at least the minimum,
+because older uv releases reject `--managed-python` and `--native-tls`. CI
+pins `UV_VERSION=0.13.13` so every platform ships the same uv. Tauri strips the
+target triple while copying `externalBin`, so the bundle ends up with `uv` (or
 `uv.exe`) next to the app executable: `Contents/MacOS` on macOS, `usr/bin` in
 the AppImage, deb, and rpm, the install root on Windows.
 
@@ -361,6 +370,36 @@ RPM packages cannot have a hyphen in `Version`, so tagged prereleases build the
 RPM with `1.12.2` and `Release=0.rc8`; AppImage and deb keep `1.12.2-rc8`. The
 release workflow writes that RPM-specific overlay to
 `src-tauri/tauri.rpm.version.conf.json`.
+
+### Runtime dependencies, glibc floor, upgrades
+
+`tauri-cli` appends `libwebkit2gtk-4.1-0` and `libgtk-3-0` to
+`bundle.linux.deb.depends`, so `tauri.release.conf.json` lists only
+`libc6 (>= 2.34)` to avoid duplicate Depends entries. The RPM requires
+`webkit2gtk4.1`, `gtk3` and `glibc`. RPM `depends` are passed through as
+literal capability names, so a version constraint such as `glibc >= 2.34`
+would become an unsatisfiable requirement; `check_linux_bundle.sh` enforces
+the 2.34 symbol floor instead. The shell does not link the tray/appindicator
+libraries, so neither package names them.
+
+Linux packages build on `ubuntu-22.04` (glibc 2.35) because the AppImage bundles
+that host's WebKit libraries. The RPM ships only the app binary and resources,
+and its ELF floor must stay at glibc 2.34 so it installs on RHEL 9, Rocky 9 and
+Alma 9. `check_linux_bundle.sh` enforces that (`CECLI_MAX_GLIBC_RPM`, default
+2.34) and fails CI if a dependency starts requiring newer symbols. The deb and
+AppImage ceilings default to 2.35 and can be raised with
+`CECLI_MAX_GLIBC_DEB`/`CECLI_MAX_GLIBC_APPIMAGE`.
+
+The deb/rpm `%pre`/`%post` scripts are `stop_bridge_before_update.sh`, which is
+POSIX `sh`. Package-manager arguments run maintainer mode: it stops a running
+bridge and warns about version skew, but always exits 0 so `dpkg -i` and
+`dnf upgrade` do not abort while the previous bridge is still alive. Run the
+script with `verify` to get a failing exit status (3 for skew, 4 when the
+binary cannot be queried).
+
+`desktop/scripts/install_runtime.py` prefers uv 0.5.0+ (`--uv`, staged sidecar,
+then `PATH`) and falls back to pip; it records the installed spec so switching
+cecli versions triggers a clean reinstall (`--reinstall` forces one).
 
 ### Pre-release tags
 
@@ -391,8 +430,9 @@ PyPI, so an rc build needs the matching `cecli-dev` rc published first.
 
 ### First launch
 
-1. `locate_bridge` picks `Bridge::Managed` when both uv and the bundled
-   `server.py` are present; `CECLI_DESKTOP_UV` overrides the uv path.
+1. `locate_bridge` picks `Bridge::Managed` when `server.py` is present and a uv
+   is available: `CECLI_DESKTOP_UV`, the bundled sidecar, or a system
+   `uv >= 0.5.0` on `PATH`.
 2. `ensure_runtime` provisions `<runtime>/<spec>/` when `.cecli-ready` is
    missing or names a different spec: `uv venv --python 3.12 --managed-python`
    followed by `uv pip install --native-tls --python <venv>/bin/python <spec>`.
@@ -511,19 +551,17 @@ implemented or attempted here.
 - **`ModuleNotFoundError` or a Python stack trace on startup.** The shell picked
   the wrong interpreter. Set `CECLI_PYTHON` to the Python 3.10+ you use for
   cecli, or fix `PATH`.
-- **Blank, flickering, or host-freezing WebKit view under WSL.** WSL defaults to
-  `WEBKIT_DISABLE_DMABUF_RENDERER=0` with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`
-  (requires WebKitGTK 2.46 or newer; older runtimes ignore it). Confirm WSLg is
-  available (`ls /mnt/wslg`) and that a simple GUI app can open a window. If it
-  renders blank or hits a Mesa D3D12 `/dev/dxg` `DPC_WATCHDOG_VIOLATION`, set
-  `CECLI_SOFTWARE_WEBKIT=1` to enable full software rendering (WebKit software
-  mode + `llvmpipe` + `GDK_BACKEND=x11`).
-  point the bundler at a generated icon set.
+- **Blank, flickering, or host-freezing WebKit view under WSL.** WSL defaults
+  to `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`, `LIBGL_ALWAYS_SOFTWARE=1` and
+  `GALLIUM_DRIVER=llvmpipe` (the DMABUF renderer stays enabled). Confirm WSLg
+  is available (`ls /mnt/wslg`) and that a simple GUI app can open a window. If
+  it renders blank or hits a Mesa D3D12 `/dev/dxg` `DPC_WATCHDOG_VIOLATION`,
+  leave `CECLI_HARDWARE_WEBKIT` unset, set `CECLI_SOFTWARE_WEBKIT=1` to force
+  full software rendering, and check
+  `app_local_data_dir()/logs/desktop.log` for the startup error.
 - **`npm install` cannot reach the registry.** The build needs the Tauri CLI
   plus Vite, Lit, Tailwind and daisyUI. On an offline machine, pre-populate the
   npm cache, vendor `node_modules`, or use a cargo-installed `tauri-cli`.
-  dependency. On an offline machine, pre-install it or use a cargo-installed
-  `tauri-cli` of the same major version.
 
 ## Verification status
 

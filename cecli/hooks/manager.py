@@ -183,6 +183,9 @@ class HookManager:
             if not hook.enabled:
                 continue
 
+            if not hook.matches(coder, metadata):
+                continue
+
             try:
                 result = await hook.execute(coder, metadata)
 
@@ -200,9 +203,11 @@ class HookManager:
                             print(f"[Hook {hook.name}] Failed with exit code {result}")
                             all_succeeded = False
                     elif not result:
-                        # Other falsy value indicates failure
                         print(f"[Hook {hook.name}] Returned falsy value: {result}")
                         all_succeeded = False
+                elif result is False:
+                    print(f"[Hook {hook.name}] Returned False")
+                    all_succeeded = False
 
             except Exception as e:
                 print(f"[Hook {hook.name}] Error during execution: {e}")

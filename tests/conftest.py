@@ -24,6 +24,22 @@ def gpt4_model():
     return Model("gpt-4")
 
 
+@pytest.fixture
+def fake_home(tmp_path, monkeypatch):
+    """Point the platform home directory at a temporary folder.
+
+    ``Path.home()`` reads ``HOME`` on POSIX but ``USERPROFILE`` on Windows, so a
+    test that only patches ``HOME`` silently keeps the real home on Windows CI.
+    """
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    return home
+
+
 # from pyinstrument import Profiler
 
 # @pytest.fixture(autouse=True, scope="session")

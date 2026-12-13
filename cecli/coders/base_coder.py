@@ -7,7 +7,6 @@ import hashlib
 import json
 import locale
 import math
-import mimetypes
 import os
 import platform
 import re
@@ -48,6 +47,7 @@ from cecli.helpers.conversation import (
 )
 from cecli.helpers.file_system import FileSystemService
 from cecli.helpers.io_proxy import IOProxy
+from cecli.helpers.llms.media import media_part_for_file, supports_media
 from cecli.helpers.loop_detect import (
     LoopDetectedError,
     LoopDetector,
@@ -75,7 +75,7 @@ from cecli.repomap import RepoMap
 from cecli.run_cmd import run_cmd_async
 from cecli.tools.utils.output import print_tool_response
 from cecli.tools.utils.registry import ToolRegistry
-from cecli.utils import copy_tool_call, format_tokens, is_image_file, safe_relpath
+from cecli.utils import copy_tool_call, format_tokens, is_media_file, safe_relpath
 
 from ..dump import dump  # noqa: F401
 from ..prompts.utils.registry import PromptObject, PromptRegistry
@@ -1296,7 +1296,7 @@ class Coder(metaclass=UsageMeta):
             edit_file_names = set()
 
             for fname, content in self.get_abs_fnames_content():
-                if not is_image_file(fname):
+                if not is_media_file(fname):
                     relative_fname = self.get_rel_fname(fname)
                     file_prompt = "\n"
                     file_prompt += relative_fname
@@ -1364,7 +1364,7 @@ class Coder(metaclass=UsageMeta):
         # Handle regular read-only files
         for fname in sorted_fnames:
             content = self.io.read_text(fname)
-            if content is not None and not is_image_file(fname):
+            if content is not None and not is_media_file(fname):
                 relative_fname = self.get_rel_fname(fname)
                 prompt += "\n"
                 prompt += relative_fname
@@ -1406,7 +1406,7 @@ class Coder(metaclass=UsageMeta):
 
         # Handle stub files
         for fname in sorted_stub_fnames:
-            if not is_image_file(fname):
+            if not is_media_file(fname):
                 relative_fname = self.get_rel_fname(fname)
                 prompt += "\n"
                 prompt += f"{relative_fname} (stub)"
@@ -1584,56 +1584,51 @@ class Coder(metaclass=UsageMeta):
         else:
             return None
 
-    def get_images_message(self, fnames):
-        supports_images = self.get_active_model().info.get("supports_vision")
-        supports_pdfs = self.get_active_model().info.get(
-            "supports_pdf_input"
-        ) or self.get_active_model().info.get("max_pdf_size_mb")
-
-        # https://github.com/BerriAI/litellm/pull/6928
-        supports_pdfs = (
-            supports_pdfs or "claude-3-5-sonnet-20241022" in self.get_active_model().name
-        )
-
-        if not (supports_images or supports_pdfs):
-            return []
-
+    def get_media_messages(self, fnames):
+        """Build user messages for non-text files (image/audio/video/document)."""
+        info = self.get_active_model().info
         messages = []
+
         for fname in fnames:
-            if not is_image_file(fname):
+            media = media_part_for_file(fname, detail="high")
+
+            if not media:
                 continue
 
-            mime_type, _ = mimetypes.guess_type(fname)
-            if not mime_type:
+            part, kind, _mime_type = media
+
+            if not supports_media(info, kind):
                 continue
 
-            with safe_open(fname, "rb") as image_file:
-                encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
-            image_url = f"data:{mime_type};base64,{encoded_string}"
             rel_fname = self.get_rel_fname(fname)
+            label = {
+                "image": "Image file",
+                "audio": "Audio file",
+                "video": "Video file",
+                "file": "File",
+            }[kind]
+            content = [
+                {"type": "text", "text": f"{label}: {rel_fname}"},
+                part,
+            ]
 
-            content = []
-            if mime_type.startswith("image/") and supports_images:
-                content = [
-                    {"type": "text", "text": f"Image file: {rel_fname}"},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": image_url, "detail": "high", "format": mime_type},
-                    },
-                ]
-            elif mime_type == "application/pdf" and supports_pdfs:
-                content = [
-                    {"type": "text", "text": f"PDF file: {rel_fname}"},
-                    {"type": "image_url", "image_url": image_url},
-                ]
+            ConversationService.get_files(self).add_media_file(fname, kind)
 
-            if content:
-                # Register image file with ConversationFiles for tracking
-                ConversationService.get_files(self).add_image_file(fname)
-
-                messages.append({"role": "user", "content": content, "image_file": fname})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": content,
+                    "media_file": fname,
+                    "media_kind": kind,
+                    "image_file": fname,
+                }
+            )
 
         return messages
+
+    def get_images_message(self, fnames):
+        """Backward-compatible alias for :meth:`get_media_messages`."""
+        return self.get_media_messages(fnames)
 
     async def run_stream(self, user_message):
         self.io.user_input(user_message)
@@ -4905,7 +4900,7 @@ class Coder(metaclass=UsageMeta):
 
         tokens = 0
         for fname in self.abs_fnames:
-            if is_image_file(fname):
+            if is_media_file(fname):
                 continue
             content = self.io.read_text(fname)
             tokens += self.get_active_model().token_count(content)
@@ -5239,6 +5234,14 @@ class Coder(metaclass=UsageMeta):
             self.commands.cmd_running_event.set()  # Command finished
 
     async def handle_shell_commands(self, commands_str, group):
+        from cecli.helpers import mxc
+
+        try:
+            mxc.validate_mxc_config(self)
+        except mxc.MxcError as exc:
+            self.io.tool_error(f"MXC sandbox error: {exc}")
+            return
+
         commands = [
             cmd
             for cmd in command_parser.split_shell_commands(commands_str)
@@ -5268,20 +5271,29 @@ class Coder(metaclass=UsageMeta):
             if not command or command.startswith("#"):
                 continue
 
-            command = self.format_command_with_prefix(command)
+            display_command = command
+            try:
+                command = self.format_command_for_execution(command)
+            except mxc.MxcError as exc:
+                self.io.tool_error(f"MXC sandbox error: {exc}")
+                accumulated_output += f"Output from {command}\nMXC sandbox error: {exc}\n"
+                continue
 
             self.io.tool_output()
-            self.io.tool_output(f"Running {command}")
+            self.io.tool_output(f"Running {display_command}")
             # Add the command to input history
             # self.io.add_to_input_history(f"/run {command.strip()}")
-            exit_status, output = await run_cmd_async(
-                command,
-                self.interrupt_event,
-                cwd=self.root,
-            )
+            try:
+                exit_status, output = await run_cmd_async(
+                    command,
+                    self.interrupt_event,
+                    cwd=self.root,
+                )
+            finally:
+                mxc.cleanup_request_file(mxc.take_request_file(self))
 
             if output:
-                accumulated_output += f"Output from {command}\n{output}\n"
+                accumulated_output += f"Output from {display_command}\n{output}\n"
 
         self.io.tool_output(accumulated_output)
 
@@ -5321,6 +5333,19 @@ class Coder(metaclass=UsageMeta):
         else:
             # Append the command to the prefix with a space
             return f"{command_prefix} {command}"
+
+    def format_command_for_execution(self, command, interactive=False):
+        """Apply the command prefix and, when enabled, the MXC sandbox wrapper.
+
+        Interactive commands bypass MXC because they need a real TTY and often
+        host access. Approval and display still use the unprefixed/unwrapped
+        command, so users approve the command they actually asked for.
+        """
+        from cecli.helpers import mxc
+
+        command = self.format_command_with_prefix(command)
+
+        return mxc.wrap_command(self, command, interactive=interactive)
 
     @staticmethod
     def is_meaningful_reasoning(text):

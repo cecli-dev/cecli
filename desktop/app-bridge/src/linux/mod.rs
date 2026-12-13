@@ -15,7 +15,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::protocol::{
     error_kind, outcome, ActionRequest, ActionResult, CheckResult, DoctorReport, ErrorInfo, Health,
-    PointerButton, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    LaunchRequest, LaunchResult, PointerButton, ScreenshotRequest, Snapshot, SnapshotRequest,
+    WindowInfo,
 };
 use crate::Backend;
 
@@ -65,8 +66,11 @@ impl Backend for LinuxBackend {
             capabilities.push(XTEST_CAPABILITY.to_string());
         }
 
+        capabilities.push("launch".to_string());
+
         if environment.display.is_some() {
             capabilities.push("screenshot".to_string());
+            capabilities.push("close".to_string());
         }
 
         capabilities
@@ -154,6 +158,7 @@ impl Backend for LinuxBackend {
         };
 
         let mut result = match action {
+            "close" => self.close_action(request),
             "activate" => self.activate_action(request),
             "focus" => self.focus_action(request),
             "keys" => self.keys_action(request),
@@ -198,11 +203,82 @@ impl Backend for LinuxBackend {
     }
 
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
+        if request.full_screen {
+            return self.capture_full_screen();
+        }
+
         self.capture_screenshot(request)
+    }
+
+    fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
+        crate::launch_app(self, request)
     }
 }
 
 impl LinuxBackend {
+    fn close_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        let windows = self.windows()?;
+        let window = select_window(&windows, &request.window)
+            .cloned()
+            .ok_or_else(|| {
+                ErrorInfo::new(
+                    error_kind::TARGET_NOT_FOUND,
+                    format!("no window matches '{}'", request.window),
+                )
+            })?;
+
+        let target = self.with_input(|input| {
+            input.resolve_window(Some(window.pid), Some(window.title.as_str()))
+        })?;
+        let Some(target) = target else {
+            return Err(ErrorInfo::new(
+                error_kind::UNSUPPORTED,
+                "no X11 window backs this target",
+            ));
+        };
+
+        self.with_input(|input| input.close_window(target))?;
+
+        // The window manager may still show a save prompt, so report what the
+        // window list shows after a short grace period instead of assuming.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        let mut verified = false;
+
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let alive = self
+                .windows()
+                .map(|windows| {
+                    windows
+                        .iter()
+                        .any(|candidate| candidate.handle == window.handle)
+                })
+                .unwrap_or(true);
+
+            if !alive {
+                verified = true;
+                break;
+            }
+        }
+
+        Ok(ActionResult {
+            action: "close".to_string(),
+            delivered: true,
+            verified,
+            uncertain: false,
+            value: None,
+            message: None,
+            outcome: Some(outcome::NONE.to_string()),
+        })
+    }
+
+    fn capture_full_screen(&self) -> Result<Vec<u8>, ErrorInfo> {
+        let (width, height) = self.with_input(|input| input.screen_size())?;
+        let (width, height, rgb) =
+            self.with_input(|input| input.capture_region(0, 0, width, height))?;
+
+        encode_png(width, height, &rgb)
+    }
     fn keys_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
         let keys = request.args.keys.as_deref().ok_or_else(|| {
             ErrorInfo::invalid("keys requires args.keys with a tmux-style key specification")

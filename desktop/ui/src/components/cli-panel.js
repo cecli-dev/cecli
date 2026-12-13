@@ -32,6 +32,7 @@ import {
 import { resolve_terminal_state_event } from '../core/terminal-state.js';
 import { get_terminal_logs, push_terminal_log, subscribe_terminal_log } from '../core/log-bus.js';
 import { StoreController, store } from '../core/store.js';
+import { same_json } from '../core/equality.js';
 import { CHEVRON_ICON, EXPAND_ICON, SHRINK_ICON } from '../core/constants.js';
 
 const COLLAPSE_KEY = 'cecli.cli.collapsed';
@@ -89,6 +90,7 @@ export class CliPanel extends LitElement {
       on_state: (result, meta) => this._on_poll_state(result, meta),
       on_error: (error) => this._on_poll_error(error),
       is_visible: () => !document.hidden && Boolean(this.bridge_id),
+      is_active: () => !this._window_inactive(),
       is_collapsed: () => this.collapsed,
     });
   }
@@ -101,6 +103,8 @@ export class CliPanel extends LitElement {
     super.connectedCallback();
     document.addEventListener('keydown', this._on_keydown);
     document.addEventListener('visibilitychange', this._on_visibility);
+    window.addEventListener('focus', this._on_visibility);
+    window.addEventListener('blur', this._on_visibility);
   }
 
   firstUpdated() {
@@ -116,6 +120,8 @@ export class CliPanel extends LitElement {
   disconnectedCallback() {
     document.removeEventListener('keydown', this._on_keydown);
     document.removeEventListener('visibilitychange', this._on_visibility);
+    window.removeEventListener('focus', this._on_visibility);
+    window.removeEventListener('blur', this._on_visibility);
     this._log_unsub?.();
     this._cli_unsub?.();
     this._log_unsub = null;
@@ -345,9 +351,18 @@ export class CliPanel extends LitElement {
       next_active = replacement?.key || next[0]?.key || '';
     }
 
+    const unread_total = count_unread(next);
+    if (
+      next_active === this.active_key &&
+      unread_total === this.unread_total &&
+      same_json(next, this.tabs)
+    ) {
+      return;
+    }
+
     this.tabs = next;
     this.active_key = next_active;
-    this.unread_total = count_unread(next);
+    this.unread_total = unread_total;
     this._tabs_by_workspace.set(this.workspace_key, next);
     this._active_by_workspace.set(this.workspace_key, next_active);
   }
@@ -857,13 +872,17 @@ export class CliPanel extends LitElement {
   _on_visibility_change() {
     if (!this.bridge_id) return;
 
-    if (document.hidden) {
+    if (this._window_inactive()) {
       this._poller.stop();
       return;
     }
 
     this._poller.start();
     this._fit_all();
+  }
+
+  _window_inactive() {
+    return document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus());
   }
 
   _fit_all() {

@@ -13,6 +13,8 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 
+_WSLG_PULSE_SOCKET = "/mnt/wslg/PulseServer"
+
 # Below this RMS level a recording is treated as silent (no usable mic input).
 _SILENCE_RMS_THRESHOLD = 0.005
 
@@ -93,12 +95,13 @@ class Voice:
     """Record microphone audio and transcribe it on-device with Moonshine."""
 
     def __init__(self, audio_format="wav", device_name=None):
-        try:
-            import sounddevice  # noqa: F401
-            import soundfile  # noqa: F401
-        except (ImportError, OSError) as exc:
-            raise SoundDeviceError(str(exc)) from exc
+        missing = [name for name in ("sounddevice", "soundfile") if not _module_available(name)]
+        if missing:
+            raise SoundDeviceError(f"missing Python package(s): {', '.join(missing)}")
 
+        # PortAudio must not be loaded in the parent: forking with an
+        # initialized ALSA/Pulse context corrupts it in the worker
+        # (paBadIODeviceCombination). The worker imports it after the fork.
         self.audio_format = audio_format
         self.device_name = device_name
         self._executor = ProcessPoolExecutor(max_workers=1)
@@ -224,6 +227,8 @@ def _run_record_process(
     cloud API accepted is not applied; Moonshine transcription runs on-device.
     """
     import queue
+
+    _configure_pulse_server()
 
     import sounddevice as sd
     import soundfile as sf
@@ -411,7 +416,9 @@ def _record_and_stream(
             )
 
         transcript = transcriber.stop()
-        return _join_transcript(transcript)
+        # Some streaming models return an empty transcript once the lines were
+        # delivered to the listener, so keep the last streamed text as a fallback.
+        return _join_transcript(transcript) or last_pushed or None
     finally:
         transcriber.close()
 
@@ -447,11 +454,14 @@ def _build_transcriber(language, status_queue=None):
     if language in _NON_LATIN_LANGUAGES:
         options = {"max_tokens_per_second": 13.0}
 
-    return Transcriber(
-        model_path=model_root,
-        model_arch=model_arch,
-        options=options,
-    )
+    # ONNX Runtime probes GPU devices when it creates a session and warns on
+    # stderr when none exists (WSL), then falls back to CPU silently.
+    with _silence_native_stderr():
+        return Transcriber(
+            model_path=model_root,
+            model_arch=model_arch,
+            options=options,
+        )
 
 
 def _model_root_for_language(language, model_arch, status_queue=None):
@@ -574,8 +584,11 @@ def _open_input_stream(callback, sample_rate, device_id=None):
         stream = None
 
         try:
-            stream = sd.InputStream(samplerate=rate, channels=1, callback=callback, device=dev)
-            stream.start()
+            # Only the start attempt is muted: PortAudio writes retry chatter from C
+            # when the device, not the caller, is at fault.
+            with _silence_native_stderr():
+                stream = sd.InputStream(samplerate=rate, channels=1, callback=callback, device=dev)
+                stream.start()
         except Exception as exc:
             last_error = exc
 
@@ -607,13 +620,16 @@ def _input_device_candidates(sample_rate, device_id=None):
     if not isinstance(devices, list):
         return
 
-    for dev, entry in enumerate(devices):
-        if not isinstance(entry, dict) or entry.get("max_input_channels", 0) <= 0:
-            continue
+    inputs = [
+        (dev, entry)
+        for dev, entry in enumerate(devices)
+        if isinstance(entry, dict) and entry.get("max_input_channels", 0) > 0 and dev != device_id
+    ]
 
-        if dev == device_id:
-            continue
+    if os.path.exists(_WSLG_PULSE_SOCKET):
+        inputs.sort(key=lambda item: 0 if "pulse" in str(item[1].get("name", "")).lower() else 1)
 
+    for dev, entry in inputs:
         for rate in _sample_rates(entry.get("default_samplerate") or sample_rate):
             yield (dev, rate)
 
@@ -740,3 +756,53 @@ async def _bridge_stop_queue(stop_queue, worker_stop_queue):
         else:
             worker_stop_queue.put(None)
             return
+
+
+def _module_available(name):
+    """Return whether ``name`` can be imported, without importing it."""
+    import importlib.util
+
+    if name in sys.modules:
+        return True
+
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _configure_pulse_server():
+    """Use WSLg's Pulse socket when the shell has not configured one."""
+    if os.name != "posix" or os.environ.get("PULSE_SERVER"):
+        return
+
+    if os.path.exists(_WSLG_PULSE_SOCKET):
+        os.environ["PULSE_SERVER"] = f"unix:{_WSLG_PULSE_SOCKET}"
+
+
+def _silence_native_stderr():
+    """Redirect native stderr to ``/dev/null`` for noisy C-library calls.
+
+    PortAudio prints device retry chatter and ONNX Runtime warns about missing
+    GPUs at the C level, where Python logging cannot filter it. Callers only
+    wrap the specific native call; Python-level errors still surface normally.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def silenced():
+        if os.name != "posix":
+            yield
+            return
+        saved = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+
+        try:
+            os.dup2(devnull, 2)
+            yield
+        finally:
+            os.dup2(saved, 2)
+            os.close(devnull)
+            os.close(saved)
+
+    return silenced()

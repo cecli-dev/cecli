@@ -388,6 +388,48 @@ class Locator:
 
         return self.wait().edit_text(text)
 
+    def keys(
+        self,
+        keys: str | None = None,
+        *,
+        chord: str | None = None,
+        chords: Sequence[str] | None = None,
+        delivery_mode: str | None = None,
+    ) -> ActionResult:
+        """Send keystrokes to the resolved element.
+
+        Pass exactly one of ``keys`` (SendKeys syntax), ``chord`` or ``chords``.
+        """
+
+        return self.client.keys(
+            self.window,
+            keys,
+            _target_for(self.wait()),
+            chord=chord,
+            chords=chords,
+            delivery_mode=delivery_mode,
+        )
+
+    def send_keys(
+        self,
+        keys: str | Sequence[str],
+        *,
+        delivery_mode: str | None = None,
+    ) -> ActionResult:
+        """Send a human-readable chord or a sequence of chords to the element."""
+
+        return self.client.send_keys(
+            self.window,
+            keys,
+            _target_for(self.wait()),
+            delivery_mode=delivery_mode,
+        )
+
+    def screenshot(self) -> bytes:
+        """Return raw PNG bytes cropped to the resolved element."""
+
+        return self.client.screenshot(self.window, target=self.wait())
+
     def nth(self, index: int, timeout_ms: int | None = None) -> Element:
         """Return the one-based ``index`` match, polling until it appears."""
 

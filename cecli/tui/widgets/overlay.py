@@ -40,6 +40,8 @@ def refresh_overlay_subtitles(app) -> None:
 
     for selector in selectors.values():
         try:
-            app.query_one(selector).border_subtitle = subtitle
+            widget = app.query_one(selector)
+            if widget.border_subtitle != subtitle:
+                widget.border_subtitle = subtitle
         except Exception:
             pass

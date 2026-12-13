@@ -11,11 +11,16 @@ pub mod input;
 pub mod permissions;
 
 use std::collections::BTreeMap;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use core_graphics::display::CGDisplay;
 
 use crate::protocol::error_kind::{self, INPUT_BLOCKED, NO_PERMISSION, UNSUPPORTED};
 use crate::protocol::{
     outcome, ActionRequest, ActionResult, CheckResult, DoctorReport, ElementRef, ErrorInfo, Health,
-    Point, PointerButton, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotRequest, Snapshot,
+    SnapshotRequest, WindowInfo,
 };
 use crate::Backend;
 
@@ -56,6 +61,8 @@ impl Backend for MacBackend {
             "scroll_to",
             "cell_at",
             "dialogs",
+            "screenshot",
+            "launch",
         ]
         .iter()
         .map(|name| name.to_string())
@@ -420,6 +427,7 @@ impl Backend for MacBackend {
                     )),
                 ))
             }
+            "close" => close_window(&request.action, &root),
             other => Err(ErrorInfo::new(
                 error_kind::INVALID_REQUEST,
                 format!("unknown action {other:?}"),
@@ -445,7 +453,7 @@ impl Backend for MacBackend {
         result
     }
 
-    fn screenshot(&self, _request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
+    fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
         if !permissions::screen_recording_granted() {
             let _ = permissions::request_screen_recording();
             return Err(ErrorInfo::new(
@@ -454,11 +462,157 @@ impl Backend for MacBackend {
             ));
         }
 
+        if request.full_screen {
+            return capture_full_screen();
+        }
+
         Err(ErrorInfo::new(
             UNSUPPORTED,
             "window capture is not implemented in the AX backend; the capture plane will supply PNG bytes",
         ))
     }
+
+    fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
+        crate::launch_app(self, request)
+    }
+}
+
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+const CLOSE_POLL: Duration = Duration::from_millis(50);
+
+/// Press `AXCloseButton` on the window and report whether it went away.
+fn close_window(action: &str, root: &AppElement) -> Result<ActionResult, ErrorInfo> {
+    let button = ax::element_attribute(root, "AXCloseButton").ok_or_else(|| {
+        ErrorInfo::new(
+            error_kind::TARGET_NOT_FOUND,
+            "the window exposes no AXCloseButton; close it another way",
+        )
+    })?;
+
+    ax::press(&button).map_err(ax_error)?;
+    let verified = wait_until_closed(root);
+
+    Ok(completed(
+        action,
+        outcome::ACCESSIBILITY,
+        verified,
+        None,
+        (!verified).then(|| {
+            "the window remained open; a save prompt may be blocking the close".to_string()
+        }),
+    ))
+}
+
+fn wait_until_closed(root: &AppElement) -> bool {
+    let deadline = Instant::now() + CLOSE_TIMEOUT;
+
+    loop {
+        // A destroyed AXUIElement stops answering attribute queries.
+        if ax::attribute_string(root, "AXRole").is_none() {
+            return true;
+        }
+
+        if Instant::now() >= deadline {
+            return false;
+        }
+
+        sleep(CLOSE_POLL);
+    }
+}
+
+fn capture_full_screen() -> Result<Vec<u8>, ErrorInfo> {
+    let (width, height, rgba) = capture_full_screen_rgba()?;
+    encode_rgba_png(width, height, &rgba)
+}
+
+fn capture_full_screen_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    let image = CGDisplay::main().image().ok_or_else(|| {
+        ErrorInfo::new(
+            NO_PERMISSION,
+            "macOS returned no screen image; Screen Recording may be denied",
+        )
+    })?;
+
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return Err(ErrorInfo::new(
+            error_kind::INVALID_REQUEST,
+            format!("the main display has no area ({width}x{height})"),
+        ));
+    }
+
+    if image.bits_per_pixel() != 32 {
+        return Err(ErrorInfo::new(
+            UNSUPPORTED,
+            format!(
+                "unsupported screen capture pixel format: {} bits per pixel",
+                image.bits_per_pixel()
+            ),
+        ));
+    }
+
+    let bytes_per_row = image.bytes_per_row();
+    let data = image.data();
+    let bytes = data.bytes();
+    let row_len = width * 4;
+
+    if bytes.len() < bytes_per_row.saturating_mul(height) {
+        return Err(ErrorInfo::new(
+            error_kind::BACKEND_ERROR,
+            "the screen image buffer is smaller than its reported size",
+        ));
+    }
+
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in 0..height {
+        let start = row * bytes_per_row;
+        for pixel in bytes[start..start + row_len].chunks_exact(4) {
+            // CGDisplayCreateImage yields premultiplied BGRA in memory.
+            let (blue, green, red, alpha) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+            let (red, green, blue) = unpremultiply(red, green, blue, alpha);
+            rgba.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+
+    Ok((width as u32, height as u32, rgba))
+}
+
+fn unpremultiply(red: u8, green: u8, blue: u8, alpha: u8) -> (u8, u8, u8) {
+    if alpha == 0 || alpha == 255 {
+        return (red, green, blue);
+    }
+
+    let alpha = u16::from(alpha);
+    let divide = |channel: u8| {
+        let scaled = u16::from(channel) * 255 / alpha;
+        scaled.min(255) as u8
+    };
+
+    (divide(red), divide(green), divide(blue))
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("PNG header encoding failed: {error}"),
+            )
+        })?;
+        writer.write_image_data(rgba).map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("PNG image encoding failed: {error}"),
+            )
+        })?;
+    }
+
+    Ok(output)
 }
 
 fn ax_error(error: AxError) -> ErrorInfo {

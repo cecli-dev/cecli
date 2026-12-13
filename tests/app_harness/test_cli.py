@@ -919,7 +919,8 @@ def test_help_hides_the_one_shot_verbs_but_keeps_the_probes(capsys):
     assert "find" in out
     assert "state" in out
     assert (
-        "{script,state,windows,doctor,help,recipes,snapshot,find,cell-at,screenshot,raise}" in out
+        "{script,state,windows,doctor,help,recipes,snapshot,find,cell-at,screenshot,raise,launch}"
+        in out
     )
     assert "Click an element or an explicit screen point." not in out
     assert "Write a value to an element." not in out

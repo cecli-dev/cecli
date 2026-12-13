@@ -26,7 +26,14 @@ def execute(
     point: dict[str, int] | None,
     delivery_mode: str | None,
 ) -> ActionResult:
-    return client.keys(window, args.keys, target, delivery_mode=delivery_mode)
+    return client.keys(
+        window,
+        args.keys,
+        target,
+        chord=args.chord,
+        chords=args.chords,
+        delivery_mode=delivery_mode,
+    )
 
 
 def execute_locator(
@@ -36,6 +43,8 @@ def execute_locator(
         window,
         args.keys,
         _target_for(locator.wait()),
+        chord=args.chord,
+        chords=args.chords,
         delivery_mode=getattr(args, "delivery_mode", None),
     )
 
@@ -43,12 +52,21 @@ def execute_locator(
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_target_options(parser)
     add_selector_option(parser)
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
         "--keys",
-        required=True,
         help=(
-            "Keystroke specification: ^ ctrl, ! alt, + shift, ~ meta (e.g. ^s); "
+            "SendKeys specification: ^ ctrl, ! alt, + shift, ~ meta (e.g. ^s); "
             "named keys in braces ({ENTER}, {TAB}, {F5}); {+} {!} {^} {~} type "
             "those characters literally."
         ),
+    )
+    group.add_argument(
+        "--chord",
+        help="One human-readable chord, e.g. Ctrl+Shift+S or Alt+F4.",
+    )
+    group.add_argument(
+        "--chords",
+        nargs="+",
+        help="Several human-readable chords sent in order.",
     )

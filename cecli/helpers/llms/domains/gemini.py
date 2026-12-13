@@ -12,7 +12,8 @@ import json
 import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from ..runtime import VERIFY_SSL, make_client
+from ..media import MediaRef, media_emit, media_fallback_text
+from ..runtime import VERIFY_SSL, make_client, request_timeout
 from ..types import (
     Choice,
     CompletionChunk,
@@ -26,7 +27,7 @@ from ..types import (
     Usage,
     parts_message_to_message,
 )
-from ..utils import split_data_url, sse_json_lines, system_prompt
+from ..utils import sse_json_lines, system_prompt
 
 DEFAULT_TIMEOUT = 120.0
 
@@ -220,7 +221,9 @@ async def gemini_complete(
     hdrs = {"Content-Type": "application/json", **headers}
     params: Dict[str, str] = {}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         resp = await client.post(url, json=payload, headers=hdrs, params=params)
         resp.raise_for_status()
         data = resp.json()
@@ -243,7 +246,9 @@ async def gemini_stream(
     has_seen_tool_calls = False
     _stream_state["tool_indices"] = {}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         async with client.stream("POST", url, json=payload, headers=hdrs, params=params) as resp:
             resp.raise_for_status()
             async for json_obj in sse_json_lines(resp):
@@ -772,8 +777,8 @@ def _gemini_user_parts(content: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Translate OpenAI-style user content parts into Gemini ``parts``.
 
     - ``text`` parts become ``{"text": ...}``
-    - ``image_url`` data URLs become ``{"inlineData": {"mimeType", "data"}}``
-    - ``image_url`` http(s) URLs become ``{"fileData": {"fileUri"}}``
+    - media parts are delegated to ``_GEMINI_MEDIA_EMITTERS`` (data URL ->
+      ``inlineData``; remote URI -> ``fileData``)
     - anything else is JSON-serialized into a text part (never dropped)
     """
     parts: List[Dict[str, Any]] = []
@@ -789,25 +794,48 @@ def _gemini_user_parts(content: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
             continue
 
-        if part.get("type") == "image_url":
-            image_url = part.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else None
-            parsed = split_data_url(url)
+        emitted = media_emit(part, _GEMINI_MEDIA_EMITTERS)
 
-            if parsed:
-                mime, data = parsed
-                parts.append({"inlineData": {"mimeType": mime, "data": data}})
+        if emitted is not None:
+            parts.extend(emitted)
 
-                continue
+            continue
 
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                parts.append({"fileData": {"fileUri": url}})
-
-                continue
-
-        parts.append({"text": json.dumps(part)})
+        placeholder = media_fallback_text(part)
+        parts.append({"text": placeholder or json.dumps(part)})
 
     return parts
+
+
+_GEMINI_MEDIA_EMITTERS = {
+    "image": lambda ref: _gemini_media(ref),
+    "audio": lambda ref: _gemini_media(ref),
+    "video": lambda ref: _gemini_media(ref),
+    "file": lambda ref: _gemini_media(ref),
+}
+
+
+def _gemini_media(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit inlineData for data URLs and fileData for remote Gemini URIs."""
+    if ref.is_data_url and ref.data:
+        return [
+            {
+                "inlineData": {
+                    "mimeType": ref.mime_type or "application/octet-stream",
+                    "data": ref.data,
+                }
+            }
+        ]
+
+    if ref.url.startswith(("http://", "https://")):
+        file_data: Dict[str, Any] = {"fileUri": ref.url}
+
+        if ref.mime_type:
+            file_data["mimeType"] = ref.mime_type
+
+        return [{"fileData": file_data}]
+
+    return None
 
 
 def _gemini_version(route: str) -> tuple[int, int]:

@@ -307,6 +307,36 @@ pub struct WindowInfo {
     pub dialog: bool,
 }
 
+/// Request to start an application and wait for its first window.
+///
+/// `app` is executed directly (never through a shell), so it must name an
+/// executable; `args` are passed verbatim.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchRequest {
+    /// Executable to start, e.g. `notepad.exe`.
+    pub app: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// How long to wait for a window; defaults to 5000 and is capped at 30000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u64>,
+}
+
+/// Result of [`LaunchRequest`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchResult {
+    /// Executable that was started.
+    pub app: String,
+    /// Process id reported by the spawn; absent when the platform has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// First window attributed to the launch, when one appeared in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowInfo>,
+}
+
 /// Snapshot request body.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotRequest {
@@ -540,6 +570,12 @@ pub struct ActionArgs {
     pub value: Option<String>,
     /// Keystroke specification for `keys`, e.g. `^s` or `{ENTER}`.
     pub keys: Option<String>,
+    /// Human-readable chord, e.g. `Ctrl+Shift+S`; converted to `keys`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord: Option<String>,
+    /// Several chords sent in order, e.g. `["Ctrl+A", "Delete"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chords: Option<Vec<String>>,
     /// Absolute screen point for an explicit global click.
     pub point: Option<Point>,
     /// Scroll direction: `up`, `down`, `left`, `right`.
@@ -670,11 +706,19 @@ impl ActionResult {
         }
     }
 }
-
 /// Screenshot request body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Window capture is the default. `target` crops to one element's bounds and
+/// `full_screen` captures the whole virtual desktop; the two are mutually
+/// exclusive.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScreenshotRequest {
+    #[serde(default)]
     pub window: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ElementRef>,
+    #[serde(default)]
+    pub full_screen: bool,
 }
 
 /// `/api/app/state` payload.

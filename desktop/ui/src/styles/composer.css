@@ -56,6 +56,28 @@
   color: var(--text-muted);
 }
 
+.composer-send-group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+
+.voice-btn[data-recording="true"] {
+  color: var(--accent-c);
+  background: var(--neutral-tint-hover);
+  box-shadow: 0 0 0 1px var(--accent-line-soft);
+}
+
+.voice-btn[data-recording="true"] svg {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.voice-status[data-state="running"] .turn-dot {
+  background: var(--accent-c);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
 .send-btn {
   display: grid;
   place-items: center;

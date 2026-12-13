@@ -11,7 +11,8 @@ from cecli.commands.utils.helpers import (
     parse_quoted_filenames,
     quote_filename,
 )
-from cecli.utils import is_image_file, run_fzf
+from cecli.helpers.llms.media import media_unsupported_message
+from cecli.utils import run_fzf
 
 
 class ReadOnlyCommand(BaseCommand):
@@ -157,11 +158,9 @@ class ReadOnlyCommand(BaseCommand):
         target_mode="read-only",
     ):
         active_model = coder.get_active_model()
-        if is_image_file(original_name) and not active_model.info.get("supports_vision"):
-            io.tool_error(
-                f"Cannot add image file {original_name} as the"
-                f" {active_model.name} does not support images."
-            )
+        unsupported = media_unsupported_message(active_model.info, original_name, active_model.name)
+        if unsupported:
+            io.tool_error(unsupported)
             return
 
         if abs_path in target_set:
