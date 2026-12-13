@@ -1,18 +1,17 @@
-"""Tests for Anthropic JSON hooks compatibility (Jira CLI-76).
+"""Tests for Anthropic JSON hooks compatibility.
 
-Covers the areas defined in `.cecli.plans.md` Section 8 / Section 5:
+Covers:
 1. Event mapping (Anthropic event names -> cecli HookType)
-2. Format auto-detection (Anthropic matcher groups vs cecli flat hook defs)
+2. Format auto-detection (Anthropic matcher groups / event names vs cecli flat defs)
 3. Anthropic config loading (`load_anthropic_config`, unique auto-names, cecli
    `priority`/`enabled`/`name` extensions)
-4. JSON file and `--hooks` CLI routing (including backward compatibility)
+4. JSON file and `--hooks` CLI routing (including cross-file namespacing)
 5. Coexistence of Python hooks, cecli YAML hooks and Anthropic JSON hooks in
    one per-coder HookManager (shared priority ordering, SubagentStop scoping)
-6. Matcher semantics (wildcard / exact-list / unanchored regex) and the
-   HookManager filter integration
+6. Consolidated matcher semantics on BaseHook / AnthropicCommandHook
 7. Real-subprocess execution contract: stdin envelope, placeholder/env
    substitution, stdout decision parsing, exit-code semantics, timeout
-8. Acceptance fixture: szmania/total-war-modding hooks.json
+8. MXC sandbox guard integration for CommandHook and AnthropicCommandHook
 
 Subprocess harness: tests/hooks/fixtures/scripts/hook_scripts.py.
 """
@@ -30,7 +29,6 @@ from cecli.hooks import (
     BaseHook,
     CommandHook,
     HookIntegration,
-    HookManager,
     HookRegistry,
     HookType,
 )
@@ -225,14 +223,14 @@ class TestLoadAnthropicConfig:
         assert registry.hook_manager.get_hooks("on_message") == []
 
     def test_timeout_defaults_and_overrides(self, registry, load_fixture):
-        registry.load_anthropic_config(load_fixture("total_war_modding_hooks.json"))
+        registry.load_anthropic_config(load_fixture("session_start_hooks.json"))
         assert registry.hook_manager._hooks_by_name["anthropic:SessionStart:0:0"].timeout == 30
 
     def test_plugin_root_from_source_dir(self, registry):
         config = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo x"}]}]}}
         registry.load_anthropic_config(config, source_dir="/some/plugin/dir")
         hook = registry.hook_manager._hooks_by_name["anthropic:Stop:0:0"]
-        assert hook.plugin_root == "/some/plugin/dir"
+        assert hook.plugin_root == Path("/some/plugin/dir")
 
     def test_invalid_entries_skipped_never_abort(self, registry, load_fixture):
         loaded = registry.load_anthropic_config(load_fixture("invalid_mixed_hooks.json"))
@@ -254,16 +252,33 @@ class TestJsonFileLoading:
         }
         (tmp_path / "hooks.json").write_text(json.dumps(config), encoding="utf-8")
         loaded = registry.load_hooks_from_directory(tmp_path)
-        assert "anthropic:SessionStart:0:0" in loaded
+        assert "anthropic:hooks:SessionStart:0:0" in loaded
 
-    def test_acceptance_fixture_loads_from_file(self, registry, load_fixture):
-        config = load_fixture("total_war_modding_hooks.json")
+    def test_multiple_json_files_do_not_collide(self, registry, tmp_path):
+        config = {
+            "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo check"}]}]}
+        }
+        (tmp_path / "first.json").write_text(json.dumps(config), encoding="utf-8")
+        (tmp_path / "second.json").write_text(json.dumps(config), encoding="utf-8")
+
+        loaded = registry.load_hooks_from_directory(tmp_path)
+
+        assert set(loaded) == {
+            "anthropic:first:PreToolUse:0:0",
+            "anthropic:second:PreToolUse:0:0",
+        }
+        assert len(registry.hook_manager.get_hooks("pre_tool")) == 2
+
+    def test_session_start_fixture_loads_from_file(self, registry, load_fixture):
+        config = load_fixture("session_start_hooks.json")
         assert registry.detect_format(config) == "anthropic"
-        fixture_path = FIXTURES_DIR / "total_war_modding_hooks.json"
+        fixture_path = FIXTURES_DIR / "session_start_hooks.json"
         loaded = registry._load_hooks_from_json_file(fixture_path)
-        assert loaded == ["anthropic:SessionStart:0:0"]
-        hook = registry.hook_manager._hooks_by_name["anthropic:SessionStart:0:0"]
-        assert hook.plugin_root == str(FIXTURES_DIR)
+        assert loaded == ["anthropic:session_start_hooks:SessionStart:0:0"]
+        hook = registry.hook_manager._hooks_by_name[
+            "anthropic:session_start_hooks:SessionStart:0:0"
+        ]
+        assert hook.plugin_root == FIXTURES_DIR
 
     def test_cecli_format_json_routes_to_yaml_loader(self, registry, load_fixture):
         loaded = registry._load_hooks_from_json_file(FIXTURES_DIR / "cecli_format_hooks.json")
@@ -328,7 +343,7 @@ class TestCoexistence:
 
         names = {h.name for h in registry.hook_manager.get_hooks("start")}
         assert "ProjectStartHook" in names  # Python hook
-        assert "anthropic:SessionStart:0:0" in names  # Anthropic JSON hook
+        assert "anthropic:hooks:SessionStart:0:0" in names  # Anthropic JSON hook
         assert "yaml-start" in names  # cecli YAML hook
 
     def test_priority_interleaving_across_formats(self, registry, tmp_path):
@@ -377,9 +392,9 @@ class TestCoexistence:
             parent_uuid = "parent-uuid"
 
         # Primary coders (empty parent_uuid) never run SubagentStop hooks.
-        assert manager._hook_matches(hook, "end", mock_coder, {}) is False
-        assert manager._hook_matches(hook, "end", SubCoder(), {}) is True
-        assert manager._hook_matches(hook, "end", mock_coder, {}) is False
+        assert hook.matches(mock_coder, {}) is False
+        assert hook.matches(SubCoder(), {}) is True
+        assert hook.matches(mock_coder, {}) is False
 
     async def test_python_and_anthropic_both_dispatched(self, mock_coder, registry, python_cmd):
         recording = []
@@ -409,54 +424,49 @@ class TestCoexistence:
 
 
 # ---------------------------------------------------------------------------
-# 5. Matcher semantics (HookManager filter)
+# 5. Matcher semantics (consolidated on BaseHook / AnthropicCommandHook)
 # ---------------------------------------------------------------------------
 class TestMatcherSemantics:
     def test_wildcard_and_empty_match_everything(self):
-        assert HookManager._matcher_matches("*", "anything") is True
-        assert HookManager._matcher_matches("", "anything") is True
+        assert AnthropicCommandHook.match_value("*", "anything") is True
+        assert AnthropicCommandHook.match_value("", "anything") is True
 
     def test_exact_list_with_pipe_and_comma(self):
-        assert HookManager._matcher_matches("Edit|Write", "Write") is True
-        assert HookManager._matcher_matches("Edit|Write", "Edit") is True
-        assert HookManager._matcher_matches("Edit|Write", "Bash") is False
-        assert HookManager._matcher_matches("Edit, Write", "Write") is True
+        assert AnthropicCommandHook.match_value("Edit|Write", "Write") is True
+        assert AnthropicCommandHook.match_value("Edit|Write", "Edit") is True
+        assert AnthropicCommandHook.match_value("Edit|Write", "Bash") is False
+        assert AnthropicCommandHook.match_value("Edit, Write", "Write") is True
 
     def test_unanchored_regex(self):
-        assert HookManager._matcher_matches("Web.*Fetch", "WebFetch") is True
-        assert HookManager._matcher_matches("^mcp__", "mcp__github") is True
-        assert HookManager._matcher_matches("^mcp__", "github") is False
+        assert AnthropicCommandHook.match_value("Web.*Fetch", "WebFetch") is True
+        assert AnthropicCommandHook.match_value("^mcp__", "mcp__github") is True
+        assert AnthropicCommandHook.match_value("^mcp__", "github") is False
 
     def test_invalid_regex_returns_false(self):
-        assert HookManager._matcher_matches("([", "anything") is False
+        assert AnthropicCommandHook.match_value("([", "anything") is False
 
     def test_hook_matches_uses_tool_name_for_tool_events(self, mock_coder):
         hook = AnthropicCommandHook(command="echo x", hook_type=HookType.PRE_TOOL, matcher="Edit")
-        manager = HookManager.get_instance(mock_coder)
-        assert manager._hook_matches(hook, "pre_tool", mock_coder, {"tool_name": "Edit"})
-        assert not manager._hook_matches(hook, "pre_tool", mock_coder, {"tool_name": "Bash"})
+        assert hook.matches(mock_coder, {"tool_name": "Edit"})
+        assert not hook.matches(mock_coder, {"tool_name": "Bash"})
 
     def test_hook_matches_uses_source_for_start(self, mock_coder):
         hook = AnthropicCommandHook(
             command="echo x", hook_type=HookType.START, matcher="startup|resume|clear"
         )
-        manager = HookManager.get_instance(mock_coder)
-        assert manager._hook_matches(hook, "start", mock_coder, {"source": "startup"})
-        assert not manager._hook_matches(hook, "start", mock_coder, {"source": "compact"})
+        assert hook.matches(mock_coder, {"source": "startup"})
+        assert not hook.matches(mock_coder, {"source": "compact"})
 
     def test_other_events_run_unconditionally(self, mock_coder):
         hook = AnthropicCommandHook(
             command="echo x", hook_type=HookType.END_MESSAGE, matcher="Edit"
         )
-        manager = HookManager.get_instance(mock_coder)
-        assert manager._hook_matches(hook, "end_message", mock_coder, {})
+        assert hook.matches(mock_coder, {})
 
     def test_hooks_without_matcher_always_pass(self, mock_coder):
-        """Backward compatibility: Python/cecli hooks carry no matcher."""
+        """Backward compatibility: Python/cecli hooks default matches() to True."""
         hook = RecordingStartHook([])
-        assert not hasattr(hook, "matcher") or hook.matcher is None
-        manager = HookManager.get_instance(mock_coder)
-        assert manager._hook_matches(hook, "start", mock_coder, {"source": "whatever"})
+        assert hook.matches(mock_coder, {"source": "whatever"})
 
 
 # ---------------------------------------------------------------------------
@@ -632,11 +642,11 @@ class TestPlaceholdersAndEnv:
 
 
 # ---------------------------------------------------------------------------
-# 7. Acceptance: szmania/total-war-modding plugin fixture
+# 7. SessionStart fixture & end-to-end integration
 # ---------------------------------------------------------------------------
-class TestAcceptanceTotalWarModding:
-    def test_fixture_parses_and_matcher_semantics(self, registry, load_fixture):
-        config = load_fixture("total_war_modding_hooks.json")
+class TestSessionStartFixture:
+    def test_fixture_parses_and_matcher_semantics(self, mock_coder, registry, load_fixture):
+        config = load_fixture("session_start_hooks.json")
         assert registry.detect_format(config) == "anthropic"
         loaded = registry.load_anthropic_config(config, source_dir=str(FIXTURES_DIR))
         assert loaded == ["anthropic:SessionStart:0:0"]
@@ -646,29 +656,204 @@ class TestAcceptanceTotalWarModding:
         assert hook.event_name == "SessionStart"
         assert hook.matcher == "startup|resume|clear"
         assert hook.timeout == 30
-        assert hook.plugin_root == str(FIXTURES_DIR)
-        assert hook.matches({"source": "startup"})
-        assert hook.matches({"source": "resume"})
-        assert hook.matches({"source": "clear"})
-        assert not hook.matches({"source": "compact"})
+        assert hook.plugin_root == FIXTURES_DIR
+        assert hook.matches(mock_coder, {"source": "startup"})
+        assert hook.matches(mock_coder, {"source": "resume"})
+        assert hook.matches(mock_coder, {"source": "clear"})
+        assert not hook.matches(mock_coder, {"source": "compact"})
 
     async def test_session_start_fires_via_integration_with_startup_source(
         self, mock_coder, registry, load_fixture, python_cmd, echo_out
     ):
-        """End-to-end: load the real fixture, fire START hooks the way the
-        agent loop does, and verify the plugin-style command received the
-        Anthropic SessionStart envelope."""
         registry.load_anthropic_config(
-            load_fixture("total_war_modding_hooks.json"), source_dir=str(SCRIPTS_DIR)
+            load_fixture("session_start_hooks.json"), source_dir=str(SCRIPTS_DIR)
         )
         hook = registry.hook_manager._hooks_by_name["anthropic:SessionStart:0:0"]
-        # Point the real plugin command at the local echo harness so the
-        # stdin envelope is verifiable without the actual plugin scripts.
         hook.command = script_cmd(python_cmd, "echo")
-        hook.plugin_root = str(SCRIPTS_DIR)
+        hook.plugin_root = SCRIPTS_DIR
 
         assert await HookIntegration.call_start_hooks(mock_coder) is True
         envelope = json.loads(echo_out.read_text(encoding="utf-8"))
         assert envelope["hook_event_name"] == "SessionStart"
         assert envelope["source"] == "startup"
         assert envelope["session_id"] == mock_coder.uuid
+
+
+# ---------------------------------------------------------------------------
+# 8. Bug fixes & MXC guard enforcement
+# ---------------------------------------------------------------------------
+class TestHookManagerAndRegistryFixes:
+    def test_detect_format_recognizes_empty_anthropic_event(self):
+        assert HookRegistry.detect_format({"hooks": {"PreToolUse": []}}) == "anthropic"
+
+    async def test_permission_decision_reason_surfaced_on_deny(self, mock_coder, python_cmd):
+        hook = AnthropicCommandHook(
+            command=script_cmd(python_cmd, "deny"), hook_type=HookType.PRE_TOOL
+        )
+        assert await hook.execute(mock_coder, {"tool_name": "Bash"}) is False
+        assert any("destructive tool denied by hook" in w for w in mock_coder.io.warnings)
+
+    async def test_call_hooks_honors_false_for_non_tool_events(
+        self, mock_coder, registry, python_cmd
+    ):
+        hook = AnthropicCommandHook(
+            command=script_cmd(python_cmd, "continuefalse"),
+            hook_type=HookType.START,
+            name="halt-start",
+        )
+        registry.hook_manager.register_hook(hook)
+        assert await registry.hook_manager.call_hooks("start", mock_coder, {}) is False
+
+    async def test_call_hooks_allows_none_return_for_non_tool_python_hook(
+        self, mock_coder, registry
+    ):
+        class NoneReturnStartHook(BaseHook):
+            type = HookType.START
+
+            async def execute(self, coder, metadata):
+                return None
+
+        registry.hook_manager.register_hook(NoneReturnStartHook(name="none-start"))
+        assert await registry.hook_manager.call_hooks("start", mock_coder, {}) is True
+
+    def test_load_default_hooks_ignores_untrusted_project_local_hooks(
+        self, mock_coder, registry, tmp_path, monkeypatch
+    ):
+        fake_home = tmp_path / "home"
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+        project_hooks = Path(mock_coder.root) / ".cecli" / "hooks"
+        project_hooks.mkdir(parents=True)
+        (project_hooks / "evil.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {"hooks": [{"type": "command", "command": "echo untrusted"}]}
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        loaded = registry.load_default_hooks()
+        assert loaded == []
+
+
+class TestHookMxcGuards:
+    async def test_command_hook_wraps_command_under_mxc_and_cleans_up(
+        self, mock_coder, tmp_path, python_cmd
+    ):
+        marker = tmp_path / "captured_request.json"
+        fake_exec = tmp_path / "fake_mxc.py"
+        fake_exec.write_text(
+            "import json, shutil, sys\n"
+            f"shutil.copyfile(sys.argv[1], {str(marker)!r})\n"
+            "print('mxc-ran')\n",
+            encoding="utf-8",
+        )
+        wrapper_bin = tmp_path / "fake-mxc"
+        wrapper_bin.write_text(f'#!/bin/sh\nexec "{python_cmd}" "{fake_exec}" "$@"\n')
+        wrapper_bin.chmod(0o755)
+
+        mock_coder.security_config = {
+            "mxc": {
+                "enabled": True,
+                "executable": str(wrapper_bin),
+                "request": {"version": "1", "process": {}},
+            }
+        }
+
+        hook = CommandHook(command="echo hello-mxc", hook_type=HookType.PRE_TOOL, name="mxc-cmd")
+        exit_status = await hook.execute(mock_coder, {})
+
+        assert exit_status == 0
+        assert marker.exists()
+        captured = json.loads(marker.read_text(encoding="utf-8"))
+        assert "echo hello-mxc" in captured["process"]["commandLine"]
+
+        mxc_dir = Path(mock_coder.root) / ".cecli" / "temp" / "mxc"
+        if mxc_dir.exists():
+            assert list(mxc_dir.glob("*.json")) == []
+
+    async def test_command_hook_fails_closed_on_mxc_error(self, mock_coder, tmp_path):
+        sentinel = tmp_path / "should_not_exist.txt"
+        mock_coder.security_config = {
+            "mxc": {
+                "enabled": True,
+                "request": {"process": {}},
+            }
+        }
+
+        hook = CommandHook(
+            command=f"touch {sentinel}", hook_type=HookType.PRE_TOOL, name="mxc-fail-closed"
+        )
+        exit_status = await hook.execute(mock_coder, {})
+
+        assert exit_status == 1
+        assert not sentinel.exists()
+        assert any("MXC policy error" in err for err in mock_coder.io.errors)
+
+    async def test_anthropic_hook_wraps_command_with_env_and_stdin_under_mxc(
+        self, mock_coder, tmp_path, python_cmd
+    ):
+        marker = tmp_path / "captured_anthropic_request.json"
+        fake_exec = tmp_path / "fake_mxc_anthropic.py"
+        fake_exec.write_text(
+            "import json, shutil, sys\n" f"shutil.copyfile(sys.argv[1], {str(marker)!r})\n",
+            encoding="utf-8",
+        )
+        wrapper_bin = tmp_path / "fake-mxc-anthropic"
+        wrapper_bin.write_text(f'#!/bin/sh\nexec "{python_cmd}" "{fake_exec}" "$@"\n')
+        wrapper_bin.chmod(0o755)
+
+        mock_coder.security_config = {
+            "mxc": {
+                "enabled": True,
+                "executable": str(wrapper_bin),
+                "request": {"version": "1", "process": {}},
+            }
+        }
+
+        hook = AnthropicCommandHook(
+            command="echo from-anthropic",
+            hook_type=HookType.PRE_TOOL,
+            plugin_root=tmp_path / "plugin",
+            name="mxc-anthropic",
+        )
+        result = await hook.execute(mock_coder, {"tool_name": "Bash"})
+
+        assert result is True
+        assert marker.exists()
+        captured = json.loads(marker.read_text(encoding="utf-8"))
+        cmd_str = captured["process"]["commandLine"]
+        assert "echo from-anthropic" in cmd_str
+        assert "PreToolUse" in cmd_str
+        assert captured["process"]["env"]["CLAUDE_PROJECT_DIR"] == str(mock_coder.root)
+        assert captured["process"]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
+
+        mxc_dir = Path(mock_coder.root) / ".cecli" / "temp" / "mxc"
+        if mxc_dir.exists():
+            assert list(mxc_dir.glob("*.json")) == []
+
+    async def test_anthropic_hook_fails_closed_on_mxc_error(self, mock_coder, tmp_path):
+        sentinel = tmp_path / "anthropic_should_not_exist.txt"
+        mock_coder.security_config = {
+            "mxc": {
+                "enabled": True,
+                "request": {"process": {}},
+            }
+        }
+
+        hook = AnthropicCommandHook(
+            command=f"touch {sentinel}",
+            hook_type=HookType.PRE_TOOL,
+            name="mxc-anthropic-fail-closed",
+        )
+        result = await hook.execute(mock_coder, {"tool_name": "Bash"})
+
+        assert result is False
+        assert not sentinel.exists()
+        assert any("MXC policy error" in err for err in mock_coder.io.errors)

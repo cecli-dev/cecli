@@ -20,9 +20,13 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 class MockIO:
     def __init__(self):
         self.warnings = []
+        self.errors = []
 
     def tool_warning(self, msg):
         self.warnings.append(msg)
+
+    def tool_error(self, msg):
+        self.errors.append(msg)
 
 
 class MockCoder:
@@ -34,6 +38,7 @@ class MockCoder:
         self.parent_uuid = parent_uuid
         self.io = MockIO()
         self.reflected_message = None
+        self.security_config = {}
 
 
 @pytest.fixture

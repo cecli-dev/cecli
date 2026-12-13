@@ -1,4 +1,3 @@
-import re
 import threading
 import weakref
 from collections import defaultdict
@@ -6,10 +5,6 @@ from typing import Any, Dict, List
 
 from .base import BaseHook
 from .types import HookType
-
-# Characters that make an Anthropic matcher an exact/list matcher rather
-# than a regex; any other character means unanchored re.search.
-_MATCHER_SAFE_CHARS = re.compile(r"^[A-Za-z0-9_\- ,|]*$")
 
 
 class HookManager:
@@ -167,51 +162,6 @@ class HookManager:
             hook.enabled = False
             return True
 
-    def _hook_matches(self, hook, hook_type: str, coder: Any, metadata: Dict[str, Any]) -> bool:
-        """Matcher filter for Anthropic-style hooks.
-
-        Python and cecli YAML hooks never carry a ``matcher``, so this is a
-        no-op for them (backward compatibility). SubagentStop hooks carry an
-        ``is_subagent_stop`` marker restricting them to sub-agent coders.
-        """
-        if getattr(hook, "is_subagent_stop", False) and not getattr(coder, "parent_uuid", ""):
-            return False
-
-        matcher = getattr(hook, "matcher", None)
-        if matcher is None:
-            return True
-
-        # Anthropic matchers apply to tool names (PreToolUse/PostToolUse) and
-        # the source field (SessionStart); other events run unconditionally.
-        if hook_type in (HookType.PRE_TOOL.value, HookType.POST_TOOL.value):
-            value = metadata.get("tool_name") or ""
-        elif hook_type == HookType.START.value:
-            value = metadata.get("source") or ""
-        else:
-            return True
-
-        return self._matcher_matches(matcher, value)
-
-    @staticmethod
-    def _matcher_matches(matcher: str, value: str) -> bool:
-        """Evaluate an Anthropic matcher against a value.
-
-        "*" / empty match everything; plain characters mean an exact or
-        "|"/","-separated list; any other character is an unanchored regex.
-        """
-        if not matcher or matcher == "*":
-            return True
-        if _MATCHER_SAFE_CHARS.match(matcher):
-            alternatives = [alt.strip() for alt in re.split(r"[|,]", matcher) if alt.strip()]
-            if not alternatives:
-                return True
-            return any(alt == value for alt in alternatives)
-        try:
-            return re.search(matcher, value) is not None
-        except re.error:
-            print(f"Warning: Invalid matcher regex '{matcher}'")
-            return False
-
     async def call_hooks(self, hook_type: str, coder: Any, metadata: Dict[str, Any]) -> bool:
         """Execute all hooks of a type.
 
@@ -233,7 +183,7 @@ class HookManager:
             if not hook.enabled:
                 continue
 
-            if not self._hook_matches(hook, hook_type, coder, metadata):
+            if not hook.matches(coder, metadata):
                 continue
 
             try:
@@ -253,9 +203,11 @@ class HookManager:
                             print(f"[Hook {hook.name}] Failed with exit code {result}")
                             all_succeeded = False
                     elif not result:
-                        # Other falsy value indicates failure
                         print(f"[Hook {hook.name}] Returned falsy value: {result}")
                         all_succeeded = False
+                elif result is False:
+                    print(f"[Hook {hook.name}] Returned False")
+                    all_succeeded = False
 
             except Exception as e:
                 print(f"[Hook {hook.name}] Error during execution: {e}")

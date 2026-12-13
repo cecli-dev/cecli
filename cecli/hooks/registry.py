@@ -130,7 +130,9 @@ class HookRegistry:
         # Anthropic-format content in a .yml file (JSON is valid YAML) is
         # routed to the Anthropic loader instead of the cecli parser.
         if self.detect_format(config) == "anthropic":
-            return self.load_anthropic_config(config, source_dir=str(config_file.parent))
+            return self.load_anthropic_config(
+                config, source_dir=str(config_file.parent), source_name=config_file.stem
+            )
 
         if "hooks" not in config:
             config = {"hooks": config}
@@ -180,103 +182,122 @@ class HookRegistry:
             with safe_open(file_path, "r") as f:
                 config = json.load(f)
         except (json.JSONDecodeError, IOError) as e:
-            print(f"Warning: Could not load hook config from {file_path}: {e}")
+            self._record_diagnostic(f"Could not load hook config from {file_path}: {e}")
             return []
 
         if not config:
             return []
 
         if self.detect_format(config) == "anthropic":
-            return self.load_anthropic_config(config, source_dir=str(file_path.parent))
+            return self.load_anthropic_config(
+                config, source_dir=str(file_path.parent), source_name=file_path.stem
+            )
 
-        # cecli-format JSON: reuse the YAML config loader (JSON is valid YAML)
         return self.load_hooks_from_config(file_path)
 
     @staticmethod
     def detect_format(config: Any) -> str:
         """Detect whether a hooks config is Anthropic JSON format or cecli format.
 
-        Anthropic entries are matcher groups ({matcher, hooks: [...]}) while cecli
-        entries are flat hook defs ({name, command|file, ...}) that never contain
-        a "hooks" key, so the discriminator is unambiguous.
+        Anthropic configs use matcher groups ({matcher, hooks: [...]}) and/or
+        Anthropic event names (e.g. PreToolUse, SessionStart).
         """
+        from cecli.hooks.adapters.anthropic import ANTHROPIC_EVENT_MAP
+
         if not isinstance(config, dict):
             return "cecli"
+
         hooks_section = config.get("hooks", config)
+
         if not isinstance(hooks_section, dict):
             return "cecli"
-        for event_defs in hooks_section.values():
+
+        for event_name, event_defs in hooks_section.items():
+            if event_name in ANTHROPIC_EVENT_MAP:
+                return "anthropic"
+
             if isinstance(event_defs, list):
                 for entry in event_defs:
                     if isinstance(entry, dict) and "hooks" in entry:
                         return "anthropic"
+
         return "cecli"
 
     def load_anthropic_config(
-        self, config: Dict[str, Any], source_dir: Optional[str] = None
+        self,
+        config: Dict[str, Any],
+        source_dir: Optional[str] = None,
+        source_name: Optional[str] = None,
     ) -> List[str]:
         """Load an Anthropic JSON hooks configuration.
 
         Parses the 3-level nesting hooks.<Event> -> matcher groups -> handlers.
-        Only "command" handlers are supported in v1; other handler types and
-        unknown events are skipped with a warning (never abort the session).
+        Only "command" handlers are supported; other handler types and unknown
+        events are skipped with a diagnostic warning.
 
         Args:
             config: Parsed hooks config dict (bare event map or {"hooks": ...}).
             source_dir: Directory the config was loaded from; used to resolve
                 ${CLAUDE_PLUGIN_ROOT} in hook commands.
+            source_name: Optional config stem used to namespace auto-generated
+                hook names across multiple files.
 
         Returns:
             List of hook names that were loaded.
         """
-        from cecli.hooks.anthropic import ANTHROPIC_EVENT_MAP, AnthropicCommandHook
+        from cecli.hooks.adapters.anthropic import (
+            ANTHROPIC_EVENT_MAP,
+            AnthropicCommandHook,
+        )
 
         loaded = []
-
         hooks_section = config.get("hooks", config)
+
         if not isinstance(hooks_section, dict):
-            print("Warning: Anthropic hooks config must be an object")
+            self._record_diagnostic("Anthropic hooks config must be an object")
             return loaded
 
         for event_name, matcher_groups in hooks_section.items():
             hook_type = ANTHROPIC_EVENT_MAP.get(event_name)
+
             if hook_type is None:
-                print(f"Warning: Unsupported hook event '{event_name}' skipped")
+                self._record_diagnostic(f"Unsupported hook event '{event_name}' skipped")
                 continue
+
             if not isinstance(matcher_groups, list):
                 continue
 
             for group_idx, group in enumerate(matcher_groups):
                 if not isinstance(group, dict):
                     continue
+
                 matcher = group.get("matcher", "*")
                 handlers = group.get("hooks", [])
+
                 if not isinstance(handlers, list):
                     continue
 
                 for handler_idx, handler in enumerate(handlers):
                     if not isinstance(handler, dict):
                         continue
+
                     if handler.get("type") != "command":
-                        print(
-                            f"Warning: Unsupported handler type '{handler.get('type')}'"
+                        self._record_diagnostic(
+                            f"Unsupported handler type '{handler.get('type')}'"
                             f" for event '{event_name}' skipped"
                         )
                         continue
+
                     command = handler.get("command")
+
                     if not command:
-                        print(
-                            f"Warning: Command handler for event '{event_name}'"
-                            " missing 'command' skipped"
+                        self._record_diagnostic(
+                            f"Command handler for event '{event_name}'" " missing 'command' skipped"
                         )
                         continue
 
-                    # Unique auto-name avoids collisions between multiple
-                    # Anthropic hooks (BaseHook would default every instance
-                    # to the class name and the second registration fails).
-                    name = (
-                        handler.get("name") or f"anthropic:{event_name}:{group_idx}:{handler_idx}"
-                    )
+                    prefix = f"anthropic:{source_name}" if source_name else "anthropic"
+                    name = handler.get("name") or f"{prefix}:{event_name}:{group_idx}:{handler_idx}"
 
                     try:
                         hook = AnthropicCommandHook(
@@ -291,18 +312,10 @@ class HookRegistry:
                             enabled=handler.get("enabled", True),
                         )
                     except Exception as e:
-                        print(f"Warning: Could not create Anthropic hook '{name}': {e}")
+                        self._record_diagnostic(f"Could not create Anthropic hook '{name}': {e}")
                         continue
 
-                    try:
-                        self.hook_manager.register_hook(hook)
-                        loaded.append(hook.name)
-                    except ValueError as e:
-                        # Hook might already be registered; still count as loaded
-                        if "already exists" in str(e):
-                            loaded.append(hook.name)
-                        else:
-                            print(f"Warning: Could not register hook '{name}': {e}")
+                    self._register_or_count_hook(hook, loaded)
 
         return loaded
 
@@ -322,21 +335,6 @@ class HookRegistry:
             hooks = self.load_hooks_from_config(user_config)
             loaded_hooks.extend(hooks)
 
-        # Load from project-local .cecli/hooks directory and hooks.yml
-        coder = self.get_coder()
-        # Mock coders in tests may not carry a root; skip project discovery.
-        project_root = getattr(coder, "root", None) if coder is not None else None
-        if project_root:
-            project_hooks_dir = Path(project_root) / ".cecli" / "hooks"
-            if project_hooks_dir.exists():
-                hooks = self.load_hooks_from_directory(project_hooks_dir)
-                loaded_hooks.extend(hooks)
-
-            project_config = Path(project_root) / ".cecli" / "hooks.yml"
-            if project_config.exists():
-                hooks = self.load_hooks_from_config(project_config)
-                loaded_hooks.extend(hooks)
-
         return loaded_hooks
 
     def load_hooks_from_json(self, json_string: str) -> List[str]:
@@ -353,20 +351,18 @@ class HookRegistry:
         try:
             config_data = json.loads(json_string)
         except json.JSONDecodeError as e:
-            print(f"Error: Invalid JSON string for hooks configuration: {e}")
+            self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
             return []
         except Exception as e:
-            print(f"Error loading hooks from JSON: {e}")
+            self._record_diagnostic(f"Error loading hooks from JSON: {e}")
             return []
 
         if not config_data:
             return []
 
-        # Anthropic format loads directly; no YAML round-trip needed.
         if self.detect_format(config_data) == "anthropic":
             return self.load_anthropic_config(config_data)
 
-        # cecli format: convert to YAML and reuse the config loader
         try:
             yaml_data = yaml.dump(config_data)
 
@@ -380,10 +376,6 @@ class HookRegistry:
                 temp_file_path.unlink(missing_ok=True)
 
             return loaded_hooks
-
-        except json.JSONDecodeError as e:
-            self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
-            return []
         except Exception as e:
             self._record_diagnostic(f"Error loading hooks from JSON: {e}")
             return []

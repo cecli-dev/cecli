@@ -1,6 +1,6 @@
 """Hooks module for extending cecli functionality."""
 
-from .anthropic import ANTHROPIC_EVENT_MAP, AnthropicCommandHook
+from .adapters import ANTHROPIC_EVENT_MAP, AnthropicCommandHook
 from .base import BaseHook, CommandHook
 from .helpers import HookHelpers
 from .integration import HookIntegration

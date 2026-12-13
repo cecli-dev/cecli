@@ -20,6 +20,7 @@ from .command import (
     take_request_file,
     validate_mxc_config,
     wrap_command,
+    wrap_command_with_request,
 )
 from .config import MxcConfig, load_security_config, parse_mxc_config
 from .errors import MxcError
@@ -42,4 +43,5 @@ __all__ = [
     "take_request_file",
     "validate_mxc_config",
     "wrap_command",
+    "wrap_command_with_request",
 ]
