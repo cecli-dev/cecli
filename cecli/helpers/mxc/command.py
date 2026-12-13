@@ -40,23 +40,34 @@ def wrap_command(coder, command, interactive=False):
     commands bypass the sandbox with a visible notice because they need a
     real TTY and often host access.
     """
+    wrapped, request_file = wrap_command_with_request(coder, command, interactive=interactive)
+
+    if request_file is not None:
+        setattr(coder, _PENDING_ATTR, request_file)
+
+    return wrapped
+
+
+def wrap_command_with_request(coder, command, interactive=False, env=None):
+    """Return ``(wrapped_command, request_file)`` without touching coder state.
+
+    Callers are responsible for calling :func:`cleanup_request_file` on the
+    returned ``request_file`` once the subprocess finishes.
+    """
     config = parse_mxc_config(getattr(coder, "security_config", None))
 
     if config is None:
-        return command
+        return command, None
 
     if interactive:
         notify(coder, "MXC sandbox bypassed: interactive commands run on the host.")
-
-        return command
+        return command, None
 
     runtime = get_runtime(coder, config)
-    request = inject_command(runtime.request, command, runtime.root)
+    request = inject_command(runtime.request, command, runtime.root, env=env)
     request_file = write_request_file(coder, request)
 
-    setattr(coder, _PENDING_ATTR, request_file)
-
-    return executor_invocation(runtime.executable, request_file)
+    return executor_invocation(runtime.executable, request_file), request_file
 
 
 def take_request_file(coder):

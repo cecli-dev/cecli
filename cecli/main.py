@@ -1589,6 +1589,18 @@ async def main_async(
             security_config=args.security_config,
         )
 
+        # Auto-load user-owned global hooks (~/.cecli/hooks/ and ~/.cecli/hooks.yml);
+        # project-local hooks are not auto-loaded without explicit user opt-in.
+        try:
+            hook_registry = HookService.get_registry(coder)
+            default_hooks = hook_registry.load_default_hooks()
+            if args.verbose and default_hooks:
+                io.tool_output(
+                    f"Loaded {len(default_hooks)} hooks from default locations:"
+                    f" {', '.join(default_hooks)}"
+                )
+        except Exception as e:
+            io.tool_warning(f"Failed to load default hooks: {e}")
         # Load hooks if specified (after coder creation so they register
         # on the primary agent's per-coder HookManager)
         if args.hooks:

@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "start": [
+      {
+        "name": "cli_start_hook",
+        "command": "echo start-from-cli"
+      }
+    ]
+  }
+}

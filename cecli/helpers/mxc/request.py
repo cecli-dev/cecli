@@ -88,7 +88,7 @@ def substitute_root(value, root):
     return value
 
 
-def inject_command(request, command, root) -> dict:
+def inject_command(request, command, root, env=None) -> dict:
     injected = deep_copy(request)
 
     process = injected.get("process")
@@ -99,6 +99,12 @@ def inject_command(request, command, root) -> dict:
 
     process["commandLine"] = shell_command_line(command)
     process.setdefault("cwd", root)
+
+    if env:
+        process_env = process.get("env")
+        merged_env = dict(process_env) if isinstance(process_env, Mapping) else {}
+        merged_env.update(env)
+        process["env"] = merged_env
 
     return injected
 

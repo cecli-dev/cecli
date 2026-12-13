@@ -1,4 +1,5 @@
 import inspect
+import json
 import logging
 import weakref
 from pathlib import Path
@@ -81,14 +82,7 @@ class HookRegistry:
         return self.coder()
 
     def load_hooks_from_directory(self, directory: Path) -> List[str]:
-        """Load hooks from a directory containing Python files.
-
-        Args:
-            directory: Path to directory containing hook files.
-
-        Returns:
-            List of hook names that were loaded.
-        """
+        """Load hooks from a directory containing Python files and JSON hooks."""
         if not directory.exists():
             return []
 
@@ -98,8 +92,12 @@ class HookRegistry:
         for file_path in directory.glob("*.py"):
             if file_path.name == "__init__.py":
                 continue
-
             hooks = self._load_hooks_from_python_file(file_path)
+            loaded_hooks.extend(hooks)
+
+        # Load JSON hooks files (Anthropic format or cecli format)
+        for file_path in directory.glob("*.json"):
+            hooks = self._load_hooks_from_json_file(file_path)
             loaded_hooks.extend(hooks)
 
         return loaded_hooks
@@ -128,6 +126,13 @@ class HookRegistry:
 
         if not config:
             return []
+
+        # Anthropic-format content in a .yml file (JSON is valid YAML) is
+        # routed to the Anthropic loader instead of the cecli parser.
+        if self.detect_format(config) == "anthropic":
+            return self.load_anthropic_config(
+                config, source_dir=str(config_file.parent), source_name=config_file.stem
+            )
 
         if "hooks" not in config:
             config = {"hooks": config}
@@ -171,6 +176,54 @@ class HookRegistry:
 
         return loaded_hooks
 
+    def _load_hooks_from_json_file(self, file_path: Path) -> List[str]:
+        """Load hooks from a JSON file (Anthropic format or cecli format)."""
+        try:
+            with safe_open(file_path, "r") as f:
+                config = json.load(f)
+        except (json.JSONDecodeError, IOError) as e:
+            self._record_diagnostic(f"Could not load hook config from {file_path}: {e}")
+            return []
+
+        if not config:
+            return []
+
+        if self.detect_format(config) == "anthropic":
+            return self.load_anthropic_config(
+                config, source_dir=str(file_path.parent), source_name=file_path.stem
+            )
+
+        return self.load_hooks_from_config(file_path)
+
+    @staticmethod
+    def detect_format(config: Any) -> str:
+        """Detect whether a hooks config is Anthropic JSON format or cecli format."""
+        from cecli.hooks.adapters.anthropic import is_anthropic_config
+
+        return "anthropic" if is_anthropic_config(config) else "cecli"
+
+    def load_anthropic_config(
+        self,
+        config: Dict[str, Any],
+        source_dir: Optional[str] = None,
+        source_name: Optional[str] = None,
+    ) -> List[str]:
+        """Load an Anthropic JSON hooks configuration via the Anthropic adapter."""
+        from cecli.hooks.adapters.anthropic import parse_anthropic_config
+
+        loaded: List[str] = []
+        hooks = parse_anthropic_config(
+            config,
+            source_dir=source_dir,
+            source_name=source_name,
+            on_warning=self._record_diagnostic,
+        )
+
+        for hook in hooks:
+            self._register_or_count_hook(hook, loaded)
+
+        return loaded
+
     def load_default_hooks(self) -> List[str]:
         """Load hooks from default locations."""
         loaded_hooks = []
@@ -190,7 +243,7 @@ class HookRegistry:
         return loaded_hooks
 
     def load_hooks_from_json(self, json_string: str) -> List[str]:
-        """Load hooks from a JSON string.
+        """Load hooks from a JSON string (Anthropic or cecli format).
 
         Args:
             json_string: JSON string containing hooks configuration.
@@ -198,33 +251,36 @@ class HookRegistry:
         Returns:
             List of hook names that were loaded.
         """
-        import json as json_module
         import tempfile
 
         try:
-            # Parse JSON string
-            config_data = json_module.loads(json_string)
+            config_data = json.loads(json_string)
+        except json.JSONDecodeError as e:
+            self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
+            return []
+        except Exception as e:
+            self._record_diagnostic(f"Error loading hooks from JSON: {e}")
+            return []
 
-            # Convert to YAML
+        if not config_data:
+            return []
+
+        if self.detect_format(config_data) == "anthropic":
+            return self.load_anthropic_config(config_data)
+
+        try:
             yaml_data = yaml.dump(config_data)
 
-            # Create a temporary file with YAML content
             with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as temp_file:
                 temp_file.write(yaml_data)
                 temp_file_path = Path(temp_file.name)
 
             try:
-                # Load hooks from the temporary YAML file
                 loaded_hooks = self.load_hooks_from_config(temp_file_path)
             finally:
-                # Clean up temporary file
                 temp_file_path.unlink(missing_ok=True)
 
             return loaded_hooks
-
-        except json_module.JSONDecodeError as e:
-            self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
-            return []
         except Exception as e:
             self._record_diagnostic(f"Error loading hooks from JSON: {e}")
             return []
