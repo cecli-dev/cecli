@@ -24,14 +24,13 @@ import yaml
 
 from cecli.helpers.conversation import ConversationService, MessageTag
 from cecli.hooks import (
-    ANTHROPIC_EVENT_MAP,
-    AnthropicCommandHook,
     BaseHook,
     CommandHook,
     HookIntegration,
     HookRegistry,
     HookType,
 )
+from cecli.hooks.adapters import ANTHROPIC_EVENT_MAP, AnthropicCommandHook
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SCRIPTS_DIR = FIXTURES_DIR / "scripts"
