@@ -121,9 +121,7 @@ class HookRegistry:
             with safe_open(config_file, "r") as f:
                 config = yaml.safe_load(f)
         except (yaml.YAMLError, IOError) as e:
-            self._record_diagnostic(
-                f"Could not load hook config from {config_file}: {e}"
-            )
+            self._record_diagnostic(f"Could not load hook config from {config_file}: {e}")
             return []
 
         if not config:
@@ -132,9 +130,7 @@ class HookRegistry:
         # Anthropic-format content in a .yml file (JSON is valid YAML) is
         # routed to the Anthropic loader instead of the cecli parser.
         if self.detect_format(config) == "anthropic":
-            return self.load_anthropic_config(
-                config, source_dir=str(config_file.parent)
-            )
+            return self.load_anthropic_config(config, source_dir=str(config_file.parent))
 
         if "hooks" not in config:
             config = {"hooks": config}
@@ -279,8 +275,7 @@ class HookRegistry:
                     # Anthropic hooks (BaseHook would default every instance
                     # to the class name and the second registration fails).
                     name = (
-                        handler.get("name")
-                        or f"anthropic:{event_name}:{group_idx}:{handler_idx}"
+                        handler.get("name") or f"anthropic:{event_name}:{group_idx}:{handler_idx}"
                     )
 
                     try:
@@ -375,9 +370,7 @@ class HookRegistry:
         try:
             yaml_data = yaml.dump(config_data)
 
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".yml", delete=False
-            ) as temp_file:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as temp_file:
                 temp_file.write(yaml_data)
                 temp_file_path = Path(temp_file.name)
 
@@ -442,9 +435,7 @@ class HookRegistry:
                     try:
                         hooks.append(obj())
                     except Exception as e:
-                        self._record_diagnostic(
-                            f"Could not instantiate hook {name}: {e}"
-                        )
+                        self._record_diagnostic(f"Could not instantiate hook {name}: {e}")
 
             self.loaded_modules.add(module.__name__)
             return hooks
@@ -488,14 +479,10 @@ class HookRegistry:
         if raw_type is not None:
             try:
                 declared_type = (
-                    raw_type
-                    if isinstance(raw_type, HookType)
-                    else HookType(str(raw_type))
+                    raw_type if isinstance(raw_type, HookType) else HookType(str(raw_type))
                 )
             except ValueError:
-                self._record_diagnostic(
-                    f"Invalid hook type '{raw_type}' for hook '{name}'"
-                )
+                self._record_diagnostic(f"Invalid hook type '{raw_type}' for hook '{name}'")
                 return None
 
             if hook_type is not None and declared_type != hook_type:
@@ -579,7 +566,5 @@ class HookRegistry:
 
             return hook
 
-        self._record_diagnostic(
-            f"Hook '{name}' must have a 'file', 'path', or 'command' field"
-        )
+        self._record_diagnostic(f"Hook '{name}' must have a 'file', 'path', or 'command' field")
         return None
