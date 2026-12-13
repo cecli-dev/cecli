@@ -19,6 +19,8 @@ exercised offline.
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 import cecli.helpers.llms as llms_pkg
 from cecli.helpers.llms.config import resolve_model_config
 from cecli.helpers.llms.domains.chat import chat_complete
@@ -263,8 +265,6 @@ def test_shim_forwards_extra_params(monkeypatch):
     assert captured["top_p"] == 0.9
     assert "drop_params" not in captured
     assert "base_url" not in captured
-
-import pytest
 
 
 @pytest.mark.parametrize(
