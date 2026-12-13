@@ -13,7 +13,12 @@ import psutil
 
 def run_cmd(command, verbose=False, error_print=None, cwd=None, should_print=True):
     try:
-        if sys.stdin.isatty() and hasattr(pexpect, "spawn") and platform.system() != "Windows":
+        if (
+            sys.stdin.isatty() is True
+            and os.isatty(0)
+            and hasattr(pexpect, "spawn")
+            and platform.system() != "Windows"
+        ):
             return run_cmd_pexpect(command, verbose, cwd, should_print=should_print)
 
         return run_cmd_subprocess(command, verbose, cwd, should_print=should_print)

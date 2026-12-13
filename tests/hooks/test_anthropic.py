@@ -17,6 +17,7 @@ Subprocess harness: tests/hooks/fixtures/scripts/hook_scripts.py.
 """
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -753,9 +754,7 @@ class TestHookMxcGuards:
             "print('mxc-ran')\n",
             encoding="utf-8",
         )
-        wrapper_bin = tmp_path / "fake-mxc"
-        wrapper_bin.write_text(f'#!/bin/sh\nexec "{python_cmd}" "{fake_exec}" "$@"\n')
-        wrapper_bin.chmod(0o755)
+        wrapper_bin = self._write_fake_mxc_wrapper(tmp_path, "fake-mxc", python_cmd, fake_exec)
 
         mock_coder.security_config = {
             "mxc": {
@@ -804,9 +803,9 @@ class TestHookMxcGuards:
             "import json, shutil, sys\n" f"shutil.copyfile(sys.argv[1], {str(marker)!r})\n",
             encoding="utf-8",
         )
-        wrapper_bin = tmp_path / "fake-mxc-anthropic"
-        wrapper_bin.write_text(f'#!/bin/sh\nexec "{python_cmd}" "{fake_exec}" "$@"\n')
-        wrapper_bin.chmod(0o755)
+        wrapper_bin = self._write_fake_mxc_wrapper(
+            tmp_path, "fake-mxc-anthropic", python_cmd, fake_exec
+        )
 
         mock_coder.security_config = {
             "mxc": {
@@ -856,3 +855,22 @@ class TestHookMxcGuards:
         assert result is False
         assert not sentinel.exists()
         assert any("MXC policy error" in err for err in mock_coder.io.errors)
+
+    @staticmethod
+    def _write_fake_mxc_wrapper(tmp_path: Path, name: str, python_cmd: str, script: Path) -> Path:
+        """Create a cross-platform fake MXC executor wrapper for subprocess tests."""
+        if sys.platform == "win32":
+            wrapper_bin = tmp_path / f"{name}.cmd"
+            wrapper_bin.write_text(
+                f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
+                encoding="utf-8",
+            )
+            return wrapper_bin
+
+        wrapper_bin = tmp_path / name
+        wrapper_bin.write_text(
+            f'#!/bin/sh\nexec "{python_cmd}" "{script}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper_bin.chmod(0o755)
+        return wrapper_bin

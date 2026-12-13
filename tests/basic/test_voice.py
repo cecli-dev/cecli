@@ -145,6 +145,7 @@ def test_run_record_process_device_selection():
         patch("os.dup"),
         patch("cecli.voice._silence_native_stderr", contextlib.nullcontext),
         patch("os.fdopen"),
+        patch("sys.stdin"),
     ):
         # Setup mocks
         # Mock query_devices to handle both calls:
@@ -203,6 +204,7 @@ def test_run_record_process_no_device_found():
         patch("os.dup"),
         patch("cecli.voice._silence_native_stderr", contextlib.nullcontext),
         patch("os.fdopen"),
+        patch("sys.stdin"),
     ):
         # Setup mocks - device not found
         # Mock query_devices to handle both calls:
