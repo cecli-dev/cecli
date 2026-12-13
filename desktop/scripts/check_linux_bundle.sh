@@ -252,7 +252,11 @@ extract_rpm_member() {
   # cd into destination, so anchor a relative package path first.
   rpm="$(realpath "$1")"
 
-  (cd "$destination" && rpm2cpio "$rpm" | cpio -idm --quiet ".$member") >/dev/null 2>&1
+  # rpm2cpio exits 1 for Tauri RPMs, which omit LONGARCHIVESIZE, even though it
+  # writes the full payload. Ignore that status and verify the extracted member.
+  (cd "$destination" && rpm2cpio "$rpm" | cpio -idm --quiet ".$member") >/dev/null 2>&1 || true
+
+  [[ -e "$destination$member" ]]
 }
 
 check_glibc() {
