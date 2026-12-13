@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,21 +15,7 @@ if (supports_system_ca(process.versions.node)) {
 }
 
 if (process.platform === 'linux') {
-  const software = is_enabled(env.CECLI_SOFTWARE_WEBKIT);
-  const wsl = is_wsl();
-
-  if (software) {
-    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '1');
-    set_env_if_unset(env, 'WEBKIT_DISABLE_COMPOSITING_MODE', '1');
-    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '0');
-    set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
-    set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
-
-    if (wsl) set_env_if_unset(env, 'GDK_BACKEND', 'x11');
-  } else if (wsl) {
-    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '0');
-    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
-  }
+  apply_webkit_policy(env);
 }
 
 const child = spawn(process.execPath, [tauri, ...process.argv.slice(2)], {
@@ -85,6 +71,67 @@ function is_wsl() {
   } catch {
     return false;
   }
+}
+
+/**
+ * Mirror `configure_webkit()` in src-tauri/src/main.rs.
+ *
+ * `WEBKIT_DISABLE_DMABUF_RENDERER` is never set: current WebKitGTK leaves the
+ * renderer buffer transport empty, which crashes the UI process on the first
+ * composited frame. `WEBKIT_DMABUF_RENDERER_FORCE_SHM` is the safe knob.
+ */
+function apply_webkit_policy(env) {
+  const wsl = is_wsl();
+
+  if (is_enabled(env.CECLI_SOFTWARE_WEBKIT)) {
+    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
+    set_env_if_unset(env, 'WEBKIT_DISABLE_COMPOSITING_MODE', '1');
+    set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
+    set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
+
+    if (wsl) set_env_if_unset(env, 'GDK_BACKEND', 'x11');
+    return;
+  }
+
+  if (is_enabled(env.CECLI_HARDWARE_WEBKIT)) return;
+
+  if (wsl) {
+    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
+    set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
+    set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
+    return;
+  }
+
+  const nvidia = nvidia_loaded();
+  const wayland = is_wayland_session(env);
+  const x11_backend = forces_x11_backend(env);
+
+  if (nvidia || (wayland && x11_backend)) {
+    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
+  }
+
+  if (nvidia && wayland && !x11_backend) {
+    set_env_if_unset(env, '__NV_DISABLE_EXPLICIT_SYNC', '1');
+  }
+}
+
+function nvidia_loaded() {
+  return existsSync('/sys/module/nvidia');
+}
+
+function is_wayland_session(env) {
+  if (env.WAYLAND_DISPLAY) return true;
+
+  return String(env.XDG_SESSION_TYPE ?? '').trim().toLowerCase() === 'wayland';
+}
+
+function forces_x11_backend(env) {
+  const first = String(env.GDK_BACKEND ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .find((entry) => entry && entry !== '*');
+
+  return first?.toLowerCase() === 'x11';
 }
 
 function is_enabled(value) {

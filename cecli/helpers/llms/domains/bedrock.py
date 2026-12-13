@@ -13,10 +13,12 @@ encoding, which is not implemented yet; the provider entry sets
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..aws_sigv4 import AWSCredentials, resolve_aws_region, sign_request
+from ..media import MediaRef, container_format, media_emit, media_fallback_text
 from ..runtime import VERIFY_SSL, make_client
 from ..types import (
     Choice,
@@ -162,7 +164,7 @@ def bedrock_payload(
 
 
 def _user_content_blocks(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Convert a user message's content (str or OpenAI part list) to Converse text blocks."""
+    """Convert user content (str or OpenAI part list) to Converse content blocks."""
     content = msg.get("content")
     blocks: List[Dict[str, Any]] = []
 
@@ -175,7 +177,98 @@ def _user_content_blocks(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
             if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
                 blocks.append({"text": block["text"]})
 
+                continue
+
+            emitted = media_emit(block, _BEDROCK_MEDIA_EMITTERS)
+
+            if emitted is None:
+                placeholder = media_fallback_text(block)
+                blocks.append({"text": placeholder or json.dumps(block)})
+            else:
+                blocks.extend(emitted)
+
     return blocks
+
+
+_BEDROCK_MEDIA_EMITTERS = {
+    "image": lambda ref: _bedrock_media(ref),
+    "audio": lambda ref: _bedrock_media(ref),
+    "video": lambda ref: _bedrock_media(ref),
+    "file": lambda ref: _bedrock_media(ref),
+}
+
+_BEDROCK_FORMATS = {
+    "image": {"png", "jpeg", "gif", "webp"},
+    "audio": {
+        "mp3",
+        "opus",
+        "wav",
+        "aac",
+        "flac",
+        "mp4",
+        "mkv",
+        "mka",
+        "x-aac",
+        "m4a",
+        "mpeg",
+        "mpga",
+        "pcm",
+        "webm",
+    },
+    "video": {"mkv", "mov", "mp4", "webm", "flv", "mpeg", "mpg", "wmv", "three_gp"},
+    "file": {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"},
+}
+
+_BEDROCK_FORMAT_ALIASES = {"jpg": "jpeg", "3gp": "three_gp", "m4v": "mp4"}
+
+
+def _bedrock_media(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit a Converse content block backed by inline base64 bytes."""
+    raw = ref.raw_bytes
+    media_format = _bedrock_format(ref)
+
+    if raw is None or media_format is None:
+        return None
+
+    source = {"bytes": base64.b64encode(raw).decode("ascii")}
+
+    if ref.kind == "image":
+        return [{"image": {"format": media_format, "source": source}}]
+
+    if ref.kind == "audio":
+        return [{"audio": {"format": media_format, "source": source}}]
+
+    if ref.kind == "video":
+        return [{"video": {"format": media_format, "source": source}}]
+
+    name = _bedrock_document_name(ref)
+    return [
+        {"text": f"Document: {name}"},
+        {
+            "document": {
+                "format": media_format,
+                "name": name,
+                "source": source,
+            }
+        },
+    ]
+
+
+def _bedrock_format(ref: MediaRef) -> Optional[str]:
+    """Map a media ref to the bare Converse format enum, or None if unsupported."""
+    media_format = (ref.format or container_format(ref.mime_type) or "").lower()
+    media_format = _BEDROCK_FORMAT_ALIASES.get(media_format, media_format)
+
+    if media_format in _BEDROCK_FORMATS.get(ref.kind, set()):
+        return media_format
+
+    return None
+
+
+def _bedrock_document_name(ref: MediaRef) -> str:
+    """Return the basename Converse expects for a document block."""
+    name = (ref.filename or "document").replace("\\", "/").rsplit("/", 1)[-1]
+    return name or "document"
 
 
 def bedrock_region(resolved: Dict[str, Any]) -> Optional[str]:

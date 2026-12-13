@@ -11,6 +11,7 @@ export const DEFAULT_KEY_BINDINGS = {
   main_agent: 'alt+ctrl+home',
   panels: 'alt+p',
   panel_cycle: 'alt+o',
+  voice: 'ctrl+r',
 };
 
 const MODIFIER_ORDER = ['alt', 'ctrl', 'shift', 'meta'];

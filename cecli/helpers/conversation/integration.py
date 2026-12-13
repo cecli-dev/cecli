@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 import xxhash
 
-from cecli.utils import is_image_file
+from cecli.utils import classify_media_file
 
 from .service import ConversationService
 from .tags import DEFAULT_TAG_PRIORITY, MessageTag
@@ -563,7 +563,7 @@ class ConversationChunks:
 
         # Separate image files from regular files
         regular_files = []
-        image_files = []
+        media_files = []
 
         # Collect all read-only files (including stubs)
         all_readonly_files = []
@@ -573,8 +573,8 @@ class ConversationChunks:
             all_readonly_files.extend(coder.abs_read_only_stubs_fnames)
 
         for fname in all_readonly_files:
-            if is_image_file(fname):
-                image_files.append(fname)
+            if classify_media_file(fname):
+                media_files.append(fname)
             else:
                 regular_files.append(fname)
 
@@ -624,19 +624,19 @@ class ConversationChunks:
             if ConversationService.get_files(coder).has_file_changed(fname):
                 ConversationService.get_files(coder).update_file_diff(fname)
 
-        # Handle image files using coder.get_images_message()
-        if image_files:
-            image_messages = coder.get_images_message(image_files)
-            for img_msg in image_messages:
-                # Add individual image message to result
-                messages.append(img_msg)
+        # Handle non-text files using coder.get_media_messages()
+        if media_files:
+            media_messages = coder.get_media_messages(media_files)
+            for media_msg in media_messages:
+                # Add individual media message to result
+                messages.append(media_msg)
 
-                # Get the file name from the message (stored in image_file key)
-                fname = img_msg.get("image_file")
+                # Get the file name from the message (stored in media_file key)
+                fname = media_msg.get("media_file") or media_msg.get("image_file")
                 if fname:
                     # Add to ConversationManager with individual file hash key
                     ConversationService.get_manager(coder).add_message(
-                        message_dict=img_msg,
+                        message_dict=media_msg,
                         tag=MessageTag.READONLY_FILES,
                         hash_key=("image_user", fname),
                     )
@@ -659,12 +659,12 @@ class ConversationChunks:
 
         # First, handle regular (non-image) files
         regular_files = []
-        image_files = []
+        media_files = []
 
         # Separate image files from regular files
         for fname in coder.abs_fnames:
-            if is_image_file(fname):
-                image_files.append(fname)
+            if classify_media_file(fname):
+                media_files.append(fname)
             else:
                 regular_files.append(fname)
 
@@ -716,19 +716,19 @@ class ConversationChunks:
             if ConversationService.get_files(coder).has_file_changed(fname):
                 ConversationService.get_files(coder).update_file_diff(fname)
 
-        # Handle image files using coder.get_images_message()
-        if image_files:
-            image_messages = coder.get_images_message(image_files)
-            for img_msg in image_messages:
-                # Add individual image message to result
-                result["chat_files"].append(img_msg)
+        # Handle non-text files using coder.get_media_messages()
+        if media_files:
+            media_messages = coder.get_media_messages(media_files)
+            for media_msg in media_messages:
+                # Add individual media message to result
+                result["chat_files"].append(media_msg)
 
-                # Get the file name from the message (stored in image_file key)
-                fname = img_msg.get("image_file")
+                # Get the file name from the message (stored in media_file key)
+                fname = media_msg.get("media_file") or media_msg.get("image_file")
                 if fname:
                     # Add to ConversationManager with individual file hash key
                     ConversationService.get_manager(coder).add_message(
-                        message_dict=img_msg,
+                        message_dict=media_msg,
                         tag=MessageTag.CHAT_FILES,
                         hash_key=("image_user", fname),
                     )

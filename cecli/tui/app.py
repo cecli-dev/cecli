@@ -27,7 +27,7 @@ from cecli.helpers import queues
 from cecli.helpers.agents.service import AgentService
 from cecli.helpers.completion import find_at_mention
 from cecli.helpers.coroutines import is_active
-from cecli.helpers.file_system import FileSystemService
+from cecli.helpers.file_system import FileSystemService, directory_completions
 from cecli.io import CommandCompletionException
 
 from .widgets import (
@@ -2089,8 +2089,12 @@ class TUI(App):
     def _get_path_completions(self, prefix: str) -> tuple[list[str], set[str]]:
         """Get filesystem path completions relative to coder root.
 
-        Uses FileSystemService when available for efficient trie/trigram
-        lookups, with fallback to legacy filesystem iteration.
+        Prefixes that start with an explicit path indicator (``/``, ``./``,
+        ``../``, ``~/``, a drive letter, and their Windows variants) are
+        completed one directory layer at a time, so only a single directory is
+        read. Bare names, dotfiles and nested relative paths such as
+        ``src/lib`` use FileSystemService trie/ngram lookups with a filesystem
+        scan fallback.
 
         Returns:
             tuple[list[str], set[str]]: A tuple of (ordered_list, fast_lookup_set)
@@ -2098,6 +2102,11 @@ class TUI(App):
         """
         coder = AgentService.get_instance(self.worker.coder).foreground_coder
         root = Path(coder.root) if hasattr(coder, "root") else Path.cwd()
+
+        if self._is_path_like(prefix):
+            completions = directory_completions(prefix, root, hidden=None)
+
+            return completions, set(completions)
 
         # Try FileSystemService first for efficient lookups
         try:
@@ -2468,6 +2477,28 @@ class TUI(App):
             file_list.update_files()
         except Exception:
             pass
+
+    def _is_path_like(self, prefix: str) -> bool:
+        """Return True when *prefix* starts with an explicit path indicator.
+
+        Bare names, dotfiles (``.env``, ``.git/config``) and nested relative
+        paths (``src/lib``) deliberately return False so they keep using the
+        file index's prefix/ngram matching instead of being pinned to the
+        directory the name happens to contain.
+        """
+        if not prefix:
+            return False
+
+        if prefix.startswith(("/", "\\", "~/", "~\\", "./", ".\\", "../", "..\\")):
+            return True
+
+        if prefix in (".", "..", "~"):
+            return True
+
+        if len(prefix) >= 3 and prefix[1] == ":" and prefix[2] in "/\\":
+            return True
+
+        return False
 
 
 def patch_textual_kitty_alt_modifier():

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -192,8 +193,9 @@ class FakeBridge:
         self.requests: list[dict[str, Any]] = []
         self.action_requests: list[dict[str, Any]] = []
         self.bridge_path = directory / "bridge.json"
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.server.fake_bridge = self  # type: ignore[attr-defined]
+        self.errors: list[str] = []
+        self.server = _BridgeServer(("127.0.0.1", 0), _Handler)
+        self.server.fake_bridge = self
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.write_bridge(version)
 
@@ -233,6 +235,30 @@ class FakeBridge:
         """Return the request paths in order."""
 
         return [request["path"] for request in self.requests]
+
+
+class _BridgeServer(ThreadingHTTPServer):
+    """Threaded bridge that keeps accepting when reporting a handler fails.
+
+    ``socketserver`` reports handler exceptions by writing to ``sys.stderr``, and
+    pytest swaps that stream between phases. A background handler thread printing
+    through a stale capture used to raise inside ``handle_error``, which killed
+    ``serve_forever`` while the listening socket stayed open: every later request
+    then waited out the client's read timeout instead of failing with a reason.
+    """
+
+    fake_bridge: FakeBridge
+
+    def handle_error(self, request, client_address) -> None:
+        fake = getattr(self, "fake_bridge", None)
+
+        if fake is not None:
+            fake.errors.append(traceback.format_exc())
+
+        try:
+            super().handle_error(request, client_address)
+        except Exception:
+            pass
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -580,4 +606,11 @@ def fake_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBridge:
     try:
         yield bridge
     finally:
+        accepting = bridge.thread.is_alive()
         bridge.stop()
+
+        if not accepting:
+            raise RuntimeError(
+                "the fake bridge stopped accepting requests before the test finished: "
+                + (bridge.errors[-1] if bridge.errors else "no handler error was recorded")
+            )

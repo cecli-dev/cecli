@@ -52,8 +52,6 @@ MAX_FRAME_QUEUE = 4
 TAB_POLL_SECONDS = 1.5
 SCROLL_POLL_SECONDS = 0.4
 IDLE_AFTER_SECONDS = 12.0
-IDLE_FRAME_QUALITY = 45
-IDLE_EVERY_NTH_FRAME = 2
 IDLE_ACK_INTERVAL = 0.35
 MAX_DOWNLOADS = 20
 MAX_UPLOAD_FILES = 20
@@ -439,7 +437,10 @@ class _CdpSession:
         return lambda: self._close_callbacks.discard(callback)
 
     async def send(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float = CDP_TIMEOUT
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = CDP_TIMEOUT,
     ) -> dict[str, Any]:
         """Send one CDP command and return its result object."""
 
@@ -578,9 +579,8 @@ class BrowserBridge:
         self._cast_retries = 0
         self._cast_session: _CdpSession | None = None
         self._cast_unsubs: list[Callable[[], None]] = []
-        self._cast_quality = FRAME_QUALITY
-        self._cast_every_nth = 1
         self._cast_idle = False
+        self._cast_paused = False
         self._last_input_at = 0.0
         self._ack_task: asyncio.Task[Any] | None = None
         self._pending_ack_id: Any = None
@@ -686,6 +686,7 @@ class BrowserBridge:
         """Navigate the shared target, normalising bare domains to https."""
 
         target = normalize_url(url)
+        self._touch_activity()
         try:
             session = await self._ensure_session()
             await session.send("Page.navigate", {"url": target})
@@ -707,6 +708,7 @@ class BrowserBridge:
         if not value:
             raise BrowserError("tab id is required", 400)
 
+        self._touch_activity()
         async with self._lock(self._tab_lock, "tab"):
             pages = await self._list_pages()
             page = next(
@@ -740,6 +742,7 @@ class BrowserBridge:
         if not value:
             raise BrowserError("tab id is required", 400)
 
+        self._touch_activity()
         pages = await self._list_pages()
         target = next(
             (item for item in pages if item.get("id") == value and item.get("type") == "page"),
@@ -781,6 +784,7 @@ class BrowserBridge:
     async def new_tab(self, url: str | None = None) -> dict[str, Any]:
         """Open and select a fresh browser tab."""
         target = normalize_url(url) if url else "about:blank"
+        self._touch_activity()
         try:
             page = await asyncio.to_thread(
                 self._http_json,
@@ -839,6 +843,7 @@ class BrowserBridge:
         action = str(name or "").strip().lower()
         if action not in ("back", "forward", "reload", "stop"):
             raise BrowserError(f"unsupported browser action: {name}", 400)
+        self._touch_activity()
         session = await self._ensure_session()
         if action in ("back", "forward"):
             history = await session.send("Page.getNavigationHistory")
@@ -1091,7 +1096,9 @@ class BrowserBridge:
         if self._last_frame is not None:
             queue.put_nowait(self._last_frame)
         self._subscribers.add(queue)
-        if self._browser_running() and not self._cast_running:
+        if self._cast_paused:
+            self._touch_activity()
+        elif self._browser_running() and not self._cast_running:
             self._cast_retries = 0
             self._schedule_cast_start()
         return queue
@@ -1560,7 +1567,10 @@ class BrowserBridge:
         )
         if not granted:
             self._publish_event(
-                {"type": "notice", "message": "Some browser permissions were not granted"}
+                {
+                    "type": "notice",
+                    "message": "Some browser permissions were not granted",
+                }
             )
 
     def _write_upload_files(self, items: list[dict[str, Any]]) -> list[str]:
@@ -1697,10 +1707,12 @@ class BrowserBridge:
             self._last_input_at = 0.0
         if self._cast_idle:
             self._cast_idle = False
-            self._cast_quality = FRAME_QUALITY
-            self._cast_every_nth = 1
             if self._cast_running:
                 self._task(self._restart_cast_for_profile())
+
+        if self._cast_paused and self._subscribers:
+            self._cast_paused = False
+            self._task(self._ensure_screencast())
 
     def _start_idle_poll(self) -> None:
         if self._idle_task is not None and not self._idle_task.done():
@@ -1724,10 +1736,8 @@ class BrowserBridge:
                 if idle == self._cast_idle:
                     continue
                 self._cast_idle = idle
-                self._cast_quality = IDLE_FRAME_QUALITY if idle else FRAME_QUALITY
-                self._cast_every_nth = IDLE_EVERY_NTH_FRAME if idle else 1
-                if self._cast_running:
-                    await self._restart_cast_for_profile()
+                if idle:
+                    await self._pause_screencast()
         except asyncio.CancelledError:
             raise
         finally:
@@ -1746,6 +1756,16 @@ class BrowserBridge:
         await self._stop_screencast(force=True)
         if self._subscribers:
             await self._ensure_screencast()
+
+    async def _pause_screencast(self) -> None:
+        """Stop pushing frames while idle; subscribers keep the last frame."""
+
+        self._cast_paused = True
+        async with self._lock(self._cast_lock, "cast"):
+            if not self._cast_paused:
+                return
+
+            await self._stop_screencast(force=True, paused=True)
 
     @property
     def _download_dir(self) -> Path:
@@ -1768,12 +1788,14 @@ class BrowserBridge:
             self._task(self._restart_screencast_later())
 
     async def _ensure_screencast(self) -> None:
-        if not self._subscribers:
+        if not self._subscribers or self._cast_paused:
             return
         if self._session is None and self._process is None:
             return
 
         async with self._lock(self._cast_lock, "cast"):
+            if not self._subscribers or self._cast_paused:
+                return
             if self._cast_running and self._cast_session and not self._cast_session.closed:
                 return
             session = await self._ensure_session()
@@ -1787,9 +1809,9 @@ class BrowserBridge:
                     "Page.startScreencast",
                     {
                         "format": "jpeg",
-                        "quality": self._cast_quality,
+                        "quality": FRAME_QUALITY,
                         **self._cast_size(),
-                        "everyNthFrame": self._cast_every_nth,
+                        "everyNthFrame": 1,
                     },
                 )
             except BrowserError as err:
@@ -1802,9 +1824,12 @@ class BrowserBridge:
             if not self._subscribers:
                 await self._stop_screencast(force=True)
 
-    async def _stop_screencast(self, force: bool = False) -> None:
+    async def _stop_screencast(self, force: bool = False, paused: bool = False) -> None:
         if not force and self._subscribers:
             return
+        self._cast_paused = paused
+        if not paused:
+            self._cast_idle = False
         self._cast_running = False
         self._drop_ack()
         session = self._cast_session
@@ -1835,7 +1860,10 @@ class BrowserBridge:
         if self._cast_retries >= CAST_RESTART_MAX_RETRIES:
             self._error = "the browser screencast could not be restored"
             return
-        delay = min(CAST_RESTART_MAX_SECONDS, CAST_RESTART_BASE_SECONDS * (2**self._cast_retries))
+        delay = min(
+            CAST_RESTART_MAX_SECONDS,
+            CAST_RESTART_BASE_SECONDS * (2**self._cast_retries),
+        )
         self._cast_retries += 1
         await asyncio.sleep(delay)
         if self._subscribers and not self._cast_running:
@@ -1895,7 +1923,9 @@ class BrowserBridge:
                     break
                 try:
                     await session.send(
-                        "Page.screencastFrameAck", {"sessionId": session_id}, timeout=5.0
+                        "Page.screencastFrameAck",
+                        {"sessionId": session_id},
+                        timeout=5.0,
                     )
                 except BrowserError:
                     break
@@ -1972,7 +2002,7 @@ class BrowserBridge:
                 await asyncio.sleep(SCROLL_POLL_SECONDS)
                 if not self._browser_running():
                     return
-                if not self._subscribers:
+                if not self._subscribers or self._cast_paused:
                     continue
                 await self._refresh_scroll()
         except asyncio.CancelledError:
@@ -2815,7 +2845,13 @@ def _modifier_bits(value: Any) -> int:
 def _button_for_mask(mask: int) -> str:
     """Name the first held button in a DOM/CDP buttons bitmask."""
 
-    for bit, name in ((1, "left"), (2, "right"), (4, "middle"), (8, "back"), (16, "forward")):
+    for bit, name in (
+        (1, "left"),
+        (2, "right"),
+        (4, "middle"),
+        (8, "back"),
+        (16, "forward"),
+    ):
         if mask & bit:
             return name
 

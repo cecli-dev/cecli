@@ -1,16 +1,17 @@
 use std::env;
-use std::io;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 mod bridge_mode;
@@ -70,7 +71,10 @@ fn run_desktop() {
     #[cfg(windows)]
     hide_console_window();
     #[cfg(target_os = "linux")]
-    configure_webkit();
+    {
+        ensure_runtime_dir();
+        configure_webkit();
+    }
 
     let bridge_host = start_bridge_host();
     let bridge_fallback = bridge_host.clone();
@@ -84,24 +88,20 @@ fn run_desktop() {
                 app.manage(host);
             }
 
-            let workspace = resolve_workspace();
-            eprintln!("cecli desktop workspace: {}", workspace.display());
-            let port = resolve_port()?;
             let _ = RESOURCE_DIR.set(app.path().resource_dir().ok());
             let _ = APP_DATA_DIR.set(app.path().app_local_data_dir().ok());
-            let bridge = locate_bridge()?;
-            let mut child = spawn_bridge(&bridge, &workspace, port)?;
 
-            if let Err(err) = wait_for_bridge(&mut child, port, bridge_timeout(&bridge)) {
-                terminate(&mut child);
-                return Err(err.into());
-            }
-
-            if let Err(err) = build_window(app.handle(), port, Arc::clone(&theme_watcher_shutdown))
+            let child = match open_bridge_window(app.handle(), Arc::clone(&theme_watcher_shutdown))
             {
-                terminate(&mut child);
-                return Err(err);
-            }
+                Ok(child) => child,
+                Err(error) => {
+                    if let Some(state) = app.try_state::<BridgeHostState>() {
+                        stop_bridge_host(state.inner());
+                    }
+
+                    fail_startup(error.as_ref())
+                }
+            };
 
             app.manage(BridgeState(Mutex::new(Some(child))));
 
@@ -111,11 +111,11 @@ fn run_desktop() {
     {
         Ok(app) => app,
         Err(err) => {
-            eprintln!("failed to build cecli desktop: {err}");
             if let Some(host) = bridge_fallback.as_ref() {
                 stop_bridge_host(host);
             }
-            std::process::exit(1);
+
+            fail_startup(&err);
         }
     };
 
@@ -136,6 +136,34 @@ fn run_desktop() {
             }
         }
     });
+}
+
+/// Resolve the workspace and the bridge, wait for it, then open the window.
+///
+/// Failures come back to the caller, which reports them instead of vanishing
+/// behind a bare exit code.
+fn open_bridge_window(
+    app: &AppHandle,
+    theme_shutdown: Arc<AtomicBool>,
+) -> Result<Child, Box<dyn std::error::Error>> {
+    let workspace = resolve_workspace();
+    log_startup(&format!("workspace: {}", workspace.display()));
+
+    let port = resolve_port()?;
+    let bridge = locate_bridge()?;
+    let mut child = spawn_bridge(&bridge, &workspace, port)?;
+
+    if let Err(err) = wait_for_bridge(&mut child, port, bridge_timeout(&bridge)) {
+        terminate(&mut child);
+        return Err(err.into());
+    }
+
+    if let Err(err) = build_window(app, port, theme_shutdown) {
+        terminate(&mut child);
+        return Err(err);
+    }
+
+    Ok(child)
 }
 
 /// Reuse a healthy bridge, otherwise serve one on a background thread.
@@ -214,39 +242,174 @@ fn stop_bridge_host(state: &BridgeHostState) {
     }
 }
 
-/// Choose WebKitGTK's rendering path for this session.
+/// Ensure `XDG_RUNTIME_DIR` points to an existing directory before GTK/dconf
+/// or the app-harness bridge initializes.
 ///
-/// Under WSL this defaults to the shared-memory transport
-/// (`WEBKIT_DISABLE_DMABUF_RENDERER=0` with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`).
-/// Setting `CECLI_SOFTWARE_WEBKIT` enables full software rendering (WebKit
-/// software mode + Mesa `llvmpipe`, plus `GDK_BACKEND=x11` on WSL) on any Linux
-/// host. Variables the user already exported are never overwritten.
+/// On WSLg, `/run/user/<uid>` can disappear while `/mnt/wslg/runtime-dir`
+/// remains mounted and writable; preferring it restores both dconf and the
+/// Wayland socket. On other broken Linux sessions, fall back to a private
+/// per-user temp directory.
 #[cfg(target_os = "linux")]
-fn configure_webkit() {
-    let wsl = is_wsl();
+fn ensure_runtime_dir() {
+    if let Some(current) = env::var_os("XDG_RUNTIME_DIR") {
+        if !current.is_empty() && Path::new(&current).is_dir() {
+            return;
+        }
+    }
 
-    if env_flag("CECLI_SOFTWARE_WEBKIT") {
-        set_software_webkit(wsl);
+    if is_wsl() {
+        let wslg = Path::new("/mnt/wslg/runtime-dir");
+        if wslg.is_dir() {
+            env::set_var("XDG_RUNTIME_DIR", wslg);
+            return;
+        }
+    }
+
+    let uid = unsafe { libc::geteuid() };
+    let fallback = env::temp_dir().join(format!("cecli-runtime-{uid}"));
+
+    if ensure_private_dir(&fallback, uid) {
+        env::set_var("XDG_RUNTIME_DIR", &fallback);
         return;
     }
 
-    if wsl {
-        set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
-        set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+    if let Some(home) = env::var_os("HOME").filter(|value| !value.is_empty()) {
+        let private = PathBuf::from(home)
+            .join(".cache")
+            .join("cecli")
+            .join(format!("runtime-{uid}"));
+
+        if ensure_private_dir(&private, uid) {
+            env::set_var("XDG_RUNTIME_DIR", &private);
+        }
     }
 }
 
+/// Choose WebKitGTK's rendering path for this session.
+///
+/// `WEBKIT_DISABLE_DMABUF_RENDERER=1` is deliberately never set: on current
+/// WebKitGTK it leaves the renderer buffer transport empty, which nulls
+/// `AcceleratedBackingStore` and crashes the UI process the first time
+/// accelerated compositing is entered (WebKit bugs 321683 and 324730). The safe
+/// shared-memory knob is `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`.
+///
+/// Policies, in precedence order:
+/// - `CECLI_SOFTWARE_WEBKIT`: full software rendering on any Linux host.
+/// - `CECLI_HARDWARE_WEBKIT`: leave the GPU path alone.
+/// - WSL: software GL plus the shared-memory transport, which keeps Mesa's
+///   D3D12 `/dev/dxg` path out of the window and avoids the watchdog resets
+///   behind the idle black screen.
+/// - Native Linux: the shared-memory transport when the proprietary NVIDIA
+///   module is loaded or a Wayland session runs through XWayland, where the
+///   DMA-BUF renderer is unreliable.
+///
+/// Variables the user already exported are never overwritten.
+#[cfg(target_os = "linux")]
+fn configure_webkit() {
+    if env_flag("CECLI_SOFTWARE_WEBKIT") {
+        set_software_webkit(is_wsl());
+        return;
+    }
+
+    if env_flag("CECLI_HARDWARE_WEBKIT") {
+        return;
+    }
+
+    if is_wsl() {
+        set_shared_memory_webkit();
+        set_env_if_unset("LIBGL_ALWAYS_SOFTWARE", "1");
+        set_env_if_unset("GALLIUM_DRIVER", "llvmpipe");
+        return;
+    }
+
+    let policy = LinuxRenderPolicy::detect();
+
+    if policy.use_shared_memory() {
+        set_shared_memory_webkit();
+    }
+
+    if policy.disable_nvidia_explicit_sync() {
+        set_env_if_unset("__NV_DISABLE_EXPLICIT_SYNC", "1");
+    }
+}
+
+/// Full software rendering: no GPU compositing at all.
 #[cfg(target_os = "linux")]
 fn set_software_webkit(enable_x11: bool) {
-    set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     set_env_if_unset("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-    set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "0");
+    set_shared_memory_webkit();
     set_env_if_unset("LIBGL_ALWAYS_SOFTWARE", "1");
     set_env_if_unset("GALLIUM_DRIVER", "llvmpipe");
 
     if enable_x11 {
         set_env_if_unset("GDK_BACKEND", "x11");
     }
+}
+
+/// Keep accelerated compositing but pass frames through shared memory.
+#[cfg(target_os = "linux")]
+fn set_shared_memory_webkit() {
+    set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+}
+
+/// Which mitigations a native Linux session needs.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LinuxRenderPolicy {
+    nvidia: bool,
+    wayland: bool,
+    x11_backend: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxRenderPolicy {
+    fn detect() -> Self {
+        Self::new(nvidia_loaded(), is_wayland_session(), forces_x11_backend())
+    }
+
+    fn new(nvidia: bool, wayland: bool, x11_backend: bool) -> Self {
+        Self {
+            nvidia,
+            wayland,
+            x11_backend,
+        }
+    }
+
+    /// The DMA-BUF renderer is unreliable on NVIDIA and on rootless XWayland.
+    fn use_shared_memory(self) -> bool {
+        self.nvidia || (self.wayland && self.x11_backend)
+    }
+
+    /// NVIDIA's explicit sync breaks under strict Wayland compositors.
+    fn disable_nvidia_explicit_sync(self) -> bool {
+        self.nvidia && self.wayland && !self.x11_backend
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn nvidia_loaded() -> bool {
+    Path::new("/sys/module/nvidia").is_dir()
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+    env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
+        || env::var("XDG_SESSION_TYPE").is_ok_and(|value| value.eq_ignore_ascii_case("wayland"))
+}
+
+/// True when GDK resolves to X11, that is, a Wayland session via XWayland.
+#[cfg(target_os = "linux")]
+fn forces_x11_backend() -> bool {
+    env::var("GDK_BACKEND")
+        .ok()
+        .and_then(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .find(|entry| !entry.is_empty() && *entry != "*")
+                .map(str::to_ascii_lowercase)
+        })
+        .is_some_and(|first| first == "x11")
 }
 
 /// Set `name` only when the user has not already supplied a value.
@@ -374,14 +537,56 @@ fn uv_binary_name() -> &'static str {
     }
 }
 
-/// Resolve uv only from the app bundle or an explicit override, so development
-/// keeps running the source tree instead of provisioning a released cecli.
+/// uv release that understands every flag the runtime provisioning passes.
+///
+/// `uv venv --managed-python` landed in 0.5.0; older releases reject the call.
+const MIN_UV_VERSION: (u64, u64, u64) = (0, 5, 0);
+
+/// Resolve uv, preferring a qualifying bundled copy and falling back to the
+/// system one in packaged builds.
+///
+/// `CECLI_DESKTOP_UV` wins when it names an existing file so a developer can
+/// pin an exact release.
+fn resolve_uv() -> Option<PathBuf> {
+    if let Some(value) = env::var_os("CECLI_DESKTOP_UV").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(value);
+
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+
+    let bundled = bundled_uv();
+
+    if let Some(path) = bundled.as_ref() {
+        if supports_commands(path) {
+            return Some(path.clone());
+        }
+    }
+
+    // Development follows the checkout: a system uv must not silently switch
+    // npm run dev to a released cecli.
+    if cfg!(debug_assertions) {
+        return bundled;
+    }
+
+    if let Some(path) = system_uv() {
+        if supports_commands(&path) {
+            return Some(path);
+        }
+    }
+
+    bundled
+}
+
+/// True when the uv at `path` reports at least [`MIN_UV_VERSION`].
+fn supports_commands(uv: &Path) -> bool {
+    uv_version(uv).is_some_and(|version| version >= MIN_UV_VERSION)
+}
+
+/// uv shipped with the app: next to the executable or in the resource bundle.
 fn bundled_uv() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Some(value) = env::var_os("CECLI_DESKTOP_UV").filter(|value| !value.is_empty()) {
-        candidates.push(PathBuf::from(value));
-    }
 
     // Debug builds follow the checkout; a uv left in target/ by a bundled build
     // must not silently switch npm run dev to a released cecli.
@@ -397,6 +602,64 @@ fn bundled_uv() -> Option<PathBuf> {
     }
 
     candidates.into_iter().find(|path| path.is_file())
+}
+
+/// uv installed on the machine, used when the bundle is missing or too old.
+fn system_uv() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(path) = env::var_os("PATH") {
+        candidates.extend(env::split_paths(&path).map(|dir| dir.join(uv_binary_name())));
+    }
+
+    if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join(uv_binary_name()),
+        );
+    }
+
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Version reported by `uv --version`, if the binary runs at all.
+fn uv_version(uv: &Path) -> Option<(u64, u64, u64)> {
+    let mut command = Command::new(uv);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+
+    let output = command.output().ok()?;
+
+    parse_uv_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parse the `uv 0.5.11 (hash date)` banner into a comparable triple.
+fn parse_uv_version(banner: &str) -> Option<(u64, u64, u64)> {
+    let token = banner.split_whitespace().find_map(|word| {
+        word.find(|ch: char| ch.is_ascii_digit())
+            .map(|start| &word[start..])
+    })?;
+
+    let mut parts = token.split('.').map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u64>().ok()
+    });
+
+    let major = parts.next()??;
+    let minor = parts.next()??;
+    let patch = parts.next().flatten().unwrap_or(0);
+
+    Some((major, minor, patch))
 }
 
 /// The bundled server.py that a uv-managed runtime executes.
@@ -422,9 +685,9 @@ fn bundled_server() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Find the bridge: a bundled uv plus server.py, then the development script.
+/// Find the bridge: a resolved uv plus server.py, then the development script.
 fn locate_bridge() -> io::Result<Bridge> {
-    if let (Some(uv), Some(script)) = (bundled_uv(), bundled_server()) {
+    if let (Some(uv), Some(script)) = (resolve_uv(), bundled_server()) {
         return Ok(Bridge::Managed { uv, script });
     }
 
@@ -553,7 +816,7 @@ fn configure_bridge(command: &mut Command, workspace: &Path, port: u16, cecli: O
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(bridge_stderr());
 
     // Tell the bridge where the app lives so a shortcut launch that lands in
     // the install folder never opens it as a workspace.
@@ -570,22 +833,12 @@ fn configure_bridge(command: &mut Command, workspace: &Path, port: u16, cecli: O
         command.arg("--cecli").arg(cecli);
     }
 
+    // A dedicated process group lets terminate() signal the whole tree. No
+    // pre_exec hook here: it forces fork() instead of posix_spawn(), and the
+    // fork happens after GTK, WebKit and the bridge-host thread have started,
+    // where a held lock can strand the child before exec.
     #[cfg(unix)]
     command.process_group(0);
-
-    #[cfg(target_os = "linux")]
-    {
-        let parent_pid = std::process::id() as libc::pid_t;
-        unsafe {
-            command.pre_exec(move || {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                if libc::getppid() != parent_pid {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
-        }
-    }
 
     #[cfg(windows)]
     {
@@ -660,7 +913,7 @@ fn ensure_runtime(uv: &Path) -> io::Result<ManagedRuntime> {
         && std::fs::read_to_string(&marker).is_ok_and(|value| value.trim() == spec);
 
     if !ready {
-        provision_runtime(uv, &root, &env_dir, &python, &spec)?;
+        provision_runtime_with_fallback(uv, &root, &env_dir, &python, &spec)?;
     }
 
     Ok(ManagedRuntime { python, cecli })
@@ -705,6 +958,39 @@ fn provision_runtime(
     run_uv(&mut install, "install cecli")?;
 
     std::fs::write(env_dir.join(".cecli-ready"), spec)
+}
+
+/// Provision with the selected uv, retrying once with the system one.
+///
+/// A bundle can be older than the flags we pass, and a truncated or mismatched
+/// uv fails in a way that looks like a broken runtime.
+fn provision_runtime_with_fallback(
+    uv: &Path,
+    root: &Path,
+    env_dir: &Path,
+    python: &Path,
+    spec: &str,
+) -> io::Result<()> {
+    let error = match provision_runtime(uv, root, env_dir, python, spec) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+
+    let Some(system) = system_uv().filter(|candidate| candidate.as_path() != uv) else {
+        return Err(error);
+    };
+
+    if !supports_commands(&system) {
+        return Err(error);
+    }
+
+    log_startup(&format!(
+        "uv at {} failed ({error}); retrying with {}",
+        uv.display(),
+        system.display()
+    ));
+
+    provision_runtime(&system, root, env_dir, python, spec)
 }
 
 /// Keep uv's CPython inside the runtime so deleting it is a complete uninstall.
@@ -792,6 +1078,33 @@ fn venv_cecli(env_dir: &Path) -> PathBuf {
     } else {
         env_dir.join("bin").join("cecli")
     }
+}
+
+/// Create or validate a directory only the current user can access.
+///
+/// A symlink or a foreign-owned directory is rejected so a shared /tmp cannot
+/// redirect the runtime elsewhere.
+#[cfg(target_os = "linux")]
+fn ensure_private_dir(path: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return false;
+    }
+
+    if std::fs::create_dir_all(path).is_err() {
+        return false;
+    }
+
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+
+    if !meta.is_dir() || meta.uid() != uid {
+        return false;
+    }
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).is_ok()
 }
 
 fn sanitize(value: &str) -> String {
@@ -890,7 +1203,13 @@ fn build_window(
         .inner_size(1180.0, 840.0)
         .zoom_hotkeys_enabled(true)
         .min_inner_size(720.0, 520.0)
-        .background_color(webview_background(&theme));
+        .background_color(webview_background(&theme))
+        // Voice capture is normally done by the Python bridge, but allow the
+        // webview microphone so a future client-side recorder works too.
+        .on_permission_request(|_webview, kind| match kind {
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        });
 
     let window_icon = app
         .default_window_icon()
@@ -907,6 +1226,22 @@ fn build_window(
     }
 
     let window = builder.build()?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+
+        // WebKitGTK disables media streams by default, which makes
+        // navigator.mediaDevices.getUserMedia fail even after the permission
+        // request is allowed. Enable capture on the underlying GTK webview.
+        window.with_webview(|webview| {
+            let view = webview.inner();
+            if let Some(settings) = view.settings() {
+                settings.set_enable_media_stream(true);
+                settings.set_enable_webrtc(true);
+            }
+        })?;
+    }
     set_window_theme(&window, &theme);
     spawn_theme_watcher(window.clone(), theme.clone(), shutdown);
 
@@ -1063,6 +1398,115 @@ fn force_kill(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Append a startup diagnostic to stderr and to the desktop log.
+///
+/// Menu and desktop-entry launches have no terminal, so the log is the only
+/// record of why a window never appeared.
+fn log_startup(message: &str) {
+    let line = format!("[{}] {message}", unix_seconds());
+    eprintln!("{line}");
+
+    let Some(mut file) = startup_log_file() else {
+        return;
+    };
+
+    let _ = writeln!(file, "{line}");
+}
+
+/// Log a fatal startup error, tell the user, then exit.
+fn fail_startup(error: &(dyn std::error::Error + 'static)) -> ! {
+    let location = startup_log_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "<unavailable>".to_string());
+
+    log_startup(&format!("desktop failed to start: {error}"));
+    log_startup(&format!("diagnostics: {location}"));
+    show_startup_error(&format!(
+        "cecli could not start.\n\n{error}\n\nDetails: {location}"
+    ));
+
+    std::process::exit(1);
+}
+
+/// Startup log inside the app data directory, with a home fallback for failures
+/// that happen before Tauri resolves its paths.
+fn startup_log_path() -> Option<PathBuf> {
+    if let Some(dir) = APP_DATA_DIR.get().cloned().flatten() {
+        return Some(dir.join("logs").join("desktop.log"));
+    }
+
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
+
+    Some(
+        PathBuf::from(home)
+            .join(".cecli")
+            .join("desktop-startup.log"),
+    )
+}
+
+/// Open the startup log for appending, creating its directory on demand.
+fn startup_log_file() -> Option<std::fs::File> {
+    let path = startup_log_path()?;
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+/// Where the bridge child writes stderr.
+///
+/// Release builds append to the startup log so a menu launch keeps the Python
+/// traceback; development keeps the terminal.
+fn bridge_stderr() -> Stdio {
+    if cfg!(debug_assertions) {
+        return Stdio::inherit();
+    }
+
+    startup_log_file()
+        .map(Stdio::from)
+        .unwrap_or_else(Stdio::inherit)
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Block the user with a native dialog; silent exits read as crashes.
+#[cfg(target_os = "linux")]
+#[allow(deprecated)]
+fn show_startup_error(message: &str) {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return;
+    }
+
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Close,
+        message,
+    );
+
+    dialog.set_title("cecli");
+    dialog.run();
+    dialog.close();
+}
+
+/// Other targets keep the log-only path; the shell has no portable dialog.
+#[cfg(not(target_os = "linux"))]
+fn show_startup_error(_message: &str) {}
+
 /// Match the first paint to the persisted theme, then to the system scheme.
 fn initial_theme() -> String {
     if let Some(stored) = stored_theme() {
@@ -1171,6 +1615,7 @@ fn env_flag(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     #[test]
     fn prepend_to_path_puts_runtime_bin_first() {
@@ -1200,5 +1645,119 @@ mod tests {
             .expect("PYTHONIOENCODING should be set");
 
         assert_eq!(encoding, "utf-8");
+    }
+
+    #[test]
+    fn parse_uv_version_reads_the_banner() {
+        assert_eq!(
+            parse_uv_version("uv 0.5.11 (f7a1b2c 2024-11-20)"),
+            Some((0, 5, 11))
+        );
+        assert_eq!(parse_uv_version("uv0.10.2"), Some((0, 10, 2)));
+        assert_eq!(parse_uv_version("uv 1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_uv_version("uv 0.5.0-rc1"), Some((0, 5, 0)));
+        assert_eq!(parse_uv_version("no version here"), None);
+    }
+
+    #[test]
+    fn locate_bridge_uses_the_resolved_uv() {
+        let dir = std::env::temp_dir().join(format!("cecli-locate-{}", std::process::id()));
+        let uv = dir.join("uv");
+        let server = dir.join("server.py");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(&server, "").expect("write server.py");
+        std::fs::write(&uv, "").expect("write uv");
+
+        let _env_lock = ENV_LOCK.lock().expect("env lock");
+        let _uv_env = EnvVarGuard::capture("CECLI_DESKTOP_UV");
+        let _server_env = EnvVarGuard::capture("CECLI_DESKTOP_SERVER");
+        env::set_var("CECLI_DESKTOP_UV", &uv);
+        env::set_var("CECLI_DESKTOP_SERVER", &server);
+
+        let bridge = locate_bridge().expect("locate bridge");
+
+        match bridge {
+            Bridge::Managed {
+                uv: resolved,
+                script,
+            } => {
+                assert_eq!(resolved, uv);
+                assert_eq!(script, server);
+            }
+            Bridge::Script(script) => panic!("expected a managed bridge, found {script:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn minimum_uv_version_compares_semantically() {
+        assert!((0, 5, 0) >= MIN_UV_VERSION);
+        assert!((0, 10, 1) >= MIN_UV_VERSION);
+        assert!((1, 0, 0) >= MIN_UV_VERSION);
+        assert!((0, 4, 9) < MIN_UV_VERSION);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nvidia_machines_use_the_shared_memory_renderer() {
+        let policy = LinuxRenderPolicy::new(true, false, false);
+
+        assert!(policy.use_shared_memory());
+        assert!(!policy.disable_nvidia_explicit_sync());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xwayland_sessions_use_the_shared_memory_renderer() {
+        let policy = LinuxRenderPolicy::new(false, true, true);
+
+        assert!(policy.use_shared_memory());
+        assert!(!policy.disable_nvidia_explicit_sync());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_wayland_nvidia_disables_explicit_sync() {
+        let policy = LinuxRenderPolicy::new(true, true, false);
+
+        assert!(policy.use_shared_memory());
+        assert!(policy.disable_nvidia_explicit_sync());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ordinary_x11_sessions_keep_the_dma_buf_renderer() {
+        let policy = LinuxRenderPolicy::new(false, false, false);
+
+        assert!(!policy.use_shared_memory());
+        assert!(!policy.disable_nvidia_explicit_sync());
+    }
+
+    /// Serialize tests that mutate process-wide environment variables.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Restore an environment variable when a test finishes, even on panic.
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn capture(key: &'static str) -> Self {
+            Self {
+                key,
+                previous: env::var_os(key),
+            }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => env::set_var(self.key, value),
+                None => env::remove_var(self.key),
+            }
+        }
     }
 }

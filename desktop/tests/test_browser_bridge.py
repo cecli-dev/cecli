@@ -61,7 +61,13 @@ class UrlTests(unittest.TestCase):
         self.assertEqual(normalize_url("127.0.0.1:9000"), "http://127.0.0.1:9000")
 
     def test_rejects_empty_and_unsupported(self) -> None:
-        for value in ("", "   ", "javascript:alert(1)", "ftp://example.com", "not a url"):
+        for value in (
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "ftp://example.com",
+            "not a url",
+        ):
             with self.assertRaises(BrowserError) as caught:
                 normalize_url(value)
             self.assertEqual(caught.exception.status, 400)
@@ -239,7 +245,10 @@ class WindowModeTests(unittest.TestCase):
     def test_custom_browser_stays_offscreen(self) -> None:
         with mock.patch.dict(
             os.environ,
-            {"CECLI_BROWSER_WINDOW_MODE": "", "CECLI_BROWSER_BIN": "/opt/custom/chrome"},
+            {
+                "CECLI_BROWSER_WINDOW_MODE": "",
+                "CECLI_BROWSER_BIN": "/opt/custom/chrome",
+            },
         ):
             with mock.patch.object(browser_bridge, "_is_wsl", return_value=True):
                 self.assertEqual(_resolve_window_mode(), "offscreen")
@@ -465,6 +474,14 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(bridge._last_frame)
 
+    async def test_stop_screencast_resets_idle(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_idle = True
+
+        await bridge._stop_screencast(force=True)
+
+        self.assertFalse(bridge._cast_idle)
+
     async def test_unsubscribe_drains_buffered_frames(self) -> None:
         bridge = BrowserBridge()
         queue = bridge.subscribe()
@@ -567,6 +584,32 @@ class TabTests(unittest.IsolatedAsyncioTestCase):
         bridge._http_text.assert_called_once_with("/json/close/drop", "GET")
         self.assertEqual(bridge._target_id, "keep")
 
+    async def test_open_wakes_a_paused_screencast(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_paused = True
+        bridge._cast_idle = True
+        bridge._subscribers.add(asyncio.Queue())
+        session = mock.Mock()
+        session.closed = False
+        session.send = mock.AsyncMock(return_value={})
+
+        with (
+            mock.patch.object(bridge, "_ensure_session", new=mock.AsyncMock(return_value=session)),
+            mock.patch.object(bridge, "_ensure_screencast", new=mock.AsyncMock()),
+            mock.patch.object(bridge, "_refresh_meta", new=mock.AsyncMock()),
+            mock.patch.object(bridge, "_refresh_tabs", new=mock.AsyncMock()),
+            mock.patch(
+                "cecli.helpers.desktop.browser_bridge.asyncio.sleep",
+                new=mock.AsyncMock(),
+            ),
+        ):
+            await bridge.open("example.com")
+            for task in list(bridge._tasks):
+                await task
+
+        self.assertFalse(bridge._cast_paused)
+        self.assertFalse(bridge._cast_idle)
+
     async def test_refresh_scroll_publishes_boundaries(self) -> None:
         bridge = BrowserBridge()
         session = mock.Mock()
@@ -608,6 +651,60 @@ class TabTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(bridge._idle_task, return_exceptions=True)
 
 
+class IdleCastTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pause_screencast_keeps_the_last_frame(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_running = True
+        bridge._subscribers.add(asyncio.Queue())
+        bridge._last_frame = {"type": "frame", "data": "ZmFrZQ==", "meta": {}}
+
+        await bridge._pause_screencast()
+
+        self.assertTrue(bridge._cast_paused)
+        self.assertFalse(bridge._cast_running)
+        self.assertIsNotNone(bridge._last_frame)
+
+    async def test_paused_screencast_does_not_restart(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_paused = True
+        bridge._subscribers.add(asyncio.Queue())
+
+        with mock.patch.object(bridge, "_ensure_session", new=mock.AsyncMock()) as ensure:
+            await bridge._ensure_screencast()
+
+        ensure.assert_not_called()
+        self.assertFalse(bridge._cast_running)
+
+    async def test_touch_activity_resumes_a_paused_cast(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_paused = True
+        bridge._cast_idle = True
+        bridge._subscribers.add(asyncio.Queue())
+
+        with mock.patch.object(bridge, "_ensure_screencast", new=mock.AsyncMock()) as ensure:
+            bridge._touch_activity()
+            tasks = list(bridge._tasks)
+            self.assertEqual(len(tasks), 1)
+            await tasks[0]
+
+        self.assertFalse(bridge._cast_paused)
+        ensure.assert_awaited()
+
+    async def test_ensure_screencast_skips_before_locking_when_paused(self) -> None:
+        bridge = BrowserBridge()
+        bridge._cast_paused = True
+        bridge._subscribers.add(asyncio.Queue())
+
+        with (
+            mock.patch.object(bridge, "_lock") as lock,
+            mock.patch.object(bridge, "_ensure_session", new=mock.AsyncMock()) as ensure,
+        ):
+            await bridge._ensure_screencast()
+
+        lock.assert_not_called()
+        ensure.assert_not_called()
+
+
 class CdpSessionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.fake = FakeCdpServer()
@@ -630,7 +727,8 @@ class CdpSessionTests(unittest.IsolatedAsyncioTestCase):
             lambda params: (received.append(params), frame_event.set()),
         )
         await self.session.send(
-            "Page.startScreencast", {"format": "jpeg", "quality": 70, "everyNthFrame": 1}
+            "Page.startScreencast",
+            {"format": "jpeg", "quality": 70, "everyNthFrame": 1},
         )
         await asyncio.wait_for(frame_event.wait(), 2.0)
         self.assertEqual(received[0]["data"], "ZmFrZQ==")
@@ -1004,7 +1102,10 @@ class BrowserEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue.get_nowait(), {"type": "cursor", "cursor": "pointer"})
 
         bridge._on_binding_called(
-            {"name": "cecliClipboard", "payload": json.dumps({"action": "copy", "text": "hi"})}
+            {
+                "name": "cecliClipboard",
+                "payload": json.dumps({"action": "copy", "text": "hi"}),
+            }
         )
         self.assertEqual(queue.get_nowait(), {"type": "clipboard", "action": "copy", "text": "hi"})
 
@@ -1056,7 +1157,11 @@ class BrowserWsWriterTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(app._browser_ws_writer(queue, writer))
 
         await queue.put(
-            {"type": "frame", "data": base64.b64encode(b"jpeg").decode(), "meta": {"w": 2}}
+            {
+                "type": "frame",
+                "data": base64.b64encode(b"jpeg").decode(),
+                "meta": {"w": 2},
+            }
         )
         await queue.put({"type": "state", "state": {"running": True}})
 
@@ -1115,7 +1220,9 @@ class X11CacheTests(unittest.TestCase):
             browser_bridge._X11_LIBRARY = None
             browser_bridge._X11_LOOKED_UP = False
             with mock.patch.object(
-                ctypes.util, "find_library", side_effect=lambda name: calls.append(name) or None
+                ctypes.util,
+                "find_library",
+                side_effect=lambda name: calls.append(name) or None,
             ):
                 with mock.patch.dict(os.environ, {"DISPLAY": ":0"}):
                     self.assertIsNone(browser_bridge._load_x11())

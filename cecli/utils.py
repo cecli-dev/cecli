@@ -13,6 +13,35 @@ from pathlib import Path
 from cecli.dump import dump  # noqa: F401
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".webp", ".pdf"}
+AUDIO_EXTENSIONS = {
+    ".wav",
+    ".mp3",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".opus",
+    ".flac",
+    ".aiff",
+    ".aif",
+    ".amr",
+    ".wma",
+    ".pcm",
+}
+VIDEO_EXTENSIONS = {
+    ".mp4",
+    ".m4v",
+    ".mov",
+    ".webm",
+    ".avi",
+    ".mkv",
+    ".flv",
+    ".wmv",
+    ".mpeg",
+    ".mpg",
+    ".3gp",
+    ".ogv",
+}
+DOCUMENT_EXTENSIONS = {".pdf"}
 
 
 def expand_glob_patterns(patterns):
@@ -170,6 +199,49 @@ def is_image_file(file_name):
     """
     file_name = str(file_name)  # Convert file_name to string
     return any(file_name.endswith(ext) for ext in IMAGE_EXTENSIONS)
+
+
+def classify_media_file(file_name):
+    """Return the canonical media kind for a path, or None for text files.
+
+    ``.pdf`` stays in :data:`IMAGE_EXTENSIONS` for legacy ``is_image_file``
+    callers, but is classified as a ``file`` input here.
+    """
+    extension = os.path.splitext(str(file_name).lower())[1]
+
+    if extension in DOCUMENT_EXTENSIONS:
+        return "file"
+
+    if extension in IMAGE_EXTENSIONS:
+        return "image"
+
+    if extension in AUDIO_EXTENSIONS:
+        return "audio"
+
+    if extension in VIDEO_EXTENSIONS:
+        return "video"
+
+    return None
+
+
+def is_audio_file(file_name):
+    """Check whether a path has a supported audio extension."""
+    return classify_media_file(file_name) == "audio"
+
+
+def is_video_file(file_name):
+    """Check whether a path has a supported video extension."""
+    return classify_media_file(file_name) == "video"
+
+
+def is_document_file(file_name):
+    """Check whether a path is a document input (currently PDF)."""
+    return classify_media_file(file_name) == "file"
+
+
+def is_media_file(file_name):
+    """Check whether a path is any non-text media input."""
+    return classify_media_file(file_name) is not None
 
 
 def safe_abs_path(res):

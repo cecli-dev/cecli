@@ -1,9 +1,9 @@
 import { LitElement, html, nothing } from 'lit';
 
-import { PLUS_ICON, SEND_ICON, STOP_ICON } from '../core/constants.js';
+import { MIC_ICON, PLUS_ICON, SEND_ICON, STOP_ICON } from '../core/constants.js';
 import { binding_label, matches_key_binding } from '../core/key-bindings.js';
-import { get_prompt_history, paste_clipboard } from '../core/api.js';
-import { context_path, group_context_files } from '../core/format.js';
+import { get_prompt_history, paste_clipboard, start_voice, stop_voice } from '../core/api.js';
+import { context_path, group_context_files, voice_span } from '../core/format.js';
 import { push_toast } from '../core/notices.js';
 import { session } from '../core/session.js';
 import { StoreController, selectors, store } from '../core/store.js';
@@ -18,6 +18,11 @@ export class ComposerBar extends LitElement {
     this._pasting = false;
     this._sending = false;
     this._applied_revision = 0;
+    this._applied_voice_revision = 0;
+    this._voice_pending = false;
+    this._voice_range = null;
+    this._voice_last_text = '';
+    this._voice_discard = false;
     this._completions = [];
     this._completion_descriptions = {};
     this._completion_index = 0;
@@ -52,6 +57,7 @@ export class ComposerBar extends LitElement {
     this._scroll_active_completion();
     const state = this._store.state;
     this._sync_prompt_history(state.bridge_id);
+    this._apply_voice(state);
     if (state.draft_revision === this._applied_revision) return;
 
     this._applied_revision = state.draft_revision;
@@ -78,6 +84,24 @@ export class ComposerBar extends LitElement {
     const submit_label = binding_label(bindings, 'submit');
     const newline_label = binding_label(bindings, 'newline');
     const stop_label = binding_label(bindings, 'stop');
+    const voice = state.voice || {};
+    const voice_active = Boolean(voice.active);
+    const voice_label = binding_label(bindings, 'voice') || 'Ctrl+R';
+    const voice_phase = voice.phase || 'idle';
+    const voice_recording = voice_active && (voice_phase === 'recording' || voice_phase === 'partial');
+    const voice_hint =
+      voice.message ||
+      (voice_phase === 'preparing'
+        ? 'Preparing voice model'
+        : voice_phase === 'transcribing'
+          ? 'Transcribing'
+          : 'Recording');
+    const hint =
+      voice_recording
+        ? `${voice_label} to stop recording`
+        : busy
+          ? `${submit_label} to steer · ${newline_label} for newline · ↑ for history · ${voice_label} to record · ${stop_label} to stop`
+          : `${submit_label} to send · ${newline_label} for newline · ↑ for history · ${voice_label} to record · ${stop_label} to stop`;
     const disabled = show_stop
       ? false
       : this._sending || state.status !== 'ready' || !this._has_text;
@@ -110,21 +134,40 @@ export class ComposerBar extends LitElement {
                 : nothing}</button>
               ${this._render_context_popover(context_files)}
             </div>
-            <button
-              class="send-btn"
-              type="button"
-              data-mode=${show_stop ? 'stop' : 'send'}
-              aria-label=${show_stop ? 'Stop this turn' : 'Send message'}
-              ?disabled=${disabled}
-              @click=${this._on_send_click}
-            >${show_stop ? STOP_ICON : SEND_ICON}</button>
+            <div class="composer-send-group">
+              <button
+                class="add-btn voice-btn"
+                type="button"
+                data-recording=${voice_active ? 'true' : 'false'}
+                aria-label=${voice_active ? 'Stop voice recording' : `Record voice (${voice_label})`}
+                title=${voice_active ? 'Stop voice recording' : `Record voice (${voice_label})`}
+                ?disabled=${this._voice_pending || state.status !== 'ready'}
+                @click=${this._toggle_voice}
+              >${MIC_ICON}</button>
+              <button
+                class="send-btn"
+                type="button"
+                data-mode=${show_stop ? 'stop' : 'send'}
+                aria-label=${show_stop ? 'Stop this turn' : 'Send message'}
+                ?disabled=${disabled}
+                @click=${this._on_send_click}
+              >${show_stop ? STOP_ICON : SEND_ICON}</button>
+            </div>
           </div>
         </div>
         <div class="composer-meta">
-          <span class="hint">${busy
-            ? `${submit_label} to steer · ${newline_label} for newline · ↑ for history · ${stop_label} to stop`
-            : `${submit_label} to send · ${newline_label} for newline · ↑ for history · ${stop_label} to stop`}</span>
+          <span class="hint">${hint}</span>
           <div class="composer-state">
+            ${voice_active
+              ? html`<span
+                  class="turn-status voice-status"
+                  data-state=${voice_recording ? 'running' : 'idle'}
+                  data-kind="message"
+                >
+                  <span class="turn-dot" aria-hidden="true"></span>
+                  <span>${voice_hint}</span>
+                </span>`
+              : nothing}
             <button
               class="retry-btn"
               type="button"
@@ -288,6 +331,12 @@ export class ComposerBar extends LitElement {
     const text = textarea.value.trim();
     if (!text) return;
 
+    if (this._voice_active()) {
+      this._voice_discard = true;
+      this._voice_range = null;
+      stop_voice(this._store.state.bridge_id).catch(() => {});
+    }
+
     this._sending = true;
     this.requestUpdate();
 
@@ -338,6 +387,15 @@ export class ComposerBar extends LitElement {
 
       event.preventDefault();
       this._paste_clipboard();
+      return;
+    }
+
+    if (matches_key_binding(bindings, 'voice', event)) {
+      const editable = event.target?.closest?.('input, textarea, [contenteditable="true"]');
+      if (editable && editable !== this._textarea()) return;
+
+      event.preventDefault();
+      this._toggle_voice();
       return;
     }
 
@@ -617,6 +675,92 @@ export class ComposerBar extends LitElement {
     const { selectionStart, selectionEnd, value } = textarea;
     return selectionStart === value.length && selectionEnd === value.length;
   }
+
+  _voice_active() {
+    return Boolean(this._store.state.voice?.active);
+  }
+
+  async _toggle_voice() {
+    if (this._voice_pending) return;
+    const state = this._store.state;
+    if (state.status !== 'ready') return;
+
+    this._voice_pending = true;
+    this.requestUpdate();
+    const active = this._voice_active();
+
+    if (!active) {
+      this._voice_discard = false;
+      const textarea = this._textarea();
+      if (textarea) this._anchor_voice(textarea);
+    }
+
+    try {
+      await (active ? stop_voice(state.bridge_id) : start_voice(state.bridge_id));
+    } catch (error) {
+      this._voice_range = null;
+      this._voice_discard = false;
+      push_toast(store, error.message, 'error');
+    } finally {
+      this._voice_pending = false;
+      this.requestUpdate();
+    }
+  }
+
+  _apply_voice(state) {
+    const voice = state.voice || {};
+    if (voice.revision === this._applied_voice_revision) return;
+    this._applied_voice_revision = voice.revision;
+
+    const phase = voice.phase || 'idle';
+    if (this._voice_discard) {
+      if (['final', 'cancelled', 'error', 'idle'].includes(phase)) this._voice_discard = false;
+      return;
+    }
+
+    if (phase === 'cancelled' || phase === 'error' || phase === 'idle') {
+      this._voice_range = null;
+    }
+
+    if (phase !== 'partial' && phase !== 'final') return;
+
+    const text = String(voice.partial ?? '');
+
+    // An empty final means nothing was transcribed; keep any text already streamed in.
+    if (phase === 'final' && !text.trim()) {
+      this._voice_range = null;
+      return;
+    }
+
+    const textarea = this._textarea();
+    if (!textarea) return;
+
+    let range = this._voice_range;
+    if (!range) {
+      this._anchor_voice(textarea);
+      range = this._voice_range;
+    }
+
+    range = voice_span(textarea.value, range, this._voice_last_text);
+    this._voice_range = range;
+    textarea.setRangeText(text, range.start, range.end, 'end');
+    range.end = range.start + text.length;
+    this._voice_last_text = text;
+    this._on_input();
+
+    if (phase === 'final') {
+      this._voice_range = null;
+      textarea.focus();
+    }
+  }
+
+  _anchor_voice(textarea) {
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? start;
+    this._voice_range = { start, end };
+    this._voice_last_text = textarea.value.slice(start, end);
+  }
+
 
   _scroll_caret_into_view(textarea) {
     const caret = textarea.selectionEnd ?? textarea.value.length;

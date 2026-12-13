@@ -1095,6 +1095,8 @@ class AppClient:
             },
         )
 
+        stalled = f"the bridge did not answer in time: {method} {path}"
+
         try:
             with _url_opener().open(request, timeout=self.timeout_ms / 1000.0) as response:
                 return response.read()
@@ -1102,11 +1104,11 @@ class AppClient:
             raise _http_error(exc) from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                raise AppHarnessError("uncertain", "the bridge did not answer in time") from exc
+                raise AppHarnessError("uncertain", stalled) from exc
 
             raise BridgeUnavailable(f"cannot reach the bridge: {exc.reason}") from exc
         except (TimeoutError, socket.timeout) as exc:
-            raise AppHarnessError("uncertain", "the bridge did not answer in time") from exc
+            raise AppHarnessError("uncertain", stalled) from exc
         except OSError as exc:
             raise BridgeUnavailable(f"cannot reach the bridge: {exc}") from exc
 

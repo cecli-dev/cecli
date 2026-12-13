@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+from ..media import MediaRef, media_emit, media_fallback_text
 from ..runtime import VERIFY_SSL, make_client
 from ..types import (
     Choice,
@@ -558,7 +559,7 @@ def _responses_user_content(content: List[Dict[str, Any]]) -> List[Dict[str, Any
     """Translate OpenAI-style user content parts into responses-API content parts.
 
     - ``text`` parts become ``{"type": "input_text", ...}``
-    - ``image_url`` parts become ``{"type": "input_image", "image_url": <url>}``
+    - canonical media parts are delegated to ``_RESPONSES_MEDIA_EMITTERS``
     - anything else is JSON-serialized into an ``input_text`` part (never dropped)
     """
     out: List[Dict[str, Any]] = []
@@ -574,18 +575,73 @@ def _responses_user_content(content: List[Dict[str, Any]]) -> List[Dict[str, Any
 
             continue
 
-        if part.get("type") == "image_url":
-            image_url = part.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else None
+        emitted = media_emit(part, _RESPONSES_MEDIA_EMITTERS)
 
-            if isinstance(url, str):
-                out.append({"type": "input_image", "image_url": url})
+        if emitted is not None:
+            out.extend(emitted)
 
-                continue
+            continue
 
-        out.append({"type": "input_text", "text": json.dumps(part)})
+        placeholder = media_fallback_text(part)
+        out.append({"type": "input_text", "text": placeholder or json.dumps(part)})
 
     return out
+
+
+_RESPONSES_MEDIA_EMITTERS = {
+    "image": lambda ref: _responses_image(ref),
+    "audio": lambda ref: _responses_audio(ref),
+    "file": lambda ref: _responses_file(ref),
+}
+
+
+def _responses_image(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit ``input_image``; legacy PDF-as-image parts go to ``input_file``."""
+    if _is_document_ref(ref):
+        return _responses_file(ref)
+
+    if not (ref.is_data_url or ref.is_remote_uri):
+        return None
+
+    item: Dict[str, Any] = {"type": "input_image", "image_url": ref.url}
+
+    if ref.detail:
+        item["detail"] = ref.detail
+
+    return [item]
+
+
+def _responses_audio(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Decline audio: Responses message content only accepts text/image/file.
+
+    See ``.cecli/plans/multi-modal/02-responses.md``. Audio must go through the
+    transcription/Audio API instead, so the caller falls back to a text part.
+    """
+    return None
+
+
+def _responses_file(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit an ``input_file`` item from an inline data URL or a remote file URL."""
+    item: Dict[str, Any] = {"type": "input_file"}
+
+    if ref.is_data_url:
+        item["filename"] = ref.filename or "document"
+        item["file_data"] = ref.url
+    elif ref.is_remote_uri:
+        item["file_url"] = ref.url
+    elif ref.file_id:
+        item["file_id"] = ref.file_id
+    else:
+        return None
+
+    return [item]
+
+
+def _is_document_ref(ref: MediaRef) -> bool:
+    """Whether a media ref carries a PDF/document payload."""
+    return (ref.mime_type or "").split(";", 1)[0].lower() == "application/pdf" or (
+        ref.format or ""
+    ).lower() in {"pdf", "doc", "docx", "csv", "xls", "xlsx", "txt", "md", "html"}
 
 
 __all__ = [

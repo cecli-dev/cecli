@@ -14,6 +14,7 @@ import json
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..formatters import format_thinking
+from ..media import MediaRef, media_emit, media_fallback_text
 from ..runtime import VERIFY_SSL, make_client
 from ..types import (
     Choice,
@@ -29,7 +30,7 @@ from ..types import (
     Usage,
     parts_message_to_message,
 )
-from ..utils import split_data_url, sse_json_lines, system_prompt
+from ..utils import sse_json_lines, system_prompt
 
 DEFAULT_TIMEOUT = 120.0
 
@@ -604,7 +605,7 @@ def _anthropic_user_blocks(content: List[Dict[str, Any]]) -> List[Dict[str, Any]
     """Translate OpenAI-style user content parts into Anthropic content blocks.
 
     - ``text`` parts become ``{"type": "text", ...}``
-    - ``image_url`` base64 data URLs become ``{"type": "image", "source": {base64}}``
+    - media parts are delegated to ``_ANTHROPIC_MEDIA_EMITTERS``
     - anything else is JSON-serialized into a text block (never dropped)
     """
     blocks: List[Dict[str, Any]] = []
@@ -620,25 +621,63 @@ def _anthropic_user_blocks(content: List[Dict[str, Any]]) -> List[Dict[str, Any]
 
             continue
 
-        if part.get("type") == "image_url":
-            image_url = part.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else None
-            parsed = split_data_url(url)
+        emitted = media_emit(part, _ANTHROPIC_MEDIA_EMITTERS)
 
-            if parsed:
-                mime, data = parsed
-                blocks.append(
-                    {
-                        "type": "image",
-                        "source": {"type": "base64", "media_type": mime, "data": data},
-                    }
-                )
+        if emitted is not None:
+            blocks.extend(emitted)
 
-                continue
+            continue
 
-        blocks.append({"type": "text", "text": json.dumps(part)})
+        placeholder = media_fallback_text(part)
+        blocks.append({"type": "text", "text": placeholder or json.dumps(part)})
 
     return blocks
+
+
+_ANTHROPIC_MEDIA_EMITTERS = {
+    "image": lambda ref: _anthropic_image(ref),
+    "file": lambda ref: _anthropic_document(ref),
+}
+
+
+def _anthropic_image(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit an Anthropic image block; legacy PDF-as-image becomes a document."""
+    if (ref.mime_type or "").split(";", 1)[0].lower() == "application/pdf":
+        return _anthropic_document(ref)
+
+    if not ref.is_data_url or not ref.data:
+        return None
+
+    return [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": ref.mime_type or "image/png",
+                "data": ref.data,
+            },
+        }
+    ]
+
+
+def _anthropic_document(ref: MediaRef) -> Optional[List[Dict[str, Any]]]:
+    """Emit an Anthropic document block for PDFs and other files."""
+    if ref.is_data_url and ref.data:
+        return [
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": ref.mime_type or "application/pdf",
+                    "data": ref.data,
+                },
+            }
+        ]
+
+    if ref.url.startswith(("http://", "https://")):
+        return [{"type": "document", "source": {"type": "url", "url": ref.url}}]
+
+    return None
 
 
 def _coalesce_anthropic_messages(wire_messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

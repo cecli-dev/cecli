@@ -46,7 +46,7 @@ from cecli.signals import ReloadProgramSignal, SwitchCoderSignal
 from .dump import dump  # noqa: F401
 from .editor import pipe_editor
 from .interruptible_input import InterruptibleInput
-from .utils import is_image_file, run_fzf
+from .utils import is_media_file, run_fzf
 from .waiting import Spinner
 
 # Constants
@@ -726,7 +726,7 @@ class InputOutput:
             return
 
     def read_text(self, filename, silent=False):
-        if is_image_file(filename):
+        if is_media_file(filename):
             return self.read_image(filename)
 
         try:

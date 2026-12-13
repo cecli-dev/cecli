@@ -63,6 +63,12 @@ export class CliTerminalView extends LitElement {
 
     this._cancel_timer(session);
     this._ensure_open(session);
+
+    const convert_eol = this._pipe_backend();
+    if (session.terminal && session.terminal.options.convertEol !== convert_eol) {
+      session.terminal.options.convertEol = convert_eol;
+    }
+
     this._fit_soon(session);
   }
 
@@ -155,8 +161,7 @@ export class CliTerminalView extends LitElement {
    * Echo keystrokes locally for the line-oriented pipe backend.
    *
    * ``cmd /Q`` keeps the pipe shell from echoing keystrokes, so without this
-   * the user types blindly until the command output arrives. Newlines use
-   * ``\n`` because xterm is configured with ``convertEol``.
+   * the user types blindly until the command output arrives.
    */
   _echo_local(session, data) {
     const terminal = session?.terminal;
@@ -165,9 +170,9 @@ export class CliTerminalView extends LitElement {
     let out = '';
     for (const char of data) {
       const code = char.codePointAt(0);
-      if (char === '\r' || char === '\n') out += '\n';
+      if (char === '\r' || char === '\n') out += '\r\n';
       else if (code === 0x7f || code === 0x08) out += '\b \b';
-      else if (code === 0x03) out += '^C\n';
+      else if (code === 0x03) out += '^C\r\n';
       else if (code === 0x1b) break; // Escape sequences (arrows, etc.) are not echoed.
       else if (code >= 0x20) out += char;
     }
@@ -213,7 +218,7 @@ export class CliTerminalView extends LitElement {
 
   _mount(session) {
     const terminal = new Terminal({
-      convertEol: true,
+      convertEol: this._pipe_backend(),
       cursorBlink: true,
       disableStdin: false,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',

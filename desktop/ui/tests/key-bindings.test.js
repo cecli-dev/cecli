@@ -74,3 +74,16 @@ test('labels match the TUI key names', () => {
   assert.equal(binding_label({ submit: 'ctrl+j' }, 'submit'), 'Shift+Enter');
   assert.equal(binding_label(bindings, 'stop'), 'Escape');
 });
+
+
+test('voice binding defaults to ctrl+r and follows config', () => {
+  const defaults = normalize_key_bindings({});
+  assert.equal(matches_key_binding(defaults, 'voice', key_event('r', { ctrl: true })), true);
+
+  const custom = normalize_key_bindings({ voice: 'ctrl+shift+v' });
+  assert.equal(matches_key_binding(custom, 'voice', key_event('r', { ctrl: true })), false);
+  assert.equal(
+    matches_key_binding(custom, 'voice', key_event('v', { ctrl: true, shift: true })),
+    true,
+  );
+});
