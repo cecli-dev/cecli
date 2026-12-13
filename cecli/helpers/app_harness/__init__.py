@@ -17,11 +17,13 @@ from .client import (
     discover_bridge_file,
     load_bridge_file,
 )
+from .keys import chord_to_sendkeys, chords_to_sendkeys
 from .models import (
     ActionResult,
     CheckResult,
     DoctorReport,
     Element,
+    LaunchResult,
     Rect,
     Snapshot,
     StateInfo,
@@ -49,11 +51,14 @@ __all__ = [
     "CheckResult",
     "DoctorReport",
     "Element",
+    "LaunchResult",
     "Rect",
     "Snapshot",
     "StateInfo",
     "VersionMismatch",
     "Window",
+    "chord_to_sendkeys",
+    "chords_to_sendkeys",
     "discover_bridge_file",
     "is_app_harness_available",
     "load_bridge_file",

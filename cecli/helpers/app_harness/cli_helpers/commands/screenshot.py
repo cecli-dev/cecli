@@ -10,19 +10,40 @@ from pathlib import Path
 from ...client import AppHarnessError
 from ...models import Window
 from .. import runtime
+from ..common import add_selector_option, add_target_options
 
 NAME = "screenshot"
 HELP = "Capture a window to a PNG file."
 
 
 def run(args: argparse.Namespace) -> int:
+    full_screen = bool(getattr(args, "full_screen", False))
     window = runtime.require_window(args)
 
-    if window is None:
+    if full_screen:
+        conflict = _full_screen_conflict(args)
+
+        if conflict is not None:
+            return runtime.refuse(args, conflict)
+
+        window = window or ""
+    elif window is None:
         return runtime.refuse(args, "missing --window")
 
+    selector = getattr(args, "selector", None)
+    target = runtime.target_from_options(args)
+
+    if selector is not None:
+        conflict = runtime.selector_conflict(args)
+
+        if conflict is not None:
+            return runtime.refuse(args, conflict)
+
+    if not full_screen and target is None and _point_flags(args):
+        return runtime.refuse(args, "--x and --y are not valid for screenshot")
+
     client = runtime.make_client(args)
-    data = client.screenshot(window)
+    data = client.screenshot(window, target=target, selector=selector, full_screen=full_screen)
 
     if not data:
         return runtime.fail(
@@ -85,6 +106,32 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Resize the image to the window bounds so pixels map to screen units.",
     )
+    parser.add_argument(
+        "--full-screen",
+        dest="full_screen",
+        action="store_true",
+        help="Capture the full screen; --window is optional.",
+    )
+    add_target_options(parser)
+    add_selector_option(parser)
+
+
+def _full_screen_conflict(args: argparse.Namespace) -> str | None:
+    """Return a refusal message when --full-screen was mixed with a target."""
+
+    if getattr(args, "selector", None) is not None:
+        return "--full-screen cannot be combined with --selector"
+
+    if runtime.target_from_options(args) or _point_flags(args):
+        return "--full-screen cannot be combined with element target options"
+
+    return None
+
+
+def _point_flags(args: argparse.Namespace) -> bool:
+    """True when an explicit screen point was supplied."""
+
+    return getattr(args, "x", None) is not None or getattr(args, "y", None) is not None
 
 
 def _png_size(data: bytes) -> tuple[int | None, int | None]:

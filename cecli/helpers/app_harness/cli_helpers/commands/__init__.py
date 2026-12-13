@@ -3,9 +3,22 @@
 from __future__ import annotations
 
 from ..common import common_parser
-from . import cell_at, doctor, find
+from . import (
+    cell_at,
+    doctor,
+    find,
+)
 from . import help as help_command
-from . import raise_window, recipes, screenshot, script, snapshot, state, windows
+from . import (
+    launch,
+    raise_window,
+    recipes,
+    screenshot,
+    script,
+    snapshot,
+    state,
+    windows,
+)
 
 COMMANDS = (
     script,
@@ -19,6 +32,7 @@ COMMANDS = (
     cell_at,
     screenshot,
     raise_window,
+    launch,
 )
 
 

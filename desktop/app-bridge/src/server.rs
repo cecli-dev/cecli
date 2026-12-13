@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::observe::Observation;
 use crate::protocol::{
     error_kind, ActionRequest, ActionResult, Bounds, BridgeFile, ElementRef, Envelope, ErrorInfo,
-    FindRequest, Health, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    FindRequest, Health, LaunchRequest, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::{default_backend, state_for, Backend};
 
@@ -34,6 +34,7 @@ const SNAPSHOT_PATH: &str = "/api/app/snapshot";
 const ACTION_PATH: &str = "/api/app/action";
 const FIND_PATH: &str = "/api/app/find";
 const SCREENSHOT_PATH: &str = "/api/app/screenshot";
+const LAUNCH_PATH: &str = "/api/app/launch";
 const DOCTOR_PATH: &str = "/api/app/doctor";
 const SHUTDOWN_PATH: &str = "/api/app/shutdown";
 const BATCH_PATH: &str = "/api/app/batch";
@@ -400,6 +401,7 @@ impl ServerState {
                     "action" => self.action_response(&bytes),
                     "find" => self.find_response(&bytes),
                     "screenshot" => self.screenshot_response(&bytes),
+                    "launch" => self.launch_response(&bytes),
                     other => Response::json(
                         200,
                         Envelope::fail(
@@ -558,6 +560,15 @@ impl ServerState {
             Ok(request) => request,
             Err(message) => return bad_request("action", message),
         };
+        if request.action.eq_ignore_ascii_case("keys") {
+            match crate::keys::resolve_keys_spec(&request.args) {
+                Ok(Some(keys)) => request.args.keys = Some(keys),
+                Ok(None) => {}
+                Err(error) => {
+                    return Response::json(200, Envelope::fail("action", error, self.live_health()))
+                }
+            }
+        }
         let action = request.action.clone();
 
         if let Some(target) = request.target.clone() {
@@ -618,7 +629,50 @@ impl ServerState {
             Ok(request) => request,
             Err(message) => return bad_request("screenshot", message),
         };
-        let key = self.screenshot_key(&request.window);
+
+        if request.full_screen && request.target.is_some() {
+            return bad_request(
+                "screenshot",
+                "full_screen and target are mutually exclusive".to_string(),
+            );
+        }
+
+        if !request.full_screen && request.window.trim().is_empty() {
+            return bad_request(
+                "screenshot",
+                "screenshot needs a window, a target, or full_screen".to_string(),
+            );
+        }
+
+        let mut request = request;
+        let mut variant = "full".to_string();
+        let mut crop = None;
+
+        if request.full_screen {
+            request.window.clear();
+            request.target = None;
+        } else if let Some(target) = request.target.clone().filter(|target| !target.is_empty()) {
+            match self.resolve_screenshot_target(&request.window, &target) {
+                Ok(resolved) => {
+                    variant = format!(
+                        "element:{}:{}",
+                        resolved.element.id.unwrap_or_default(),
+                        bounds_signature(&resolved.element_bounds)
+                    );
+                    crop = Some((resolved.window_bounds, resolved.element_bounds));
+                    request.window = resolved.window_handle;
+                    request.target = Some(resolved.element);
+                }
+                Err(error) => {
+                    return Response::json(
+                        200,
+                        Envelope::fail("screenshot", error, self.live_health()),
+                    )
+                }
+            }
+        }
+
+        let key = self.screenshot_key(&request.window, &variant);
 
         if let Some((window, bounds)) = key.as_ref() {
             if let Some((bytes, burst)) =
@@ -631,8 +685,29 @@ impl ServerState {
         }
 
         let backend = Arc::clone(&self.backend);
-        match self.call_serialized(move || backend.screenshot(&request)) {
+        let capture = request.clone();
+
+        match self.call_serialized(move || backend.screenshot(&capture)) {
             CallResult::Done(bytes) => {
+                let bytes = match crop {
+                    Some((window_bounds, element_bounds)) => {
+                        match crate::image::crop_png_to_bounds(
+                            &bytes,
+                            &window_bounds,
+                            &element_bounds,
+                        ) {
+                            Ok(cropped) => cropped,
+                            Err(error) => {
+                                return Response::json(
+                                    200,
+                                    Envelope::fail("screenshot", error, Health::Degraded),
+                                )
+                            }
+                        }
+                    }
+                    None => bytes,
+                };
+
                 if let Some((window, bounds)) = key {
                     lock_unpoisoned(&self.screenshot_cache).store(&window, bounds, bytes.clone());
                 }
@@ -653,21 +728,115 @@ impl ServerState {
         }
     }
 
+    /// Resolve an element target for a screenshot and the window it lives in.
+    fn resolve_screenshot_target(
+        &self,
+        window: &str,
+        target: &ElementRef,
+    ) -> Result<ScreenshotTarget, ErrorInfo> {
+        let resolved = match self.resolve_target(target) {
+            Ok(Some(resolved)) => Some(resolved),
+            Ok(None) | Err(_) => self.refresh_and_resolve(window, target),
+        };
+
+        let resolved = resolved.ok_or_else(|| {
+            ErrorInfo::new(
+                error_kind::TARGET_NOT_FOUND,
+                format!("no element matches the screenshot target in '{window}'"),
+            )
+        })?;
+
+        let observation = lock_unpoisoned(&self.observation);
+        let snapshot = observation.snapshot.as_ref().ok_or_else(|| {
+            ErrorInfo::new(
+                error_kind::STALE_TARGET,
+                "snapshot the window before capturing an element",
+            )
+        })?;
+        let record = observation.find(&resolved).ok_or_else(|| {
+            ErrorInfo::new(
+                error_kind::STALE_TARGET,
+                "the element disappeared from the latest snapshot",
+            )
+        })?;
+        let element_bounds = record.bounds.ok_or_else(|| {
+            ErrorInfo::new(
+                error_kind::INVALID_REQUEST,
+                "the element reports no bounds to crop to",
+            )
+        })?;
+
+        if element_bounds.width <= 0 || element_bounds.height <= 0 {
+            return Err(ErrorInfo::new(
+                error_kind::INVALID_REQUEST,
+                "the element has no drawable area",
+            ));
+        }
+
+        if snapshot.window.bounds.width <= 0 || snapshot.window.bounds.height <= 0 {
+            return Err(ErrorInfo::new(
+                error_kind::INVALID_REQUEST,
+                "the window reports no capture area",
+            ));
+        }
+
+        Ok(ScreenshotTarget {
+            element: resolved,
+            element_bounds,
+            window_bounds: snapshot.window.bounds,
+            window_handle: snapshot.window.handle.clone(),
+        })
+    }
+
     /// Resolve the `(window, bounds)` key used by the screenshot cache.
     ///
     /// The key comes from the last observation so a request never pays for a
     /// fresh window enumeration; when no snapshot matches, the requested name
-    /// pairs with default bounds.
-    fn screenshot_key(&self, window: &str) -> Option<(String, Bounds)> {
+    /// pairs with default bounds. `variant` keeps window, element, and
+    /// full-screen captures from evicting each other.
+    fn screenshot_key(&self, window: &str, variant: &str) -> Option<(String, Bounds)> {
         let requested = window.to_string();
         let observed = lock_unpoisoned(&self.observation)
             .snapshot
             .as_ref()
             .filter(|snapshot| window_matches_query(&snapshot.window, window))
             .map(|snapshot| (snapshot.window.handle.clone(), snapshot.window.bounds));
+        let (handle, bounds) = observed.unwrap_or_else(|| (requested, Bounds::default()));
 
-        Some(observed.unwrap_or_else(|| (requested, Bounds::default())))
+        Some((format!("{handle}|{variant}"), bounds))
     }
+
+    fn launch_response(&self, body: &[u8]) -> Response {
+        let request: LaunchRequest = match decode_json(body) {
+            Ok(request) => request,
+            Err(message) => return bad_request("launch", message),
+        };
+
+        if request.app.trim().is_empty() {
+            return bad_request("launch", "launch needs a non-empty app".to_string());
+        }
+
+        let backend = Arc::clone(&self.backend);
+
+        match self.call_serialized(move || backend.launch(&request)) {
+            CallResult::Done(result) => Response::json(
+                200,
+                Envelope::ok("launch", json!(result), self.live_health()),
+            ),
+            CallResult::TimedOut => Response::json(
+                200,
+                Envelope::fail(
+                    "launch",
+                    ErrorInfo::new(error_kind::TIMEOUT, "launch timed out"),
+                    Health::Degraded,
+                ),
+            ),
+            CallResult::Failed(error) => {
+                Response::json(200, Envelope::fail("launch", error, Health::Degraded))
+            }
+        }
+    }
+
     fn help_response(&self) -> Response {
         let health = self.live_health();
         let backend = Arc::clone(&self.backend);
@@ -686,7 +855,8 @@ impl ServerState {
                 "snapshot": "POST {window, max_depth, max_elements, exclude_roles, actionable}; accessibility tree",
                 "action": "POST {window, action, target, args}; target uses a selector below",
                 "find": "POST {window, match, max_depth, max_elements, exclude_roles, limit}; stops at limit",
-                "screenshot": "POST {window}; PNG bytes",
+                "screenshot": "POST {window | full_screen | window+target}; PNG bytes, cropped to the element for a target",
+                "launch": "POST {app, args, cwd, wait_ms}; starts an app directly (no shell) and waits for its first window",
                 "doctor": "GET; backend checks and permission notes",
                 "batch": "POST {operations: [{op, ...}]}; runs them in order and keeps going",
                 "help": "GET; this document",
@@ -703,7 +873,8 @@ impl ServerState {
                 "select": "UIA SelectionItem.Select or the platform selection action",
                 "scroll_into_view": "make the target element visible in its container",
                 "focus": "give the element keyboard focus",
-                "keys": "args.keys: ^ ctrl, ! alt, + shift, ~ meta; {ENTER}, {TAB}, {F5}; {+} {!} {^} {~} type literally",
+                "keys": "args.keys: ^ ctrl, ! alt, + shift, ~ meta; {ENTER}, {TAB}, {F5}; {+} {!} {^} {~} type literally; args.chord/args.chords accept human chords such as Ctrl+Shift+S",
+                "close": "ask the window to close (WM_CLOSE, _NET_CLOSE_WINDOW, AXCloseButton); verified=false while a save prompt keeps it open",
                 "scroll": "args.direction up|down|left|right, args.amount",
                 "scroll_to": "args.horizontal_percent and/or args.vertical_percent, 0-100; without a working Scroll pattern the bridge anchors a wheel scroll on the element and reports outcome=pointer, verified=false",
                 "cell_at": "args.row and args.column; verified when the TableCell position matches",
@@ -1115,6 +1286,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
         ("POST", ACTION_PATH) => state.action_response(&request.body),
         ("POST", FIND_PATH) => state.find_response(&request.body),
         ("POST", SCREENSHOT_PATH) => state.screenshot_response(&request.body),
+        ("POST", LAUNCH_PATH) => state.launch_response(&request.body),
         ("GET", DOCTOR_PATH) => state.doctor_response(),
         ("GET", HELP_PATH) => state.help_response(),
         ("POST", SHUTDOWN_PATH) => state.shutdown_response(),
@@ -1317,6 +1489,7 @@ fn action_for_path(path: &str) -> &'static str {
         ACTION_PATH => "action",
         FIND_PATH => "find",
         SCREENSHOT_PATH => "screenshot",
+        LAUNCH_PATH => "launch",
         DOCTOR_PATH => "doctor",
         SHUTDOWN_PATH => "shutdown",
         HELP_PATH => "help",
@@ -1327,7 +1500,7 @@ fn action_for_path(path: &str) -> &'static str {
 fn allowed_method(path: &str) -> Option<&'static str> {
     match path {
         STATE_PATH | WINDOWS_PATH | DIALOGS_PATH | DOCTOR_PATH | HELP_PATH => Some("GET"),
-        SNAPSHOT_PATH | ACTION_PATH | SCREENSHOT_PATH | SHUTDOWN_PATH => Some("POST"),
+        SNAPSHOT_PATH | ACTION_PATH | SCREENSHOT_PATH | SHUTDOWN_PATH | LAUNCH_PATH => Some("POST"),
         FIND_PATH => Some("POST"),
         _ => None,
     }
@@ -1979,6 +2152,22 @@ impl ScreenshotCache {
 
 /// True when `query` names the observed window under the same rules
 /// backends use.
+/// Compact textual form of bounds, used in screenshot cache keys.
+fn bounds_signature(bounds: &Bounds) -> String {
+    format!(
+        "{},{},{},{}",
+        bounds.left, bounds.top, bounds.width, bounds.height
+    )
+}
+
+/// An element capture resolved against the latest snapshot.
+struct ScreenshotTarget {
+    element: ElementRef,
+    element_bounds: Bounds,
+    window_bounds: Bounds,
+    window_handle: String,
+}
+
 fn window_matches_query(window: &WindowInfo, query: &str) -> bool {
     let query = query.trim();
 
@@ -3147,5 +3336,194 @@ mod tests {
             .as_deref()
             .is_some_and(|scope| scope.contains("elements")));
         assert!(details.last_observed.is_some());
+    }
+
+    #[test]
+    fn launch_then_close_round_trips_through_the_fake_backend() {
+        let _env = BridgeEnv::new("launch-close");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        let (status, _, body) = server.send(
+            "POST",
+            LAUNCH_PATH,
+            Some(&token),
+            Some("{\"app\":\"notepad.exe\",\"args\":[\"notes.txt\"]}"),
+        );
+        assert_eq!(status, 200);
+        let launched = decode(&body);
+        assert!(launched.ok);
+        assert_eq!(launched.action, "launch");
+        assert_eq!(launched.data["app"], "notepad.exe");
+        assert!(launched.data["pid"].as_u64().is_some());
+        assert_eq!(launched.data["window"]["title"], "notes.txt");
+
+        let (status, _, body) = server.send(
+            "POST",
+            ACTION_PATH,
+            Some(&token),
+            Some("{\"window\":\"notes.txt\",\"action\":\"close\"}"),
+        );
+        assert_eq!(status, 200);
+        let closed = decode(&body);
+        assert!(closed.ok);
+        assert_eq!(closed.data["delivered"], true);
+        assert_eq!(closed.data["verified"], true);
+
+        let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
+        assert_eq!(status, 200);
+        let windows = decode(&body);
+        assert!(!windows
+            .data
+            .as_array()
+            .expect("window list")
+            .iter()
+            .any(|window| window["title"] == "notes.txt"));
+    }
+
+    #[test]
+    fn launch_rejects_an_empty_app() {
+        let _env = BridgeEnv::new("launch-empty");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        let (status, _, body) =
+            server.send("POST", LAUNCH_PATH, Some(&token), Some("{\"app\":\"   \"}"));
+
+        assert_eq!(status, 400);
+        let envelope = decode(&body);
+        assert!(!envelope.ok);
+        assert_eq!(
+            envelope.error.expect("error").kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn chords_become_sendkeys_before_dispatch() {
+        let _env = BridgeEnv::new("chords");
+        let backend = Arc::new(crate::backend::fake::FakeBackend::ready());
+        let server = TestServer::start(Arc::clone(&backend) as Arc<dyn Backend>);
+        let token = server.token().to_string();
+
+        let (status, _, body) = server.send(
+            "POST",
+            ACTION_PATH,
+            Some(&token),
+            Some(
+                "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl+S\"}}",
+            ),
+        );
+        assert_eq!(status, 200);
+        assert!(decode(&body).ok);
+        assert_eq!(backend.state().last_keys.as_deref(), Some("^s"));
+
+        let (status, _, body) = server.send(
+            "POST",
+            ACTION_PATH,
+            Some(&token),
+            Some("{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chords\":[\"Ctrl+A\",\"Delete\"]}}"),
+        );
+        assert_eq!(status, 200);
+        assert!(decode(&body).ok);
+        assert_eq!(backend.state().last_keys.as_deref(), Some("^a{DELETE}"));
+    }
+
+    #[test]
+    fn keys_chord_conflicts_and_bad_chords_are_invalid_requests() {
+        let _env = BridgeEnv::new("chord-errors");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        for payload in [
+            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"keys\":\"^s\",\"chord\":\"Ctrl+S\"}}",
+            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl+Nope\"}}",
+            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl\"}}",
+        ] {
+            let (status, _, body) = server.send("POST", ACTION_PATH, Some(&token), Some(payload));
+            assert_eq!(status, 200, "payload {payload}");
+            let envelope = decode(&body);
+            assert!(!envelope.ok, "payload {payload}");
+            assert_eq!(
+                envelope.error.expect("error").kind,
+                error_kind::INVALID_REQUEST,
+                "payload {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_screen_screenshots_are_png_and_exclude_targets() {
+        let _env = BridgeEnv::new("full-screen");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        let (status, head, body) = server.send(
+            "POST",
+            SCREENSHOT_PATH,
+            Some(&token),
+            Some("{\"full_screen\":true}"),
+        );
+        assert_eq!(status, 200);
+        assert!(head.contains("Content-Type: image/png"));
+        assert!(body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert_eq!(png_size(&body), (64, 48));
+
+        let (status, _, body) = server.send(
+            "POST",
+            SCREENSHOT_PATH,
+            Some(&token),
+            Some("{\"full_screen\":true,\"target\":{\"name\":\"Save\"}}"),
+        );
+        assert_eq!(status, 400);
+        assert_eq!(
+            decode(&body).error.expect("error").kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn element_screenshots_are_cropped_to_the_element_bounds() {
+        let _env = BridgeEnv::new("element-shot");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        let (status, _, _) = server.send(
+            "POST",
+            SNAPSHOT_PATH,
+            Some(&token),
+            Some("{\"window\":\"Fake Window\"}"),
+        );
+        assert_eq!(status, 200);
+
+        let (status, head, body) = server.send(
+            "POST",
+            SCREENSHOT_PATH,
+            Some(&token),
+            Some("{\"window\":\"Fake Window\",\"target\":{\"name\":\"Save\"}}"),
+        );
+        assert_eq!(status, 200);
+        assert!(head.contains("Content-Type: image/png"));
+        assert_eq!(png_size(&body), (80, 28));
+
+        let (status, _, body) = server.send(
+            "POST",
+            SCREENSHOT_PATH,
+            Some(&token),
+            Some("{\"window\":\"\",\"full_screen\":false}"),
+        );
+        assert_eq!(status, 400);
+        assert_eq!(
+            decode(&body).error.expect("error").kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    fn png_size(bytes: &[u8]) -> (u32, u32) {
+        assert!(bytes.len() >= 24, "png too short");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().expect("width"));
+        let height = u32::from_be_bytes(bytes[20..24].try_into().expect("height"));
+
+        (width, height)
     }
 }

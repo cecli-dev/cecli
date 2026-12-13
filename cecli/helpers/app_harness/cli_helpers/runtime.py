@@ -572,8 +572,10 @@ def _validate_verb_args(args: Any) -> str | None:
     if command == "set-value" and getattr(args, "value", None) is None:
         return "missing --value"
 
-    if command == "keys" and not getattr(args, "keys", None):
-        return "missing --keys"
+    if command == "keys" and not any(
+        getattr(args, name, None) for name in ("keys", "chord", "chords")
+    ):
+        return "missing --keys, --chord or --chords"
 
     if command == "type-text" and not getattr(args, "text", None):
         return "missing --text"

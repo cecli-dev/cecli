@@ -190,8 +190,12 @@ class FakeBridge:
         self.set_value_mode = "ok"
         self.last_set_value: str | None = None
         self.screenshot_png: bytes = PNG_BYTES
+        self.launch_pid: int | None = 4242
+        self.launch_window: dict[str, Any] | None = WINDOW
+        self.launch_error: dict[str, Any] | None = None
         self.requests: list[dict[str, Any]] = []
         self.action_requests: list[dict[str, Any]] = []
+        self.launch_requests: list[dict[str, Any]] = []
         self.bridge_path = directory / "bridge.json"
         self.errors: list[str] = []
         self.server = _BridgeServer(("127.0.0.1", 0), _Handler)
@@ -382,6 +386,24 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/app/action":
             fake.action_requests.append(body)
             self._send_action(fake, body)
+        elif self.path == "/api/app/launch":
+            fake.launch_requests.append(body)
+
+            if fake.launch_error is not None:
+                self._send_json(200, envelope("launch", {}, ok=False, error=fake.launch_error))
+                return
+
+            self._send_json(
+                200,
+                envelope(
+                    "launch",
+                    {
+                        "app": body.get("app") or "",
+                        "pid": fake.launch_pid,
+                        "window": fake.launch_window,
+                    },
+                ),
+            )
         elif self.path == "/api/app/screenshot":
             requested = str(body.get("window") or "")
 

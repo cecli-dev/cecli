@@ -13,8 +13,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::protocol::{
     error_kind, outcome, ActionResult, Bounds, CheckResult, DoctorReport, ElementRecord,
-    ElementRef, ErrorInfo, Health, ScreenshotRequest, ScrollState, Snapshot, SnapshotRequest,
-    WindowInfo,
+    ElementRef, ErrorInfo, Health, LaunchRequest, LaunchResult, ScreenshotRequest, ScrollState,
+    Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::{ActionRequest, Backend};
 
@@ -22,6 +22,8 @@ use crate::{ActionRequest, Backend};
 pub const WINDOW_HANDLE: &str = "0x1";
 /// Process id of the primary fake window.
 pub const WINDOW_PID: u32 = 4242;
+/// Process id of the first window a fake `launch` creates.
+pub const LAUNCHED_PID_BASE: u32 = 9100;
 /// Title of the primary fake window.
 pub const WINDOW_TITLE: &str = "Fake Window";
 /// Process name of the primary fake window.
@@ -96,6 +98,8 @@ pub struct FakeState {
     pub scroll_positions: Vec<(u32, Option<f64>, Option<f64>)>,
     /// Title of the window raised by the last activate call.
     pub activated: Option<String>,
+    /// Windows added by `launch`; fixtures above are never removed.
+    pub launched: Vec<WindowInfo>,
 }
 
 impl Default for FakeState {
@@ -123,6 +127,7 @@ impl Default for FakeState {
             scrolls: Vec::new(),
             scroll_positions: Vec::new(),
             activated: None,
+            launched: Vec::new(),
         }
     }
 }
@@ -173,10 +178,18 @@ impl Backend for FakeBackend {
     }
 
     fn capabilities(&self) -> Vec<String> {
-        ["windows", "snapshot", "action", "screenshot", "dialogs"]
-            .iter()
-            .map(|value| (*value).to_string())
-            .collect()
+        [
+            "windows",
+            "snapshot",
+            "action",
+            "screenshot",
+            "dialogs",
+            "launch",
+            "close",
+        ]
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect()
     }
 
     fn health(&self) -> Health {
@@ -262,7 +275,10 @@ impl Backend for FakeBackend {
                 enabled: false,
                 offscreen: false,
             },
-        ])
+        ]
+        .into_iter()
+        .chain(self.lock_state().launched.iter().cloned())
+        .collect())
     }
 
     fn snapshot(&self, request: &SnapshotRequest) -> Result<Snapshot, ErrorInfo> {
@@ -502,6 +518,26 @@ impl Backend for FakeBackend {
                     outcome::NONE,
                 ))
             }
+            "close" => {
+                let index = state.launched.iter().position(|candidate| {
+                    candidate.handle == window.handle || candidate.title == window.title
+                });
+                let mut result =
+                    ActionResult::delivered_with(request.action.clone(), outcome::NONE);
+
+                match index {
+                    Some(index) => {
+                        state.launched.remove(index);
+                    }
+                    None => {
+                        result.verified = false;
+                        result.message =
+                            Some("fixture windows stay open in the fake backend".to_string());
+                    }
+                }
+
+                Ok(result)
+            }
             other => Err(ErrorInfo::new(
                 error_kind::INVALID_REQUEST,
                 format!("unknown action: {other}"),
@@ -509,13 +545,57 @@ impl Backend for FakeBackend {
         }
     }
 
-    fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
-        let window = self.resolve_window(&request.window)?;
+    fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
+        if request.app.trim().is_empty() {
+            return Err(ErrorInfo::invalid("launch needs a non-empty app"));
+        }
 
-        Ok(encode_png_ihdr(
-            window.bounds.width.max(1) as u32,
-            window.bounds.height.max(1) as u32,
-        ))
+        let mut state = self.lock_state();
+        let pid = LAUNCHED_PID_BASE + state.launched.len() as u32;
+        let title = request
+            .args
+            .first()
+            .cloned()
+            .unwrap_or_else(|| request.app.clone());
+        let window = WindowInfo {
+            handle: format!("fake-launched-{pid}"),
+            pid,
+            process_name: Some(request.app.clone()),
+            title,
+            class_name: Some("FakeLaunchedWindow".to_string()),
+            bounds: Bounds {
+                left: 40,
+                top: 60,
+                width: 640,
+                height: 480,
+            },
+            foreground: true,
+            enabled: true,
+            offscreen: false,
+            dialog: false,
+        };
+
+        state.launched.push(window.clone());
+
+        Ok(LaunchResult {
+            app: request.app.clone(),
+            pid: Some(pid),
+            window: Some(window),
+        })
+    }
+
+    fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
+        let (width, height) = if request.full_screen {
+            (64, 48)
+        } else {
+            let window = self.resolve_window(&request.window)?;
+            (
+                window.bounds.width.max(1) as u32,
+                window.bounds.height.max(1) as u32,
+            )
+        };
+
+        encode_solid_png(width, height)
     }
 }
 
@@ -953,25 +1033,40 @@ fn process_matches(process_name: &str, query: &str) -> bool {
     stem.eq_ignore_ascii_case(query)
 }
 
-fn encode_png_ihdr(width: u32, height: u32) -> Vec<u8> {
-    let mut header = Vec::with_capacity(13);
-    header.extend_from_slice(&width.to_be_bytes());
-    header.extend_from_slice(&height.to_be_bytes());
-    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+fn encode_solid_png(width: u32, height: u32) -> Result<Vec<u8>, ErrorInfo> {
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
 
-    let mut chunk = Vec::with_capacity(4 + header.len());
-    chunk.extend_from_slice(b"IHDR");
-    chunk.extend_from_slice(&header);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 128, 255]);
+        }
+    }
 
-    let mut png = Vec::with_capacity(8 + 4 + chunk.len() + 4);
-    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-    png.extend_from_slice(&(header.len() as u32).to_be_bytes());
-    png.extend_from_slice(&chunk);
-    png.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("fake PNG header encoding failed: {error}"),
+            )
+        })?;
+        writer.write_image_data(&pixels).map_err(|error| {
+            ErrorInfo::new(
+                error_kind::BACKEND_ERROR,
+                format!("fake PNG encoding failed: {error}"),
+            )
+        })?;
+    }
 
-    png
+    Ok(output)
 }
 
+#[cfg(test)]
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
 
@@ -1418,6 +1513,7 @@ mod tests {
         let png = FakeBackend::ready()
             .screenshot(&ScreenshotRequest {
                 window: WINDOW_TITLE.to_string(),
+                ..Default::default()
             })
             .unwrap();
 

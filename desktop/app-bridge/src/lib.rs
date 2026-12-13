@@ -19,6 +19,8 @@
 use std::sync::Arc;
 
 pub mod dialog;
+pub mod image;
+pub mod keys;
 pub mod observe;
 pub mod protocol;
 pub mod server;
@@ -35,8 +37,8 @@ pub mod windows;
 pub use protocol::{
     ActionArgs, ActionRequest, ActionResult, Bounds, BridgeFile, CheckResult, DoctorReport,
     ElementRecord, ElementRef, Envelope, ErrorDetails, ErrorInfo, FindRequest, FindResult, Health,
-    MatchSpec, Point, PointerButton, ScreenshotRequest, Snapshot, SnapshotRequest, StateInfo,
-    StringMatch, WindowInfo,
+    LaunchRequest, LaunchResult, MatchSpec, Point, PointerButton, ScreenshotRequest, Snapshot,
+    SnapshotRequest, StateInfo, StringMatch, WindowInfo,
 };
 
 use protocol::error_kind;
@@ -82,10 +84,109 @@ pub trait Backend: Send + Sync {
     /// Run one semantic action or input operation.
     fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo>;
 
-    /// PNG bytes for one window.
+    /// PNG bytes for one window, one element, or the whole desktop.
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo>;
+
+    /// Start an application and wait for its first window.
+    ///
+    /// Backends without a launcher keep this default and report `unsupported`.
+    fn launch(&self, _request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
+        Err(ErrorInfo::new(
+            error_kind::UNSUPPORTED,
+            "launch is not supported by this backend",
+        ))
+    }
 }
 
+/// Default window wait for [`LaunchRequest::wait_ms`] and its hard cap.
+const DEFAULT_LAUNCH_WAIT_MS: u64 = 5_000;
+const MAX_LAUNCH_WAIT_MS: u64 = 30_000;
+/// Delay between window enumerations while waiting for a launch.
+const LAUNCH_POLL_STEP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Spawn `request.app` directly and wait for the first window it owns.
+///
+/// The executable is never run through a shell. A window counts as the
+/// launch's own when its pid matches the spawned process, or when its handle
+/// did not exist before the spawn: launchers such as `explorer.exe` or a UWP
+/// host start the real UI process and hand off there.
+///
+/// # Errors
+///
+/// `invalid_request` for an empty `app`; `backend_error` when the process
+/// cannot be started. A launch that produces no window in time still succeeds,
+/// with `window` absent.
+pub fn launch_app(
+    backend: &dyn Backend,
+    request: &LaunchRequest,
+) -> Result<LaunchResult, ErrorInfo> {
+    if request.app.trim().is_empty() {
+        return Err(ErrorInfo::invalid("launch needs a non-empty app"));
+    }
+
+    let before: std::collections::HashSet<String> = backend
+        .windows()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|window| window.handle)
+        .collect();
+
+    let mut command = std::process::Command::new(&request.app);
+    command.args(&request.args);
+
+    if let Some(cwd) = request
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+    {
+        command.current_dir(cwd);
+    }
+
+    let mut child = command.spawn().map_err(|error| {
+        ErrorInfo::new(
+            error_kind::BACKEND_ERROR,
+            format!("could not start '{}': {error}", request.app),
+        )
+    })?;
+    let pid = child.id();
+
+    // Reap the child so a long-lived bridge does not collect zombies.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+
+    let wait = std::time::Duration::from_millis(
+        request
+            .wait_ms
+            .unwrap_or(DEFAULT_LAUNCH_WAIT_MS)
+            .min(MAX_LAUNCH_WAIT_MS),
+    );
+    let deadline = std::time::Instant::now() + wait;
+
+    let matched = loop {
+        let windows = backend.windows().unwrap_or_default();
+
+        if let Some(window) = windows
+            .into_iter()
+            .find(|window| window.pid == pid || !before.contains(&window.handle))
+        {
+            break Some(window);
+        }
+
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+
+        std::thread::sleep(LAUNCH_POLL_STEP);
+    };
+
+    Ok(LaunchResult {
+        app: request.app.clone(),
+        pid: Some(pid),
+        window: matched,
+    })
+}
 /// Backend used when the bridge runs in this process.
 pub fn default_backend() -> Arc<dyn Backend> {
     if std::env::var("CECLI_BRIDGE_BACKEND")

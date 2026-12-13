@@ -6,6 +6,7 @@ from ..common import common_parser
 from . import (
     activate,
     click,
+    close,
     dialogs,
     double_click,
     drag,
@@ -39,6 +40,7 @@ VERBS = (
     drag,
     type_text,
     dialogs,
+    close,
 )
 
 

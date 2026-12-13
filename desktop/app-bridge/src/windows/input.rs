@@ -538,7 +538,7 @@ mod platform {
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::UI::Accessibility::SELFLAG_TAKEFOCUS;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         IsWindowEnabled, MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD,
@@ -550,10 +550,10 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-        GetWindowThreadProcessId, IsIconic, IsWindow, SetCursorPos, SetForegroundWindow,
-        SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE,
-        SW_RESTORE,
+        GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW, SetCursorPos,
+        SetForegroundWindow, SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
     };
 
     use super::parse::{self, KeyBase, KeyStep, Modifiers};
@@ -569,6 +569,8 @@ mod platform {
     const WHEEL_DELTA: i32 = 120;
     const DEFAULT_SCROLL_AMOUNT: i32 = 3;
     const MAX_SCROLL_AMOUNT: i32 = 20;
+    const CLOSE_TIMEOUT: Duration = Duration::from_millis(600);
+    const CLOSE_POLL: Duration = Duration::from_millis(50);
 
     /// Perform a synthetic-input action against the resolved window.
     pub fn perform(
@@ -1092,6 +1094,41 @@ mod platform {
         };
 
         focus_window(window, hwnd).is_ok()
+    }
+
+    /// Ask the window to close and report whether it exited within the budget.
+    ///
+    /// A window with unsaved work keeps a modal prompt open, so `Ok(false)` is a
+    /// delivered-but-unverified close rather than an error.
+    pub(crate) fn close_window(window: &WindowInfo) -> Result<bool, ErrorInfo> {
+        let hwnd = live_handle(window)?;
+
+        unsafe {
+            PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|error| {
+                ErrorInfo::new(
+                    error_kind::BACKEND_ERROR,
+                    format!("PostMessageW(WM_CLOSE) failed: {error}"),
+                )
+            })?;
+        }
+
+        Ok(wait_until_closed(hwnd))
+    }
+
+    fn wait_until_closed(hwnd: HWND) -> bool {
+        let deadline = Instant::now() + CLOSE_TIMEOUT;
+
+        loop {
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                return true;
+            }
+
+            if Instant::now() >= deadline {
+                return false;
+            }
+
+            sleep(CLOSE_POLL);
+        }
     }
 
     /// Window resolved, integrity-checked, and with element guards applied.
@@ -1875,5 +1912,5 @@ mod platform {
 pub use platform::perform;
 #[cfg(windows)]
 pub(crate) use platform::{
-    bring_to_front, click_element_fallback, scroll_at_element, ForegroundGuard,
+    bring_to_front, click_element_fallback, close_window, scroll_at_element, ForegroundGuard,
 };

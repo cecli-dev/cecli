@@ -15,10 +15,9 @@ pub mod input;
 pub mod screenshot;
 #[cfg(windows)]
 pub mod uia;
-
 use crate::protocol::{
-    ActionRequest, ActionResult, DoctorReport, ErrorInfo, Health, ScreenshotRequest, Snapshot,
-    SnapshotRequest, WindowInfo,
+    ActionRequest, ActionResult, DoctorReport, ErrorInfo, Health, LaunchRequest, LaunchResult,
+    ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
 };
 use std::sync::Mutex;
 
@@ -36,6 +35,21 @@ impl WindowsBackend {
         Self {
             snapshot_cache: Mutex::new(None),
         }
+    }
+
+    fn close_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        let window = enumerate::resolve_window(&request.window)?;
+        let verified = input::close_window(&window)?;
+
+        Ok(ActionResult {
+            action: "close".to_string(),
+            delivered: true,
+            verified,
+            uncertain: false,
+            value: None,
+            message: None,
+            outcome: Some(crate::protocol::outcome::NONE.to_string()),
+        })
     }
 }
 
@@ -59,6 +73,8 @@ impl Backend for WindowsBackend {
             "cell_at",
             "scroll_to",
             "dialogs",
+            "launch",
+            "close",
         ]
         .iter()
         .map(|value| (*value).to_string())
@@ -104,6 +120,7 @@ impl Backend for WindowsBackend {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome.cache);
         Ok(outcome.snapshot)
     }
+
     fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
         let action = request.action.as_str();
         let explicit = matches!(action, "activate" | "focus");
@@ -127,6 +144,7 @@ impl Backend for WindowsBackend {
                 input::perform(self, request)
             }
             "drag" => input::perform(self, request),
+            "close" => self.close_action(request),
             _ => actions::perform(self, request),
         };
 
@@ -152,10 +170,17 @@ impl Backend for WindowsBackend {
 
         result
     }
-
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
+        if request.full_screen {
+            return screenshot::capture_full_screen();
+        }
+
         let window = enumerate::resolve_window(&request.window)?;
         screenshot::capture(&window)
+    }
+
+    fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
+        crate::launch_app(self, request)
     }
 }
 

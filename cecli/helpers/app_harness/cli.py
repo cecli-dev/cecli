@@ -56,6 +56,7 @@ COMMANDS = (
     "scroll",
     "scroll-to",
     "activate",
+    "launch",
 )
 
 VALUE_FLAGS = ("--window", "--timeout-ms", "--host")
@@ -77,6 +78,7 @@ HIDDEN_COMMANDS = (
     "select",
     "type-text",
     "dialogs",
+    "close",
 )
 
 
@@ -307,13 +309,32 @@ def _script_namespace(
         )
 
     def keys(
-        keys: str,
+        keys: str | None = None,
+        window: str | None = None,
+        delivery_mode: str | None = None,
+        chord: str | None = None,
+        chords: Sequence[str] | None = None,
+        **selectors: Any,
+    ) -> ActionResult:
+        return record(
+            client.keys(
+                window_for(window),
+                keys,
+                runtime.selector_from_kwargs(selectors),
+                chord=chord,
+                chords=chords,
+                delivery_mode=delivery_mode,
+            )
+        )
+
+    def send_keys(
+        keys: str | Sequence[str],
         window: str | None = None,
         delivery_mode: str | None = None,
         **selectors: Any,
     ) -> ActionResult:
         return record(
-            client.keys(
+            client.send_keys(
                 window_for(window),
                 keys,
                 runtime.selector_from_kwargs(selectors),
@@ -589,8 +610,33 @@ def _script_namespace(
     def get_clipboard() -> str:
         return clipboard.get_text()
 
-    def screenshot(window: str | None = None) -> bytes:
-        return client.screenshot(window_for(window))
+    def screenshot(
+        window: str | None = None,
+        *,
+        target: Any = None,
+        selector: str | None = None,
+        full_screen: bool = False,
+    ) -> bytes:
+        resolved = "" if full_screen and not (window or default_window) else window_for(window)
+
+        return client.screenshot(
+            resolved,
+            target=target,
+            selector=selector,
+            full_screen=full_screen,
+        )
+
+    def launch(
+        app: str,
+        args: Sequence[str] | None = None,
+        *,
+        cwd: str | None = None,
+        wait_ms: int | None = None,
+    ) -> Any:
+        return client.launch(app, args, cwd=cwd, wait_ms=wait_ms)
+
+    def close(window: str | None = None) -> ActionResult:
+        return record(client.close(window_for(window)))
 
     def emit(payload: Any) -> None:
         """Collect one structured result for the final JSON output."""
@@ -638,8 +684,11 @@ def _script_namespace(
         "get_value": get_value,
         "wait_for_value": wait_for_value,
         "keys": keys,
+        "send_keys": send_keys,
         "focus": focus,
         "activate": activate,
+        "launch": launch,
+        "close": close,
         "batch": batch,
         "scroll": scroll,
         "scroll_to": scroll_to,

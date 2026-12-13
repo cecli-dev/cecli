@@ -10,10 +10,11 @@ use ce_app_bridge::backend::fake::{
     ELEMENT_COUNT, PASSWORD_EDIT_ID, PASSWORD_SECRET, SAVE_BUTTON_ID, TEXT_EDITOR_ID,
     WINDOW_HANDLE, WINDOW_PID, WINDOW_PROCESS, WINDOW_TITLE,
 };
+use ce_app_bridge::keys;
 use ce_app_bridge::protocol::error_kind;
 use ce_app_bridge::{
     ActionArgs, ActionRequest, ActionResult, Backend, DoctorReport, ElementRef, Envelope,
-    ErrorInfo, Health, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    ErrorInfo, Health, LaunchRequest, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
 };
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
@@ -327,6 +328,7 @@ fn screenshot_starts_with_the_png_signature() {
     let png = FakeBackend::ready()
         .screenshot(&ScreenshotRequest {
             window: WINDOW_TITLE.to_string(),
+            ..Default::default()
         })
         .unwrap();
 
@@ -544,4 +546,98 @@ impl Backend for SlowBackend {
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
         self.inner.screenshot(request)
     }
+}
+
+#[test]
+fn launch_registers_a_window_and_close_removes_it() {
+    let backend = FakeBackend::ready();
+
+    let launched = backend
+        .launch(&LaunchRequest {
+            app: "notepad.exe".to_string(),
+            args: vec!["notes.txt".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(launched.app, "notepad.exe");
+    assert!(launched.pid.is_some());
+    let window = launched.window.expect("launched window");
+    assert_eq!(window.title, "notes.txt");
+    assert!(backend
+        .windows()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate.handle == window.handle));
+
+    let closed = backend
+        .action(&ActionRequest {
+            window: window.handle.clone(),
+            action: "close".to_string(),
+            target: None,
+            args: ActionArgs::default(),
+        })
+        .unwrap();
+
+    assert!(closed.delivered);
+    assert!(closed.verified);
+    assert!(!backend
+        .windows()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate.handle == window.handle));
+}
+
+#[test]
+fn launch_rejects_an_empty_app() {
+    let error = FakeBackend::ready()
+        .launch(&LaunchRequest::default())
+        .unwrap_err();
+
+    assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+}
+
+#[test]
+fn chords_resolve_to_sendkeys() {
+    let mut args = ActionArgs {
+        chord: Some("Ctrl+Shift+S".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        keys::resolve_keys_spec(&args).unwrap().as_deref(),
+        Some("^+S")
+    );
+
+    args.chords = Some(vec!["Ctrl+A".to_string(), "Delete".to_string()]);
+    args.chord = None;
+    assert_eq!(
+        keys::resolve_keys_spec(&args).unwrap().as_deref(),
+        Some("^a{DELETE}")
+    );
+
+    let mut conflict = ActionArgs {
+        keys: Some("^s".to_string()),
+        chord: Some("Ctrl+S".to_string()),
+        ..Default::default()
+    };
+    conflict.chords = Some(vec!["Tab".to_string()]);
+    assert_eq!(
+        keys::resolve_keys_spec(&conflict).unwrap_err().kind,
+        error_kind::INVALID_REQUEST
+    );
+}
+
+#[test]
+fn full_screen_screenshots_are_png_for_the_fake_backend() {
+    let png = FakeBackend::ready()
+        .screenshot(&ScreenshotRequest {
+            full_screen: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(&png[12..16], b"IHDR");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 48);
 }
