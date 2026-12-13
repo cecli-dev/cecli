@@ -65,9 +65,7 @@ class AnthropicCommandHook(BaseHook):
         self.matcher = matcher or "*"
         self.timeout = timeout or 600
         self.plugin_root = plugin_root
-        self.event_name = event_name or EVENT_NAME_BY_TYPE.get(
-            hook_type, hook_type.value
-        )
+        self.event_name = event_name or EVENT_NAME_BY_TYPE.get(hook_type, hook_type.value)
         # SubagentStop hooks must only fire on sub-agent coders; the
         # HookManager matcher filter reads this marker.
         self.is_subagent_stop = event_name == "SubagentStop"
@@ -145,9 +143,7 @@ class AnthropicCommandHook(BaseHook):
 
         stdin_data = json.dumps(envelope)
 
-        primary_root = getattr(coder, "primary_root", None) or getattr(
-            coder, "root", "."
-        )
+        primary_root = getattr(coder, "primary_root", None) or getattr(coder, "root", ".")
         plugin_root_str = str(self.plugin_root) if self.plugin_root else primary_root
 
         formatted_cmd = self.command
@@ -253,9 +249,7 @@ class AnthropicCommandHook(BaseHook):
                                     coder.io.tool_warning(f"Tool call denied: {reason}")
                                     return False
                                 if self.type == HookType.ON_MESSAGE:
-                                    coder.io.tool_warning(
-                                        f"Prompt blocked by hook: {reason}"
-                                    )
+                                    coder.io.tool_warning(f"Prompt blocked by hook: {reason}")
                                     return False
                                 if self.type == HookType.END_MESSAGE:
                                     # Stop hooks block via stdout with exit 0;
@@ -268,16 +262,13 @@ class AnthropicCommandHook(BaseHook):
                                     self._inject_context(coder, reason)
                                     return True
 
-                            add_context = data.get(
+                            add_context = data.get("additionalContext") or hook_specific.get(
                                 "additionalContext"
-                            ) or hook_specific.get("additionalContext")
+                            )
                             if add_context:
                                 self._inject_context(coder, add_context)
                     else:
-                        if (
-                            self.type in (HookType.START, HookType.ON_MESSAGE)
-                            and stdout_str
-                        ):
+                        if self.type in (HookType.START, HookType.ON_MESSAGE) and stdout_str:
                             self._inject_context(coder, stdout_str)
                 except Exception as parse_err:
                     if coder.verbose:

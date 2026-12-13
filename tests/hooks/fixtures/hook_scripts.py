@@ -24,12 +24,16 @@ if mode == "exit2":
     sys.stderr.write("blocked by policy")
     sys.exit(2)
 if mode == "deny":
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "permissionDecision": "deny",
-            "reason": "no edits allowed",
-        }
-    }))
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "permissionDecision": "deny",
+                    "reason": "no edits allowed",
+                }
+            }
+        )
+    )
 elif mode == "blockstop":
     print(json.dumps({"decision": "block", "reason": "stop reason from hook"}))
 elif mode == "postblock":
