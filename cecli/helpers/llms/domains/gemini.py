@@ -13,7 +13,7 @@ import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..media import MediaRef, media_emit, media_fallback_text
-from ..runtime import VERIFY_SSL, make_client
+from ..runtime import VERIFY_SSL, make_client, request_timeout
 from ..types import (
     Choice,
     CompletionChunk,
@@ -221,7 +221,9 @@ async def gemini_complete(
     hdrs = {"Content-Type": "application/json", **headers}
     params: Dict[str, str] = {}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         resp = await client.post(url, json=payload, headers=hdrs, params=params)
         resp.raise_for_status()
         data = resp.json()
@@ -244,7 +246,9 @@ async def gemini_stream(
     has_seen_tool_calls = False
     _stream_state["tool_indices"] = {}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         async with client.stream("POST", url, json=payload, headers=hdrs, params=params) as resp:
             resp.raise_for_status()
             async for json_obj in sse_json_lines(resp):

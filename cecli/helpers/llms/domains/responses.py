@@ -15,7 +15,7 @@ import json
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..media import MediaRef, media_emit, media_fallback_text
-from ..runtime import VERIFY_SSL, make_client
+from ..runtime import VERIFY_SSL, make_client, request_timeout
 from ..types import (
     Choice,
     CompletionChunk,
@@ -229,7 +229,9 @@ async def responses_complete(
 
     hdrs = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", **headers}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         resp = await client.post(url, json=payload, headers=hdrs)
         resp.raise_for_status()
         data = resp.json()
@@ -260,7 +262,9 @@ async def responses_stream(
     # another provider/model 400s on foreign reasoning ids/ciphertext).
     _stream_state["model"] = resolved["model"]
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         async with client.stream("POST", url, json=payload, headers=hdrs) as resp:
             resp.raise_for_status()
             async for json_obj in sse_json_lines(resp):

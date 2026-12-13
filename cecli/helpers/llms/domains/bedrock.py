@@ -19,7 +19,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..aws_sigv4 import AWSCredentials, resolve_aws_region, sign_request
 from ..media import MediaRef, container_format, media_emit, media_fallback_text
-from ..runtime import VERIFY_SSL, make_client
+from ..runtime import VERIFY_SSL, make_client, request_timeout
 from ..types import (
     Choice,
     CompletionChunk,
@@ -322,7 +322,9 @@ async def bedrock_complete(
 
     hdrs = _signed_headers(resolved, url, body.encode("utf-8"), headers)
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         resp = await client.post(url, content=body.encode("utf-8"), headers=hdrs)
         resp.raise_for_status()
         data = resp.json()

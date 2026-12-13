@@ -26,7 +26,7 @@ import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..media import MediaRef, media_emit, media_fallback_text
-from ..runtime import VERIFY_SSL, make_client
+from ..runtime import VERIFY_SSL, make_client, request_timeout
 from ..types import (
     Choice,
     CompletionChunk,
@@ -250,7 +250,9 @@ async def interactions_complete(
     payload["stream"] = False
     request_headers = _request_headers(headers)
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         resp = await client.post(url, json=payload, headers=request_headers)
         resp.raise_for_status()
         data = resp.json()
@@ -273,7 +275,9 @@ async def interactions_stream(
     request_headers = _request_headers(headers)
     state: Dict[str, Any] = {"steps": {}, "order": [], "arguments": {}}
 
-    async with make_client(timeout=DEFAULT_TIMEOUT, verify=VERIFY_SSL) as client:
+    async with make_client(
+        timeout=request_timeout(kwargs, DEFAULT_TIMEOUT), verify=VERIFY_SSL
+    ) as client:
         async with client.stream("POST", url, json=payload, headers=request_headers) as resp:
             resp.raise_for_status()
 
