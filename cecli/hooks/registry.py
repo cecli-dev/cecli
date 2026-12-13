@@ -121,7 +121,9 @@ class HookRegistry:
             with safe_open(config_file, "r") as f:
                 config = yaml.safe_load(f)
         except (yaml.YAMLError, IOError) as e:
-            self._record_diagnostic(f"Could not load hook config from {config_file}: {e}")
+            self._record_diagnostic(
+                f"Could not load hook config from {config_file}: {e}"
+            )
             return []
 
         if not config:
@@ -130,7 +132,9 @@ class HookRegistry:
         # Anthropic-format content in a .yml file (JSON is valid YAML) is
         # routed to the Anthropic loader instead of the cecli parser.
         if self.detect_format(config) == "anthropic":
-            return self.load_anthropic_config(config, source_dir=str(config_file.parent))
+            return self.load_anthropic_config(
+                config, source_dir=str(config_file.parent)
+            )
 
         if "hooks" not in config:
             config = {"hooks": config}
@@ -274,7 +278,10 @@ class HookRegistry:
                     # Unique auto-name avoids collisions between multiple
                     # Anthropic hooks (BaseHook would default every instance
                     # to the class name and the second registration fails).
-                    name = handler.get("name") or f"anthropic:{event_name}:{group_idx}:{handler_idx}"
+                    name = (
+                        handler.get("name")
+                        or f"anthropic:{event_name}:{group_idx}:{handler_idx}"
+                    )
 
                     try:
                         hook = AnthropicCommandHook(
@@ -303,105 +310,6 @@ class HookRegistry:
                             print(f"Warning: Could not register hook '{name}': {e}")
 
         return loaded
-
-    def _load_hooks_from_python_file(self, file_path: Path) -> List[str]:
-        """Load hooks from a Python file."""
-        try:
-            # Load the module using centralized plugin manager
-            module = load_module(file_path)
-
-            # Find all BaseHook subclasses in the module
-            hooks = []
-            for name, obj in inspect.getmembers(module):
-                if (
-                    inspect.isclass(obj)
-                    and issubclass(obj, BaseHook)
-                    and obj != BaseHook
-                    and obj != CommandHook
-                ):
-                    try:
-                        # Instantiate the hook
-                        hook = obj()
-                        self.hook_manager.register_hook(hook)
-                        hooks.append(hook.name)
-                    except ValueError as e:
-                        # Hook might already be registered; still count as loaded
-                        if "already exists" in str(e):
-                            hooks.append(hook.name)
-                        else:
-                            print(f"Warning: Could not register hook '{name}': {e}")
-                    except Exception as e:
-                        print(f"Warning: Could not instantiate hook {name}: {e}")
-
-            # Track loaded module
-            self.loaded_modules.add(module.__name__)
-
-            return hooks
-
-        except Exception as e:
-            print(f"Warning: Could not load hooks from {file_path}: {e}")
-            return []
-
-    def _create_hook_from_config(
-        self, hook_def: Dict[str, Any], hook_type: HookType
-    ) -> Optional[BaseHook]:
-        """Create a hook instance from configuration definition."""
-        if not isinstance(hook_def, dict):
-            print(f"Warning: Hook definition must be a dictionary, got {type(hook_def)}")
-            return None
-
-        # Get hook name
-        name = hook_def.get("name")
-        if not name:
-            print("Warning: Hook definition missing 'name' field")
-            return None
-
-        # Get priority, enabled state, and description
-        priority = hook_def.get("priority", 10)
-        enabled = hook_def.get("enabled", True)
-        description = hook_def.get("description")
-
-        # Check if it's a file-based hook or command hook
-        if "file" in hook_def:
-            # Python file hook
-            file_path = Path(hook_def["file"]).expanduser()
-            if not file_path.exists():
-                print(f"Warning: Hook file not found: {file_path}")
-                return None
-
-            # Load the module and find the hook class
-            hooks = self._load_hooks_from_python_file(file_path)
-            if not hooks:
-                print(f"Warning: No hooks found in file: {file_path}")
-                return None
-
-            # The hook should have been registered by _load_hooks_from_python_file
-            # We need to find it and update its priority/enabled state
-            if self.hook_manager.hook_exists(name):
-                hook = self.hook_manager._hooks_by_name[name]
-                hook.priority = priority
-                hook.enabled = enabled
-                if description is not None:
-                    hook.description = description
-                return hook
-            else:
-                print(f"Warning: Hook '{name}' not found in file {file_path}")
-                return None
-
-        elif "command" in hook_def:
-            # Command hook
-            command = hook_def["command"]
-            hook = CommandHook(
-                command=command, name=name, priority=priority, enabled=enabled, hook_type=hook_type
-            )
-            hook.type = hook_type
-            if description is not None:
-                hook.description = description
-            return hook
-
-        else:
-            print(f"Warning: Hook '{name}' must have either 'file' or 'command' field")
-            return None
 
     def load_default_hooks(self) -> List[str]:
         """Load hooks from default locations."""
@@ -467,7 +375,9 @@ class HookRegistry:
         try:
             yaml_data = yaml.dump(config_data)
 
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as temp_file:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".yml", delete=False
+            ) as temp_file:
                 temp_file.write(yaml_data)
                 temp_file_path = Path(temp_file.name)
 
@@ -478,7 +388,7 @@ class HookRegistry:
 
             return loaded_hooks
 
-        except json_module.JSONDecodeError as e:
+        except json.JSONDecodeError as e:
             self._record_diagnostic(f"Invalid JSON string for hooks configuration: {e}")
             return []
         except Exception as e:
@@ -532,7 +442,9 @@ class HookRegistry:
                     try:
                         hooks.append(obj())
                     except Exception as e:
-                        self._record_diagnostic(f"Could not instantiate hook {name}: {e}")
+                        self._record_diagnostic(
+                            f"Could not instantiate hook {name}: {e}"
+                        )
 
             self.loaded_modules.add(module.__name__)
             return hooks
@@ -576,10 +488,14 @@ class HookRegistry:
         if raw_type is not None:
             try:
                 declared_type = (
-                    raw_type if isinstance(raw_type, HookType) else HookType(str(raw_type))
+                    raw_type
+                    if isinstance(raw_type, HookType)
+                    else HookType(str(raw_type))
                 )
             except ValueError:
-                self._record_diagnostic(f"Invalid hook type '{raw_type}' for hook '{name}'")
+                self._record_diagnostic(
+                    f"Invalid hook type '{raw_type}' for hook '{name}'"
+                )
                 return None
 
             if hook_type is not None and declared_type != hook_type:
@@ -663,5 +579,7 @@ class HookRegistry:
 
             return hook
 
-        self._record_diagnostic(f"Hook '{name}' must have a 'file', 'path', or 'command' field")
+        self._record_diagnostic(
+            f"Hook '{name}' must have a 'file', 'path', or 'command' field"
+        )
         return None
