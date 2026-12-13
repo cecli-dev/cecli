@@ -847,6 +847,11 @@ class _LiteLLMFacade:
                 if kwargs.get(key) is not None:
                     passthrough[key] = kwargs[key]
 
+        # Timeout is a transport setting, not a model parameter.
+        # Preserve it for the downstream HTTP client.
+        if kwargs.get("timeout") is not None:
+            passthrough["timeout"] = kwargs["timeout"]
+
         # The model-config pipeline formatters (helpers.format_reasoning /
         # helpers.format_thinking) lift reasoning_effort/thinking OUT of
         # extra_body into top-level kwargs (models.py set_reasoning_effort /
