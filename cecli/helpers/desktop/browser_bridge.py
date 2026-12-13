@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover - the module also runs as a script
 DEFAULT_PORT = 9222
 PORT_CANDIDATES = (9222, 9223, 9224, 9225, 9334)
 PORT_FILE = ".cecli-browser-port"
-FRAME_INTERVAL = 0.04
+FRAME_INTERVAL = 0.1
 FRAME_QUALITY = 70
 MAX_DPR = 1.5
 MAX_CAST_WIDTH = 2048

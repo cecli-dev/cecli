@@ -173,6 +173,7 @@ class FileWatcher:
                 watch_filter=self.filter_func,
                 stop_event=self.stop_event,
                 ignore_permission_denied=True,
+                poll_delay_ms=1000,
             ):
                 if self.handle_changes(changes):
                     return

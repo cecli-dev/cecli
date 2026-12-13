@@ -96,7 +96,6 @@ impl ServerHandle {
 pub fn serve(backend: Arc<dyn Backend>, shutdown: Arc<AtomicBool>) -> io::Result<ServerHandle> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
-    listener.set_nonblocking(true)?;
 
     let token = generate_token()?;
     let path = bridge_file_path();
@@ -112,6 +111,7 @@ pub fn serve(backend: Arc<dyn Backend>, shutdown: Arc<AtomicBool>) -> io::Result
         health_cache: Mutex::new(None),
         timeout: backend_timeout(),
         shutdown: Arc::clone(&shutdown),
+        port,
     });
 
     let loop_state = Arc::clone(&state);
@@ -313,6 +313,7 @@ struct ServerState {
     health_cache: Mutex<Option<(Instant, Health)>>,
     timeout: Duration,
     shutdown: Arc<AtomicBool>,
+    port: u16,
 }
 
 enum CallResult<T> {
@@ -765,6 +766,7 @@ impl ServerState {
         let health = self.live_health();
         lock_unpoisoned(&self.observation).clear();
         self.shutdown.store(true, Ordering::SeqCst);
+        wake_listener(self.port);
 
         Response::json(
             200,
@@ -1051,22 +1053,28 @@ impl RequestError {
     }
 }
 
+/// Unblock a blocking [`TcpListener::accept`] loop during shutdown.
+pub fn wake_listener(port: u16) {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+}
+
 fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
     while !state.shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                // Windows inherits the listener's non-blocking mode on accept, which
-                // turns body reads into `WouldBlock`; request threads must block.
+                if state.shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+
                 let _ = stream.set_nonblocking(false);
                 let connection_state = Arc::clone(&state);
                 let _ = thread::Builder::new()
                     .name("ce-app-bridge-conn".to_string())
                     .spawn(move || handle_connection(stream, connection_state));
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => thread::sleep(Duration::from_millis(25)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     }
 }
@@ -2091,6 +2099,7 @@ mod tests {
     impl Drop for TestServer {
         fn drop(&mut self) {
             self.shutdown.store(true, Ordering::SeqCst);
+            wake_listener(self.port);
             if let Some(handle) = self.handle.take() {
                 handle.join();
             }

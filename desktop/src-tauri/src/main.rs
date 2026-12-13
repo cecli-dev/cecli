@@ -35,6 +35,7 @@ struct BridgeState(Mutex<Option<Child>>);
 struct BridgeHostState {
     shutdown: Arc<AtomicBool>,
     join: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    port: Option<u16>,
 }
 
 static RESOURCE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -203,24 +204,35 @@ fn start_bridge_host() -> Option<BridgeHostState> {
         }
     };
 
-    match port_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(port)) => eprintln!("app-harness bridge listening on http://127.0.0.1:{port}"),
-        Ok(Err(error)) => eprintln!("app-harness bridge failed to start: {error}"),
+    let port = match port_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(port)) => {
+            eprintln!("app-harness bridge listening on http://127.0.0.1:{port}");
+            Some(port)
+        }
+        Ok(Err(error)) => {
+            eprintln!("app-harness bridge failed to start: {error}");
+            None
+        }
         Err(error) => {
             eprintln!("app-harness bridge did not report a port: {error}");
             shutdown.store(true, Ordering::SeqCst);
+            None
         }
-    }
+    };
 
     Some(BridgeHostState {
         shutdown,
         join: Arc::new(Mutex::new(Some(join))),
+        port,
     })
 }
 
 /// Signal the hosted bridge and give it a moment to remove `bridge.json`.
 fn stop_bridge_host(state: &BridgeHostState) {
     state.shutdown.store(true, Ordering::SeqCst);
+    if let Some(port) = state.port {
+        ce_app_bridge::server::wake_listener(port);
+    }
 
     let Ok(mut guard) = state.join.lock() else {
         return;

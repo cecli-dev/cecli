@@ -70,7 +70,8 @@ class TodoPanel(OverlayPanelActions, Vertical):
             return
 
         agents = self._agent_snapshots()
-        self.border_title = "plans"
+        if self.border_title != "plans":
+            self.border_title = "plans"
         refresh_overlay_subtitles(self.app)
         if list(agents) != self._keys:
             self._sync_tabs(agents)

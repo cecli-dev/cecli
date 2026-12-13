@@ -25,7 +25,7 @@ class BackgroundCommandsPanel(OverlayPanelActions, Vertical):
     timeout fires, so the user can watch them continue.
     """
 
-    REFRESH_INTERVAL = 0.5
+    REFRESH_INTERVAL = 1.0
     MAX_TAIL_LINES = 500
 
     BINDINGS = [
@@ -73,7 +73,8 @@ class BackgroundCommandsPanel(OverlayPanelActions, Vertical):
             return
 
         commands = self._active_commands()
-        self.border_title = "commands"
+        if self.border_title != "commands":
+            self.border_title = "commands"
         refresh_overlay_subtitles(self.app)
 
         if list(commands) != self._keys:

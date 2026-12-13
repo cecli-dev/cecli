@@ -554,7 +554,8 @@ class BackgroundProcess:
     def _start_prompt_watcher(self) -> None:
         def watcher():
             while not self._exited_event.is_set():
-                time.sleep(0.1)
+                if self._exited_event.wait(1.0):
+                    break
                 if self.state != "running" or self.needs_input:
                     continue
                 if time.monotonic() - self._last_output_at < BG_PROMPT_QUIET_SECONDS:
