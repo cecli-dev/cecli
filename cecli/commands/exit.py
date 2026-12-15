@@ -13,8 +13,17 @@ class ExitCommand(BaseCommand):
 
     @classmethod
     async def execute(cls, io, coder, args, **kwargs):
-        """Execute the exit command with given parameters."""
-        # Check if running in TUI mode - use graceful exit to restore terminal
+        """Execute the exit command with given parameters.
+
+        TUI mode asks the UI to exit so the terminal is restored. ACP clients
+        own the process, so the command is masked there instead of terminating
+        the agent.
+        """
+        if getattr(io, "is_acp", False):
+            message = "Exiting is handled by the desktop app; close the window or session to exit."
+            io.tool_error(message)
+            return message
+
         if hasattr(io, "request_exit"):
             io.request_exit()
             # Give TUI time to process the exit message
