@@ -1,3 +1,7 @@
+### New Features
+- **Hook system**: Full parity with Anthropic's Claude Code hook events (33 events supported, up from 7). All 33 hook event types now supported with Python and JSON/Anthropic format parsing. Added `post_tool_use_failure`, `post_tool_batch`, and all remaining hook event triggers. See `cecli/website/docs/config/hooks.md` for complete documentation.
+- **MCP servers**: Context7 and DeepWiki MCP server support added. Both are opt-in per-project via `.cecli.conf.yml` or `--mcp-servers` flag. Context7 provides documentation lookup via `query-docs` tool; DeepWiki provides page crawling and Markdown conversion. Both support optional `Authorization: Bearer <API_KEY>` header for higher rate limits.
+
 ### Merged PRs
 
 * [MCP: #3937](https://github.com/Aider-AI/aider/pull/3937)

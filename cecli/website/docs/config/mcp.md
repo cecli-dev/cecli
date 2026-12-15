@@ -172,28 +172,9 @@ For more information about specific MCP servers and their capabilities, refer to
 
 ## Common MCP Servers
 
-Here are some commonly used MCP servers that can enhance cecli's capabilities:
-
-### Chrome DevTools
-
-Chrome DevTools MCP provides browser automation and debugging capabilities through Chrome's DevTools Protocol, enabling web page interaction, network monitoring, and performance analysis. It connects to a running Chrome instance and offers tools for web development testing and automation. Note: the configuration below requires you to start chrome with remote debugging enabled before starting the coding agent.
-
-```yaml
-mcp-servers:
-  mcpServers:
-    chrome-devtools:
-      transport: stdio
-      command: npx
-      args: [
-        "chrome-devtools-mcp@latest",
-        "--browser-url",
-        "http://127.0.0.1:9222"
-      ]
-```
-
 ### Context7
 
-Context7 MCP provides up-to-date, version-specific documentation and code examples directly from the source into your LLM prompts, eliminating outdated information and hallucinations. It offers a streamlined integration experience with built-in caching mechanisms and is optimized for explorative agentic workflows.
+Context7 MCP provides up-to-date, version-specific documentation and code examples directly from the source into your LLM prompts.
 
 ```yaml
 mcp-servers:
@@ -201,11 +182,14 @@ mcp-servers:
     context7:
       transport: http
       url: https://mcp.context7.com/mcp
+      # Optional: Add API Key for higher rate limits
+      # headers:
+      #   Authorization: "Bearer <your_context7_api_key>"
 ```
 
 ### DeepWiki
 
-DeepWiki MCP is an unofficial server that crawls Deepwiki URLs, converts pages to Markdown, and returns them as a single document or a list. It features domain safety, HTML sanitization, and link rewriting to provide clean, structured documentation from Deepwiki repositories.
+DeepWiki MCP is an unofficial server that crawls DeepWiki URLs and returns them as Markdown.
 
 ```yaml
 mcp-servers:
@@ -213,20 +197,6 @@ mcp-servers:
     deepwiki:
       transport: http
       url: https://mcp.deepwiki.com/mcp
-```
-
-
-### GitHub
-
-GitHub MCP provides access to GitHub repositories, issues, pull requests, and other GitHub resources. It enables AI models to interact with GitHub data, read repository contents, and perform various GitHub operations. The server runs in a Docker container and requires a GitHub Personal Access Token for authentication.
-
-```yaml
-mcp-servers:
-  mcpServers:
-    github:
-      transport: stdio
-      command: "docker"
-      args: [
         "run",
         "-i",
         "--rm",

@@ -38,15 +38,41 @@ hooks:
 
 ## Hook Types
 
-The following hook types are available:
-
-| Hook Type | Trigger Point |
-|-----------|---------------|
-| `start` | When the agent session begins. |
-| `on_message` | When a new user message is received. |
-| `end_message` | When message processing completes. |
-| `pre_tool` | Before a tool is executed. |
-| `post_tool` | After a tool execution completes. |
+| Anthropic Event | cecli Hook Type | Trigger Point | Metadata Placeholders | Matcher Domain |
+|-----------------|-----------------|---------------|----------------------|----------------|
+| `SessionStart` | `start` | When the agent session begins | `{timestamp}` `{coder_type}` `{source}` | `source` |
+| `Setup` | `setup` | When agent is initialized with `--init-only` | `{timestamp}` `{coder_type}` `{source}` | `source` |
+| `InstructionsLoaded` | `instructions_loaded` | When CLAUDE.md / AGENTS.md files are loaded | `{timestamp}` `{instructions}` | — (match-all) |
+| `ConfigChange` | `config_change` | When configuration changes | `{timestamp}` `{config}` | — (match-all) |
+| `CwdChanged` | `cwd_changed` | When working directory changes | `{timestamp}` `{cwd}` | `path` |
+| `DirectoryAdded` | `directory_added` | When a directory is added via `/add-dir` | `{timestamp}` `{path}` | `path` |
+| `UserPromptSubmit` | `on_message` | When a new user message is received | `{timestamp}` `{message}` `{message_length}` | — (match-all) |
+| `UserPromptExpansion` | `user_prompt_expansion` | Before prompt expansion | `{timestamp}` `{prompt}` | — (match-all) |
+| `PreToolUse` | `pre_tool` | Before a tool is executed | `{timestamp}` `{tool_name}` `{tool_name_normalized}` `{tool_args}` `{arg_string}` | `tool_name_normalized` |
+| `PreSkillShellCommand` | `pre_skill_shell_command` | Before skill shell command execution | `{timestamp}` `{command}` | `command` |
+| `PermissionRequest` | `permission_request` | When a tool requires permission | `{timestamp}` `{tool_name}` | `tool_name_normalized` |
+| `PermissionDenied` | `permission_denied` | When permission is auto-denied | `{timestamp}` `{tool_name}` `{reason}` | `tool_name_normalized` |
+| `PostToolUse` | `post_tool` | After a tool execution completes | `{timestamp}` `{tool_name}` `{tool_name_normalized}` `{tool_args}` `{arg_string}` `{output}` | `tool_name_normalized` |
+| `PostToolUseFailure` | `post_tool_use_failure` | When a tool execution fails | `{timestamp}` `{tool_name}` `{error}` | `tool_name_normalized` |
+| `PostToolBatch` | `post_tool_batch` | After parallel tool batch completes | `{timestamp}` `{tools}` | — (match-all) |
+| `Notification` | `notification` | For system notifications | `{timestamp}` `{message}` | — (match-all) |
+| `MessageDisplay` | `message_display` | During message streaming | `{timestamp}` `{message}` | — (match-all) |
+| `SubagentStart` | `subagent_start` | When a sub-agent spawns | `{timestamp}` `{name}` | `name` |
+| `SubagentStop` | `subagent_stop` | When a sub-agent finishes | `{timestamp}` `{name}` | `name` |
+| `TaskCreated` | `task_created` | When a task is created | `{timestamp}` `{task}` | — (match-all) |
+| `TaskCompleted` | `task_completed` | When a task is completed | `{timestamp}` `{task}` | — (match-all) |
+| `FileChanged` | `file_changed` | When a watched file changes | `{timestamp}` `{path}` | `path` |
+| `WorktreeCreate` | `worktree_create` | When a worktree is created | `{timestamp}` `{path}` | `path` |
+| `WorktreeRemove` | `worktree_remove` | When a worktree is removed | `{timestamp}` `{path}` | `path` |
+| `PreCompact` | `pre_compact` | Before context compaction | `{timestamp}` | — (match-all) |
+| `PostCompact` | `post_compact` | After context compaction | `{timestamp}` | — (match-all) |
+| `PreModelSwitch` | `pre_model_switch` | Before model switch | `{timestamp}` `{model}` | `model` |
+| `PostModelSwitch` | `post_model_switch` | After model switch | `{timestamp}` `{model}` | `model` |
+| `Stop` | `end_message` | When message processing completes | `{timestamp}` | — (match-all) |
+| `StopFailure` | `stop_failure` | On API errors during turn end | `{timestamp}` `{reason}` | — (match-all) |
+| `Interrupt` | `interrupt` | On user interrupt (Ctrl+C) | `{timestamp}` | — (match-all) |
+| `TeammateIdle` | `teammate_idle` | When a teammate is idle | `{timestamp}` | — (match-all) |
+| `SessionEnd` | `end` | When the agent session ends | `{timestamp}` `{coder_type}` | — (match-all) |
 | `end` | When the agent session ends. |
 
 ## Configuration Options
