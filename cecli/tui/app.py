@@ -28,7 +28,6 @@ from cecli.helpers.agents.service import AgentService
 from cecli.helpers.completion import find_at_mention
 from cecli.helpers.coroutines import is_active
 from cecli.helpers.file_system import FileSystemService, directory_completions
-from cecli.io import CommandCompletionException
 
 from .widgets import (
     BackgroundCommandsPanel,
@@ -2280,42 +2279,34 @@ class TUI(App):
             is_nested_host = commands.uses_full_args_completion(host)
 
             if is_nested_host and current_text.endswith(" "):
-                return current_text + completion
-            if len(parts) == 1 and current_text.endswith(" "):
-                return current_text + completion
+                completed = current_text + completion
+            elif len(parts) == 1 and current_text.endswith(" "):
+                completed = current_text + completion
             elif len(parts) == 1:
-                try:
-                    cmd_completions = commands.get_completions(completion)
-                    has_completions = cmd_completions is not None
-                except Exception as e:
-                    if isinstance(e, CommandCompletionException):
-                        has_completions = True
-                    else:
-                        has_completions = False
-
-                if has_completions:
-                    return completion.rstrip() + " "
-                else:
-                    return completion
+                completed = completion.rstrip()
             else:
                 if is_nested_host:
                     prefix = current_text[: current_text.rfind(parts[-1])]
-                    return prefix + completion
-                return parts[0] + " " + completion
+                    completed = prefix + completion
+                else:
+                    completed = parts[0] + " " + completion
         else:
             mention = find_at_mention(current_text)
             if mention is not None:
                 at_index, _, quoted = mention
                 if quoted:
-                    return f'{current_text[:at_index]}@"{completion}" '
-                return current_text[:at_index] + completion + " "
-
-            # Replace last word with completion
-            words = current_text.rsplit(maxsplit=1)
-            if len(words) > 1:
-                return words[0] + " " + completion
+                    completed = f'{current_text[:at_index]}@"{completion}"'
+                else:
+                    completed = current_text[:at_index] + completion
             else:
-                return completion
+                # Replace last word with completion
+                words = current_text.rsplit(maxsplit=1)
+                if len(words) > 1:
+                    completed = words[0] + " " + completion
+                else:
+                    completed = completion
+
+        return completed if completed.endswith(" ") else completed + " "
 
     def on_input_area_completion_requested(self, message: InputArea.CompletionRequested):
         """Handle completion request - show or update completion bar."""

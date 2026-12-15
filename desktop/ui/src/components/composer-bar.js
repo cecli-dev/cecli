@@ -259,21 +259,36 @@ export class ComposerBar extends LitElement {
 
   _on_keydown(event) {
     if (this._completions.length) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const key = event.key;
+      const lower_key = key.toLowerCase();
+
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
         event.preventDefault();
-        this._cycle_completion(event.key === 'ArrowDown' ? 1 : -1);
+        this._cycle_completion(key === 'ArrowDown' ? 1 : -1);
         return;
       }
 
       if (
-        (event.key === 'Tab' || event.code === 'Tab') &&
+        event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        (lower_key === 'n' || lower_key === 'p')
+      ) {
+        event.preventDefault();
+        this._cycle_completion(lower_key === 'n' ? 1 : -1);
+        return;
+      }
+
+      if (
+        (key === 'Tab' || event.code === 'Tab') &&
         !event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.isComposing
       ) {
         event.preventDefault();
-        this._cycle_completion(event.shiftKey ? -1 : 1);
+        this._accept_completion();
         return;
       }
 
@@ -534,14 +549,15 @@ export class ComposerBar extends LitElement {
     const quoted = mention && value[start + 1] === '"';
     const directory = choice.endsWith('/');
     let insert = choice;
+    let continues = false;
 
     if (mention) {
       insert = quoted ? `@"${choice}${directory ? '' : '"'}` : choice;
-      if (!directory) insert += ' ';
     } else if (choice.startsWith('/') && start === 0) {
-      insert = `${choice} `;
+      continues = true;
     }
 
+    if (!insert.endsWith(' ')) insert += ' ';
     textarea.value = value.slice(0, start) + insert;
     const end = textarea.value.length;
     textarea.setSelectionRange(end, end);
@@ -549,6 +565,7 @@ export class ComposerBar extends LitElement {
     this._auto_grow();
     this._dismiss_completions();
     textarea.focus();
+    if (continues) this._schedule_completions(textarea.value);
   }
 
   _dismiss_completions() {
