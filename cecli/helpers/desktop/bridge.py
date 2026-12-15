@@ -4425,6 +4425,7 @@ class ServerConfig:
         terminal_shell: str | None = None,
         static_root: str | None = None,
         install_root: str | None = None,
+        browser_config: Any = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -4438,6 +4439,7 @@ class ServerConfig:
         self.terminal_shell = terminal_shell
         self.static_root = static_root
         self.install_root = install_root
+        self.browser_config = browser_config
 
 
 def parse_args(argv: list[str]) -> ServerConfig:
@@ -4453,6 +4455,11 @@ def parse_args(argv: list[str]) -> ServerConfig:
     parser.add_argument("--port", type=int, default=8765, help="bind port")
     parser.add_argument("--workspace", default=os.getcwd(), help="workspace directory")
     parser.add_argument("--cecli", default=None, help="cecli executable")
+    parser.add_argument(
+        "--browser",
+        default=os.environ.get("CECLI_BROWSER") or None,
+        help="browser-harness configuration as a JSON/YAML string or file path",
+    )
     parser.add_argument("--open", action="store_true", help="open the UI in a browser")
     parser.add_argument(
         "--no-terminal",
@@ -4511,6 +4518,7 @@ def parse_args(argv: list[str]) -> ServerConfig:
         args.terminal_shell,
         args.static_root,
         args.install_root,
+        args.browser,
     )
 
 
@@ -4570,7 +4578,16 @@ async def run_server(
     )
     conf.ensure_browser_settings()
     onboarding = OnboardingService(manager, conf)
-    browser = BrowserBridge(theme=conf.theme())
+
+    from cecli.helpers.browser import parse_browser_config
+
+    browser_config = conf.browser_config()
+    env_browser = parse_browser_config(os.environ.get("CECLI_BROWSER"))
+    if env_browser:
+        browser_config.update(env_browser)
+    if config.browser_config:
+        browser_config.update(parse_browser_config(config.browser_config))
+    browser = BrowserBridge(theme=conf.theme(), browser_config=browser_config)
     terminal = TerminalManager(
         enabled=config.terminal_enabled and is_loopback_host(config.host),
         shell=config.terminal_shell,

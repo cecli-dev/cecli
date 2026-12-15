@@ -89,6 +89,20 @@ def parse_desktop_args(argv: list[str]) -> tuple[dict[str, Any] | None, list[str
         arg = argv[index]
         if arg == "--desktop-bridge":
             enabled = True
+        elif arg == "--browser":
+            if index + 1 < len(argv):
+                options["browser"] = argv[index + 1]
+                rest.extend([arg, argv[index + 1]])
+                index += 2
+                continue
+            rest.append(arg)
+            index += 1
+            continue
+        elif arg.startswith("--browser="):
+            options["browser"] = arg.split("=", 1)[1]
+            rest.append(arg)
+            index += 1
+            continue
         elif arg in _VALUE_FLAGS:
             index += 1
             if index >= len(argv):
@@ -112,6 +126,7 @@ def parse_desktop_args(argv: list[str]) -> tuple[dict[str, Any] | None, list[str
         "static_root": options.get("static_root"),
         "install_root": options.get("install_root"),
         "cecli": options.get("cecli"),
+        "browser": options.get("browser") or os.environ.get("CECLI_BROWSER") or None,
         "token": options.get("token") or os.environ.get("CECLI_DESKTOP_TOKEN") or "",
         "max_sessions": max(1, int(options.get("max_sessions", DEFAULT_MAX_SESSIONS))),
         "open_browser": bool(options.get("open_browser")),
@@ -144,6 +159,7 @@ def start_desktop_bridge(
         options["terminal_shell"],
         options["static_root"],
         options["install_root"],
+        options.get("browser"),
     )
 
     def serve() -> None:
