@@ -35,6 +35,12 @@ export function handle_event(store, payload, hooks = {}) {
       break;
     case 'update':
       if (!update_matches_session(store, payload)) break;
+      if (payload.update?.sessionUpdate === 'active_agent_update') {
+        if (typeof hooks.on_active_agent === 'function') {
+          hooks.on_active_agent(payload.update.agentSessionId || null, payload);
+        }
+        break;
+      }
       if (payload.update?.sessionUpdate === 'command_complete') {
         handle_command_complete(payload.update, hooks);
         break;

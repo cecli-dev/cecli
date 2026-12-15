@@ -67,6 +67,15 @@ def state_update(
     return payload
 
 
+def active_agent_update(agent_session_id: str | None = None, **extra: Any) -> dict[str, Any]:
+    """Build an ``active_agent_update`` payload for the focused transcript.
+
+    ``agentSessionId`` is the child session to show, or ``None`` for the
+    primary session.
+    """
+    return session_update("active_agent_update", agentSessionId=agent_session_id, **extra)
+
+
 def voice_update(state: str, text: str | None = None, **extra: Any) -> dict[str, Any]:
     """Build a ``voice_update`` payload for microphone recording.
 

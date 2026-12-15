@@ -206,6 +206,9 @@ class AcpInputOutput(InputOutput):
     def diff_event(self, file_path, diff, coder_uuid=None, **kwargs):
         self.agent.emitter_for(coder_uuid).diff(file_path, diff)
 
+    def focus_agent(self, agent_uuid, **kwargs):
+        self.agent.focus_agent(agent_uuid)
+
     def subagent_event(self, agent_uuid, event, **kwargs):
         self.agent.subagent_event(agent_uuid, event, **kwargs)
 

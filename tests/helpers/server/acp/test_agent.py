@@ -910,6 +910,7 @@ async def test_subagents_stay_in_the_parent_session_without_client_support(tmp_p
     io.subagent_event("w1", "created", parent_uuid="primary", name="worker")
     io.subagent_event("w1", "message", sender_uuid="primary", text="Fix the tests")
     io.subagent_event("w1", "running")
+    io.focus_agent("w1")
     io.stream_output("On it.", final=True, coder_uuid="w1")
 
     sent = notifications(transport)
@@ -950,6 +951,24 @@ async def test_nested_subagent_reports_to_its_parent(tmp_path):
         child,
         {"sessionUpdate": "subagent_update", "sessionId": grandchild, "capabilities": None},
     )
+
+
+async def test_focus_agent_switches_the_active_transcript(tmp_path):
+    agent, transport, io, _coder = await delegating_agent(tmp_path)
+    io.subagent_event("w1", "created", parent_uuid="primary", name="worker")
+    io.focus_agent("w1")
+    io.focus_agent("primary")
+
+    child = agent.subagents["w1"].session_id
+    focused = [
+        (session_id, update)
+        for session_id, update in notifications(transport)
+        if update["sessionUpdate"] == "active_agent_update"
+    ]
+    assert focused == [
+        ("s1", {"sessionUpdate": "active_agent_update", "agentSessionId": child}),
+        ("s1", {"sessionUpdate": "active_agent_update", "agentSessionId": None}),
+    ]
 
 
 def answer(transport, request, option_id):

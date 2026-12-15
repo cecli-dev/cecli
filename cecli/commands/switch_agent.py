@@ -68,6 +68,7 @@ class SwitchAgentCommand(BaseCommand):
             else:
                 agent_service.foreground_uuid = agent_uuid
             io.tool_output(f"Switched to agent: {agent_name}")
+            io.focus_agent(agent_uuid)
 
         return format_command_result(io, "switch-agent", f"Switched to agent '{agent_name}'")
 
