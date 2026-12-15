@@ -75,9 +75,9 @@ Field meanings:
 | `schedule` | none | 5-field cron expression, a preset (`@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`) or an interval (`@every 30m`). Without one the workflow runs only via `/workflows run` |
 | `timezone` | `local` | IANA zone the cron expression is interpreted in; `local` — like any unknown zone, which falls back with a warning — is treated as UTC |
 | `enabled` | true | Disabled workflows never tick and register no worker |
+| `scope` | `local` when `root` is set, else `global` | `local` or `global`. `global` loads and schedules the workflow from any session. `local` restricts it to sessions whose project root (git root, else cwd) is inside the folder given by `root`; a `local` workflow without `root` warns and loads from every folder |
 | `lease_timeout` | 30 | Minutes a scheduler instance holds the job lock before peers may steal an abandoned run |
-| `model` | inherited | Model (or sentinel) for the worker sub-agent |
-| `root` | session root | Working directory the worker operates in |
+| `root` | session root | Working directory the worker operates in. With `scope: local`, also the folder that sessions must run in for the workflow to load (relative paths resolve against the workflow file's directory) |
 | `repo` | — | Source repository for the optional worktree: a local path or remote URL. When the worktree is enabled, the run's root becomes the generated worktree checkout |
 | `worktree` | disabled | Set `true` to run the worker in an isolated git worktree, or `{branch: <ref>}` to choose the base ref to start from. See [Worktrees](worktrees.html) |
 | `hooks` | {} | Per-workflow hooks (start/end/pre_tool/…); run on the worker |
