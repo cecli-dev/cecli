@@ -289,8 +289,9 @@ class FakeTransport:
 
 
 class StubModel:
-    def __init__(self, name, accepts=("reasoning_effort",), effort=None, budget=None):
+    def __init__(self, name, accepts=("reasoning_effort",), effort=None, budget=None, role="model"):
         self.name = name
+        self.role = role
         self.accepts_settings = list(accepts)
         self.effort = effort
         self.budget = budget
@@ -1176,12 +1177,24 @@ def test_config_choices_map_to_commands(tmp_path):
 def test_agent_mode_picks_the_agent_model(tmp_path):
     config = SessionConfig()
     coder = StubCoder(tmp_path, edit_format="agent")
-    coder.agent_model = StubModel("big-model", effort="low")
+    coder.agent_model = StubModel("big-model", effort="low", role="agent")
 
     options = config.options(coder)
     assert current_value(options, "model") == "smart"
     assert current_value(options, "reasoning_effort") == "low"
     assert config.command(coder, "model", "fast") == "/agent-model fast"
+
+
+def test_model_switcher_dispatches_by_active_model_role(tmp_path):
+    config = SessionConfig()
+    coder = StubCoder(tmp_path, model=StubModel("big-model", role="editor"))
+    assert config.command(coder, "model", "fast") == "/editor-model fast"
+
+    coder.main_model = StubModel("big-model", role="weak")
+    assert config.command(coder, "model", "fast") == "/weak-model fast"
+
+    coder.main_model = StubModel("big-model", role="model")
+    assert config.command(coder, "model", "fast") == "/model fast"
 
 
 def config_request(request_id, config_id, value, session_id="s1"):
