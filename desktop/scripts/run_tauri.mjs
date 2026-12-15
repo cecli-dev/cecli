@@ -74,18 +74,17 @@ function is_wsl() {
 }
 
 /**
- * Mirror `configure_webkit()` in src-tauri/src/main.rs.
- *
- * `WEBKIT_DISABLE_DMABUF_RENDERER` is never set: current WebKitGTK leaves the
- * renderer buffer transport empty, which crashes the UI process on the first
- * composited frame. `WEBKIT_DMABUF_RENDERER_FORCE_SHM` is the safe knob.
+ * Mirror the version-independent parts of `configure_webkit()` in
+ * src-tauri/src/main.rs. Native Linux `FORCE_SHM` vs `DISABLE_DMABUF_RENDERER`
+ * selection is left to the Rust binary, which checks the runtime WebKitGTK
+ * version.
  */
 function apply_webkit_policy(env) {
   const wsl = is_wsl();
 
   if (is_enabled(env.CECLI_SOFTWARE_WEBKIT)) {
-    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
     set_env_if_unset(env, 'WEBKIT_DISABLE_COMPOSITING_MODE', '1');
+    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '1');
     set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
     set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
 
@@ -96,7 +95,7 @@ function apply_webkit_policy(env) {
   if (is_enabled(env.CECLI_HARDWARE_WEBKIT)) return;
 
   if (wsl) {
-    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
+    set_env_if_unset(env, 'WEBKIT_DISABLE_DMABUF_RENDERER', '1');
     set_env_if_unset(env, 'LIBGL_ALWAYS_SOFTWARE', '1');
     set_env_if_unset(env, 'GALLIUM_DRIVER', 'llvmpipe');
     return;
@@ -105,10 +104,6 @@ function apply_webkit_policy(env) {
   const nvidia = nvidia_loaded();
   const wayland = is_wayland_session(env);
   const x11_backend = forces_x11_backend(env);
-
-  if (nvidia || (wayland && x11_backend)) {
-    set_env_if_unset(env, 'WEBKIT_DMABUF_RENDERER_FORCE_SHM', '1');
-  }
 
   if (nvidia && wayland && !x11_backend) {
     set_env_if_unset(env, '__NV_DISABLE_EXPLICIT_SYNC', '1');

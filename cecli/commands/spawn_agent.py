@@ -33,6 +33,7 @@ class SpawnAgentCommand(BaseCommand):
 
             # Set the newly spawned agent as the foreground agent
             agent_service.foreground_uuid = info.coder.uuid
+            io.focus_agent(info.coder.uuid)
 
             if coder.tui and coder.tui():
                 tui = coder.tui()

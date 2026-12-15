@@ -7,6 +7,8 @@ description: The scheduler turns workflow schedule entries into runs, coordinati
 
 The [scheduler](workflows.html) is the component that turns a [workflow](workflows.html) `schedule:` key into actual runs. It lives inside a running cecli session — there is no separate process to install or start.
 
+Scheduled workflow definitions are loaded by folder: repo-local files only exist in their own project, while a global workflow under `~/.cecli/workflows/` gets an independent scheduled copy in every project root where a session loads it. A workflow with `root:` set defaults to `scope: local` and only loads in that folder; set `scope: global` to make it load everywhere. Explicit `scope: local` without `root` warns and loads from every folder.
+
 ## Running it
 
 The scheduler starts automatically in any interactive cecli session that has at least one enabled, scheduled workflow. It is configured as an object in `.cecli.conf.yml`:

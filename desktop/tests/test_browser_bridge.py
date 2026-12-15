@@ -174,6 +174,89 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(size["maxHeight"], 2048)
 
 
+class BrowserConfigTests(unittest.TestCase):
+    def test_browser_config_sets_profile_port_and_headless_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile = Path(temp_dir) / "custom-profile"
+            with mock.patch.object(browser_bridge, "find_browser", return_value=None):
+                bridge = BrowserBridge(
+                    browser_config={
+                        "user_data_dir": str(profile),
+                        "port": "9444",
+                        "headless": "true",
+                    }
+                )
+                state = bridge.snapshot()
+        self.assertEqual(state["profile"], str(profile))
+        self.assertEqual(state["port"], 9444)
+        self.assertEqual(state["windowMode"], "headless")
+
+    def test_configured_port_overrides_saved_port(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile = Path(temp_dir)
+            (profile / browser_bridge.PORT_FILE).write_text("9999", encoding="utf-8")
+            bridge = BrowserBridge(profile=profile, browser_config={"port": 9444})
+        self.assertEqual(bridge.snapshot()["port"], 9444)
+
+    def test_cdp_url_configures_the_endpoint(self) -> None:
+        bridge = BrowserBridge(browser_config={"cdp_url": "http://127.0.0.1:9555/"})
+        state = bridge.snapshot()
+        self.assertEqual(state["port"], 9555)
+        self.assertEqual(state["cdpUrl"], "http://127.0.0.1:9555")
+        self.assertTrue(state["available"])
+
+    def test_launch_command_is_formatted_and_used(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bridge = BrowserBridge(
+                browser_config={
+                    "launch_command": (
+                        "custom-browser --port={port} --profile={profile_dir} {headless} {url}"
+                    ),
+                    "port": 9555,
+                    "user_data_dir": temp_dir,
+                    "headless": True,
+                }
+            )
+            process = mock.Mock()
+            process.poll.return_value = None
+            with mock.patch.object(
+                browser_bridge.subprocess, "Popen", return_value=process
+            ) as popen:
+                bridge._wait_for_debugger = mock.AsyncMock(return_value=True)
+                bridge._write_saved_port = mock.Mock()
+                asyncio.run(bridge._ensure_browser())
+            command = popen.call_args.args[0]
+            self.assertIsInstance(command, str)
+            self.assertIn("--port=9555", command)
+            self.assertIn(f"--profile={temp_dir}", command)
+            self.assertIn("--headless=new", command)
+            self.assertIn("about:blank", command)
+            self.assertTrue(popen.call_args.kwargs["shell"])
+
+    def test_launch_false_refuses_to_start_a_browser(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            executable = Path(temp_dir) / "chrome"
+            executable.write_text("#!/bin/sh\n", encoding="utf-8")
+            bridge = BrowserBridge(
+                executable=str(executable),
+                profile=Path(temp_dir) / "profile",
+                port=9999,
+                browser_config={"launch": False},
+            )
+            bridge._profile_active = mock.Mock(return_value=False)
+            bridge._debugger_up = mock.AsyncMock(return_value=False)
+            with self.assertRaises(BrowserError) as caught:
+                asyncio.run(bridge._ensure_browser())
+        self.assertIn("disabled", str(caught.exception))
+
+    def test_unreachable_cdp_url_does_not_launch(self) -> None:
+        bridge = BrowserBridge(browser_config={"cdp_url": "http://127.0.0.1:9555"})
+        bridge._debugger_up = mock.AsyncMock(return_value=False)
+        with self.assertRaises(BrowserError) as caught:
+            asyncio.run(bridge._ensure_browser())
+        self.assertIn("not reachable", str(caught.exception))
+
+
 class WindowModeTests(unittest.TestCase):
     def test_flags_for_each_mode(self) -> None:
         headless = _window_flags("headless")

@@ -289,8 +289,9 @@ class FakeTransport:
 
 
 class StubModel:
-    def __init__(self, name, accepts=("reasoning_effort",), effort=None, budget=None):
+    def __init__(self, name, accepts=("reasoning_effort",), effort=None, budget=None, role="model"):
         self.name = name
+        self.role = role
         self.accepts_settings = list(accepts)
         self.effort = effort
         self.budget = budget
@@ -910,6 +911,7 @@ async def test_subagents_stay_in_the_parent_session_without_client_support(tmp_p
     io.subagent_event("w1", "created", parent_uuid="primary", name="worker")
     io.subagent_event("w1", "message", sender_uuid="primary", text="Fix the tests")
     io.subagent_event("w1", "running")
+    io.focus_agent("w1")
     io.stream_output("On it.", final=True, coder_uuid="w1")
 
     sent = notifications(transport)
@@ -950,6 +952,24 @@ async def test_nested_subagent_reports_to_its_parent(tmp_path):
         child,
         {"sessionUpdate": "subagent_update", "sessionId": grandchild, "capabilities": None},
     )
+
+
+async def test_focus_agent_switches_the_active_transcript(tmp_path):
+    agent, transport, io, _coder = await delegating_agent(tmp_path)
+    io.subagent_event("w1", "created", parent_uuid="primary", name="worker")
+    io.focus_agent("w1")
+    io.focus_agent("primary")
+
+    child = agent.subagents["w1"].session_id
+    focused = [
+        (session_id, update)
+        for session_id, update in notifications(transport)
+        if update["sessionUpdate"] == "active_agent_update"
+    ]
+    assert focused == [
+        ("s1", {"sessionUpdate": "active_agent_update", "agentSessionId": child}),
+        ("s1", {"sessionUpdate": "active_agent_update", "agentSessionId": None}),
+    ]
 
 
 def answer(transport, request, option_id):
@@ -1157,12 +1177,24 @@ def test_config_choices_map_to_commands(tmp_path):
 def test_agent_mode_picks_the_agent_model(tmp_path):
     config = SessionConfig()
     coder = StubCoder(tmp_path, edit_format="agent")
-    coder.agent_model = StubModel("big-model", effort="low")
+    coder.agent_model = StubModel("big-model", effort="low", role="agent")
 
     options = config.options(coder)
     assert current_value(options, "model") == "smart"
     assert current_value(options, "reasoning_effort") == "low"
     assert config.command(coder, "model", "fast") == "/agent-model fast"
+
+
+def test_model_switcher_dispatches_by_active_model_role(tmp_path):
+    config = SessionConfig()
+    coder = StubCoder(tmp_path, model=StubModel("big-model", role="editor"))
+    assert config.command(coder, "model", "fast") == "/editor-model fast"
+
+    coder.main_model = StubModel("big-model", role="weak")
+    assert config.command(coder, "model", "fast") == "/weak-model fast"
+
+    coder.main_model = StubModel("big-model", role="model")
+    assert config.command(coder, "model", "fast") == "/model fast"
 
 
 def config_request(request_id, config_id, value, session_id="s1"):

@@ -21,6 +21,7 @@ import binascii
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -535,25 +536,82 @@ class BrowserBridge:
         port: int | None = None,
         window_mode: str | None = None,
         theme: str | None = None,
+        browser_config: dict[str, Any] | str | None = None,
     ) -> None:
+        config = _parse_browser_config(browser_config)
+        launch_command = config.get("launch_command")
+        if isinstance(launch_command, str) and launch_command.strip():
+            launch_command = launch_command.strip()
+        else:
+            launch_command = None
+        self._launch_command = launch_command
+        self._launch_enabled = _as_bool(config.get("launch"), True)
+        self._launch_timeout = _as_float(config.get("launch_timeout"), LAUNCH_TIMEOUT)
+
         self._executable = os.path.expanduser(executable) if executable else None
+        if self._executable is None and launch_command:
+            self._executable = _executable_from_launch_command(launch_command)
+
+        config_headless = _as_bool(config.get("headless"), False)
         self._requested_window_mode = window_mode
+        if (
+            self._requested_window_mode is None
+            and config_headless
+            and not os.environ.get(WINDOW_MODE_ENV, "").strip()
+        ):
+            self._requested_window_mode = "headless"
         self._theme = _normalize_theme(theme)
+
+        config_profile = config.get("user_data_dir")
+        if isinstance(config_profile, str) and config_profile.strip():
+            config_profile = config_profile.strip()
+        else:
+            config_profile = None
         profile_value = (
             profile
             or os.environ.get("CECLI_BROWSER_PROFILE")
+            or config_profile
             or os.path.join("~", ".cecli", "desktop", "browser-profile")
         )
         self._profile = Path(os.path.expanduser(str(profile_value)))
+
+        self._cdp_url: str | None = None
+        self._cdp_host: str | None = None
+        cdp_url = _normalize_cdp_url(config.get("cdp_url"))
+        cdp_port: int | None = None
+        if cdp_url:
+            self._cdp_url = cdp_url
+            parsed = urllib.parse.urlsplit(cdp_url)
+            self._cdp_host = parsed.hostname or "127.0.0.1"
+            try:
+                cdp_port = parsed.port or DEFAULT_PORT
+            except ValueError:
+                cdp_port = DEFAULT_PORT
+
         env_port = os.environ.get("CECLI_BROWSER_CDP_PORT")
-        self._port_explicit = port is not None or bool(env_port)
+        config_port = config.get("port")
+        if cdp_port is not None:
+            raw_port = cdp_port
+        elif port is not None:
+            raw_port = port
+        elif env_port:
+            raw_port = env_port
+        elif config_port:
+            raw_port = config_port
+        else:
+            raw_port = None
+        self._port_explicit = raw_port is not None
         try:
-            self._preferred_port = int(port if port is not None else env_port or DEFAULT_PORT)
+            self._preferred_port = int(raw_port if raw_port is not None else DEFAULT_PORT)
         except (TypeError, ValueError):
             self._preferred_port = DEFAULT_PORT
-        self._port = self._read_saved_port() or self._preferred_port
+        self._port = (
+            self._preferred_port
+            if self._port_explicit
+            else (self._read_saved_port() or self._preferred_port)
+        )
 
-        self._host = "127.0.0.1"
+        self._host = self._cdp_host or "127.0.0.1"
         self._process: subprocess.Popen[Any] | None = None
         self._window_mode: str | None = None
         self._hide_task: asyncio.Task[Any] | None = None
@@ -598,13 +656,15 @@ class BrowserBridge:
         """Cheap, never-raising state for the UI."""
 
         try:
-            executable = self._executable or find_browser()
+            executable = self._executable
+            if not executable and not self._launch_command and not self._cdp_url:
+                executable = find_browser()
             running = bool(
                 (self._session is not None and not self._session.closed)
                 or (self._process is not None and self._process.poll() is None)
             )
             return {
-                "available": bool(executable),
+                "available": bool(executable or self._launch_command or self._cdp_url),
                 "running": running,
                 "theme": self._theme,
                 "browser": browser_name(executable) if executable else None,
@@ -615,7 +675,7 @@ class BrowserBridge:
                 ),
                 "profile": str(self._profile),
                 "port": self._port,
-                "cdpUrl": f"http://{self._host}:{self._port}",
+                "cdpUrl": self._current_cdp_url(),
                 "url": self._url,
                 "title": self._title,
                 "error": self._error,
@@ -644,7 +704,7 @@ class BrowserBridge:
                 "windowMode": self._window_mode,
                 "profile": str(self._profile),
                 "port": self._port,
-                "cdpUrl": f"http://{self._host}:{self._port}",
+                "cdpUrl": self._current_cdp_url(),
                 "url": self._url,
                 "title": self._title,
                 "error": str(err),
@@ -659,6 +719,16 @@ class BrowserBridge:
                 "cursor": self._cursor,
                 "scroll": dict(self._scroll) if self._scroll_known else None,
             }
+
+    def _current_cdp_url(self) -> str:
+        """The CDP endpoint the bridge is attached to or launching on."""
+
+        if self._cdp_url:
+            return self._cdp_url
+        host = self._host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self._port}"
 
     async def start(self) -> dict[str, Any]:
         """Launch or attach to the browser and open the cached page target."""
@@ -1258,7 +1328,14 @@ class BrowserBridge:
             return session
 
     async def _ensure_browser(self) -> None:
-        executable = self._executable or find_browser()
+        if self._cdp_url is not None:
+            if await self._debugger_up():
+                return
+            raise BrowserError(f"browser is not reachable at {self._cdp_url}")
+
+        executable = self._executable
+        if not executable and not self._launch_command:
+            executable = find_browser()
         if executable:
             self._executable = executable
 
@@ -1270,12 +1347,16 @@ class BrowserBridge:
         if self._profile_active() and await self._debugger_up():
             return
 
-        if not executable:
-            raise BrowserError(
-                "no Chrome, Edge, Chromium or Brave browser was found; set CECLI_BROWSER_BIN"
-            )
-        if not os.path.isfile(executable):
-            raise BrowserError(f"browser executable not found: {executable}")
+        if self._launch_command is None:
+            if not executable:
+                raise BrowserError(
+                    "no Chrome, Edge, Chromium or Brave browser was found; set CECLI_BROWSER_BIN"
+                )
+            if not os.path.isfile(executable):
+                raise BrowserError(f"browser executable not found: {executable}")
+
+        if not self._launch_enabled:
+            raise BrowserError("browser launch is disabled by configuration")
 
         try:
             self._profile.mkdir(parents=True, exist_ok=True)
@@ -1285,9 +1366,20 @@ class BrowserBridge:
         if not self._port_explicit:
             self._port = self._choose_port()
 
-        profile = _browser_profile_arg(self._profile, executable)
+        profile = (
+            _browser_profile_arg(self._profile, executable) if executable else str(self._profile)
+        )
         self._window_mode = _resolve_window_mode(executable, self._requested_window_mode)
-        args = _launch_args(executable, self._port, profile, self._window_mode, self._theme)
+        browser_label = browser_name(executable) or "browser"
+        if self._launch_command:
+            args: Any = _format_launch_command(
+                self._launch_command, self._port, profile, self._window_mode
+            )
+            use_shell = True
+        else:
+            args = _launch_args(executable, self._port, profile, self._window_mode, self._theme)
+            use_shell = False
+
         kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
@@ -1306,9 +1398,9 @@ class BrowserBridge:
                 kwargs["preexec_fn"] = parent_death_hook
 
         try:
-            self._process = subprocess.Popen(args, **kwargs)
+            self._process = subprocess.Popen(args, shell=use_shell, **kwargs)
         except OSError as err:
-            raise BrowserError(f"could not launch {browser_name(executable)}: {err}") from err
+            raise BrowserError(f"could not launch {browser_label}: {err}") from err
 
         if not await self._wait_for_debugger():
             process = self._process
@@ -1322,9 +1414,7 @@ class BrowserBridge:
                     await asyncio.to_thread(process.wait, 2.0)
                 except OSError:
                     pass
-            raise BrowserError(
-                f"{browser_name(executable)} did not expose its debugging port on {self._port}"
-            )
+            raise BrowserError(f"{browser_label} did not expose its debugging port on {self._port}")
 
         if self._window_mode == "minimized":
             await _minimize_window(self._process)
@@ -1333,8 +1423,10 @@ class BrowserBridge:
 
         self._write_saved_port()
 
-    async def _wait_for_debugger(self, timeout: float = LAUNCH_TIMEOUT) -> bool:
-        deadline = asyncio.get_running_loop().time() + timeout
+    async def _wait_for_debugger(self, timeout: float | None = None) -> bool:
+        deadline = asyncio.get_running_loop().time() + (
+            self._launch_timeout if timeout is None else timeout
+        )
         while asyncio.get_running_loop().time() < deadline:
             if self._process is not None and self._process.poll() is not None:
                 return False
@@ -1425,6 +1517,8 @@ class BrowserBridge:
         return False
 
     def _debug_host_candidates(self) -> list[str]:
+        if self._cdp_host:
+            return [self._cdp_host]
         executable = self._executable or ""
         if os.name != "nt" and executable.lower().endswith(".exe") and _is_wsl():
             hosts = ["127.0.0.1", "host.docker.internal"]
@@ -2868,3 +2962,103 @@ def _prune_directory(directory: Path, max_age: float = 86400.0) -> None:
                 path.unlink()
     except OSError:
         return
+
+
+def _parse_browser_config(value: Any) -> dict[str, Any]:
+    """Normalize a browser config mapping from a dict or JSON/YAML string."""
+
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return dict(value)
+    if not isinstance(value, str):
+        return {}
+    try:
+        from cecli.helpers.browser import parse_browser_config
+
+        return parse_browser_config(value)
+    except (ImportError, OSError, ValueError):
+        return {}
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("1", "true", "yes", "on"):
+            return True
+        if normalized in ("0", "false", "no", "off"):
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _executable_from_launch_command(command: str) -> str | None:
+    """Resolve the leading executable of a configured launch command."""
+
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        parts = command.split()
+    token = None
+    for part in parts:
+        if "=" in part and not os.path.exists(part):
+            continue
+        token = part
+        break
+    if not token:
+        return None
+    expanded = os.path.expanduser(token)
+    if os.path.isfile(expanded):
+        return expanded
+    found = shutil.which(expanded)
+    if found:
+        return found
+    if os.path.sep in expanded or (os.altsep and os.altsep in expanded):
+        return expanded
+    return None
+
+
+def _normalize_cdp_url(value: Any) -> str | None:
+    """Return a validated http(s) CDP endpoint, or None."""
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip().rstrip("/")
+    if not text:
+        return None
+    if "://" not in text:
+        text = f"http://{text}"
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return text
+
+
+def _format_launch_command(command: str, port: int, profile: str, mode: str) -> str:
+    """Substitute browser launch placeholders in a configured command."""
+
+    headless = "--headless=new" if mode == "headless" else ""
+    try:
+        return command.format(
+            port=port,
+            user_data_dir=profile,
+            profile_dir=profile,
+            headless=headless,
+            url="about:blank",
+        )
+    except (KeyError, IndexError, ValueError):
+        return command

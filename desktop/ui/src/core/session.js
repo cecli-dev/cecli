@@ -111,6 +111,7 @@ export class Session {
           this.clear_permission_cleanup(bridge_id);
           this._open_pending_asides();
         },
+        on_active_agent: (session_id) => this._on_active_agent(bridge_id, session_id),
         on_command_complete: (command, update) =>
           this._on_command_complete(command, update),
       });
@@ -848,6 +849,11 @@ export class Session {
     if (!this.pending_asides) return;
     this.pending_asides = false;
     this._open_asides_panel();
+  }
+
+  _on_active_agent(bridge_id, session_id) {
+    if (bridge_id && bridge_id !== this.store.active_bridge_id) return;
+    return this.select_agent(bridge_id, session_id);
   }
 
   _on_command_complete(command, update) {

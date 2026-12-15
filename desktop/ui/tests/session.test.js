@@ -156,6 +156,21 @@ test('a /btw prompt opens the asides panel when the turn finishes', async () => 
   });
 });
 
+test('active_agent changes select the sub-agent on the active bridge', () => {
+  const store = new Store(create_initial_state());
+  store.set_active('b1');
+  const session = new Session(store);
+  const calls = [];
+  session.select_agent = async (bridge_id, session_id) => {
+    calls.push([bridge_id, session_id]);
+  };
+
+  session._on_active_agent('b1', 'c1');
+  session._on_active_agent('other', 'c2');
+
+  assert.deepEqual(calls, [['b1', 'c1']]);
+});
+
 test('a generation-time /btw command opens the asides panel when it completes', () => {
   const store = new Store(create_initial_state());
   const session = new Session(store);

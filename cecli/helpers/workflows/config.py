@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import fields
 from pathlib import Path
@@ -36,7 +37,13 @@ import yaml
 
 from cecli.decoding import safe_open
 
-from .models import ON_FAILURE_MODES, WORKFLOW_NAME_RE, TaskConfig, WorkflowConfig
+from .models import (
+    ON_FAILURE_MODES,
+    WORKFLOW_NAME_RE,
+    TaskConfig,
+    WorkflowConfig,
+    _normalize_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +73,7 @@ def load_workflows(
     merged_config: Optional[Dict[str, Any]] = None,
     git_root: Optional[Any] = None,
     include_defaults: bool = True,
+    scope_root: Optional[Any] = None,
 ) -> List[WorkflowConfig]:
     """Load every workflow definition visible to this session.
 
@@ -73,9 +81,18 @@ def load_workflows(
     skipped with a warning so the remaining workflows still load.
     """
     configs: List[WorkflowConfig] = []
+    root = (
+        Path(scope_root if scope_root is not None else (git_root if git_root else Path.cwd()))
+        .expanduser()
+        .resolve()
+    )
 
     for raw, path, label in resolve_workflow_configs(
-        config_arg, merged_config, git_root, include_defaults=include_defaults
+        config_arg,
+        merged_config,
+        git_root,
+        include_defaults=include_defaults,
+        scope_root=root,
     ):
         wf = _build(raw, path, label)
         if wf is not None:
@@ -90,6 +107,7 @@ def resolve_workflow_configs(
     merged_config: Optional[Dict[str, Any]] = None,
     git_root: Optional[Any] = None,
     include_defaults: bool = True,
+    scope_root: Optional[Any] = None,
 ) -> List[_Discovered]:
     """Return ``(raw mapping, source path, source label)`` in precedence order.
 
@@ -113,6 +131,14 @@ def resolve_workflow_configs(
 
     if include_defaults:
         ordered += _entries_from_defaults()
+
+    if scope_root is not None:
+        root = Path(scope_root).expanduser().resolve()
+        ordered = [
+            item
+            for item in ordered
+            if _scope_matches(item[0].get("scope"), item[0].get("root"), root, item[1])
+        ]
 
     return _dedupe(ordered)
 
@@ -155,6 +181,15 @@ def validate_workflow_config(wf: WorkflowConfig, raw: Optional[Dict[str, Any]] =
             raise ValueError(f"{where}: '{key}' must be a list of strings")
     if wf.servers != [s.lower() for s in wf.servers]:
         wf.servers = [s.lower() for s in wf.servers]
+
+    if norm.get("scope") is not None and not isinstance(norm["scope"], str):
+        raise ValueError(f"{where}: 'scope' must be 'local' or 'global'")
+
+    if wf.scope not in ("local", "global"):
+        raise ValueError(f"{where}: 'scope' must be 'local' or 'global'")
+
+    if wf.scope == "local" and not (wf.root and str(wf.root).strip()):
+        warnings.append("'scope: local' has no 'root'; workflow will load in every folder")
 
     if wf.on_failure not in ON_FAILURE_MODES:
         raise ValueError(
@@ -325,6 +360,45 @@ def _unknown_key_warnings(norm: Dict[str, Any], where: str) -> List[str]:
         return []
 
     return [f"unknown key(s) ignored: {', '.join(unknown)}"]
+
+
+def _scope_matches(
+    scope: Any, root_value: Any, root: Path, source_path: Optional[str] = None
+) -> bool:
+    """Return whether *root* is allowed by a workflow's scope and root fields."""
+
+    from cecli.main import interpolate_env_vars
+
+    try:
+        scope = _normalize_scope(
+            interpolate_env_vars(scope) if isinstance(scope, str) else scope, root_value
+        )
+    except ValueError:
+        # Leave malformed values for validation to report.
+        return True
+
+    if scope == "global":
+        return True
+
+    if not isinstance(root_value, str) or not root_value.strip():
+        # Validation warns about a missing root; fail open rather than hiding it.
+        return True
+
+    expanded = os.path.expanduser(interpolate_env_vars(root_value).strip())
+    path = Path(expanded)
+
+    if not path.is_absolute():
+        base = Path(source_path).expanduser().parent if source_path else Path.cwd()
+        path = base / path
+
+    target = path.resolve()
+
+    try:
+        root.relative_to(target)
+    except ValueError:
+        return False
+
+    return True
 
 
 def _entries_from_arg(config_arg: str) -> List[_Discovered]:
