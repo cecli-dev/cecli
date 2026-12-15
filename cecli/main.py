@@ -868,6 +868,8 @@ async def main_async(
         args.linear_output = True
         args.fancy_input = False
         args.pretty = False
+        if args.map_tokens is None:
+            args.map_tokens = 0
 
     if args.workspaces:
         # Interpolate environment variables in the workspaces argument
