@@ -4,7 +4,9 @@ This package provides an experimental TUI (Terminal User Interface) for cecli
 using the Textual framework. Launch with: cecli --tui
 """
 
+import atexit
 import queue
+import sys
 import weakref
 
 from cecli.commands import ReloadProgramSignal
@@ -65,6 +67,63 @@ def create_tui_io(args, editing_mode):
     return io, output_queue, input_queue
 
 
+_TERMINAL_RESET = (
+    "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l"
+    "\x1b[<u"
+    "\x1b[?1049l"
+    "\x1b[?25h"
+)
+
+_terminal_restore_done = False
+
+
+def _restore_terminal_safety() -> None:
+    """Best-effort reset of terminal modes after a TUI crash or abnormal exit.
+
+    Writes fixed reset sequences (mouse reporting off, Kitty keyboard protocol
+    off, alternate screen off, cursor visible) to ``sys.__stdout__`` — the real
+    terminal, not Textual's captured stream — so a crashed TUI cannot leave the
+    terminal printing mouse-report garbage. Idempotent (one write per TUI
+    session, rearmed on each launch) and TTY-guarded; swallows all errors.
+    """
+    global _terminal_restore_done
+
+    if _terminal_restore_done:
+        return
+
+    _terminal_restore_done = True
+
+    try:
+        stdout = sys.__stdout__
+        if stdout is None or not callable(getattr(stdout, "isatty", None)):
+            return
+
+        if not stdout.isatty():
+            return
+
+        stdout.write(_TERMINAL_RESET)
+        stdout.flush()
+        _drain_stdin()
+    except Exception:
+        pass
+
+
+def _drain_stdin() -> None:
+    """Best-effort discard of pending keyboard input (Windows only).
+
+    Bytes typed while the TUI was dying would otherwise be consumed by the
+    shell. Skipped silently where ``msvcrt`` is unavailable (documented
+    limitation).
+    """
+    try:
+        import msvcrt
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    except Exception:
+        pass
+
+
 async def launch_tui(coder, output_queue, input_queue, args):
     """Launch the TUI application.
 
@@ -80,6 +139,14 @@ async def launch_tui(coder, output_queue, input_queue, args):
     # (fileno() == -1), so later subprocesses can still spawn (see helpers below).
     _pin_tqdm_lock()
     _pre_start_resource_tracker()
+
+    # Crash-safe terminal restore: armed before the TUI runs so even an
+    # abnormal exit (crash, kill, unhandled exception) leaves the terminal
+    # with mouse reporting and alternate screen OFF. Both the finally below
+    # and atexit invoke it; the routine itself is idempotent per session.
+    global _terminal_restore_done
+    _terminal_restore_done = False
+    atexit.register(_restore_terminal_safety)
 
     worker = None
     return_code = 0
@@ -98,6 +165,7 @@ async def launch_tui(coder, output_queue, input_queue, args):
     finally:
         if worker:
             worker.stop()
+        _restore_terminal_safety()
 
     # After clean shutdown, check if a reload was signaled
     # by the worker thread (ReloadProgramSignal caught in _async_run)

@@ -17,6 +17,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
+from textual.driver import Driver
 from textual.theme import Theme
 from textual.widgets import Static
 
@@ -29,6 +30,7 @@ from cecli.helpers.completion import find_at_mention
 from cecli.helpers.coroutines import is_active
 from cecli.helpers.file_system import FileSystemService, directory_completions
 
+from .driver import jetbrains_terminal, mouse_safe_driver_class
 from .widgets import (
     BackgroundCommandsPanel,
     BtwPanel,
@@ -80,13 +82,24 @@ class TUI(App):
 
     def __init__(self, coder_worker, output_queue, input_queue, args):
         """Initialize the cecli TUI app."""
+        # Mouse gating state must exist before super().__init__(): Textual's
+        # App constructor resolves the driver class via get_driver_class(),
+        # which reads ``self._mouse_enabled``.
+        self.worker = coder_worker
+        self.args = args  # Store args for _get_config
+        self.tui_config = self._get_config()
+        # Mouse reporting is opt-out via tui-config ``other.mouse`` and is
+        # force-disabled in JetBrains terminals, whose JediTerm splits SGR
+        # mouse-report sequences into garbage input (YouTrack IJPL-232482).
+        self._mouse_enabled = bool(self.tui_config["other"].get("mouse", True)) and (
+            not jetbrains_terminal()
+        )
+
         super().__init__()
 
         patch_textual_kitty_alt_modifier()
-        self.worker = coder_worker
         self.output_queue = output_queue
         self.input_queue = input_queue
-        self.args = args  # Store args for _get_config
 
         # Cache for code symbols (functions, classes, variables)
         self._symbols_cache = None
@@ -106,8 +119,6 @@ class TUI(App):
         self._confirmation_lock = False
         self._confirmation_coder_uuid = None
         self._confirmations_pending: list[tuple[dict, str | None]] = []
-
-        self.tui_config = self._get_config()
 
         # Register and set cecli theme using config colors
         colors = self.tui_config.get("colors", {})
@@ -173,6 +184,22 @@ class TUI(App):
 
         self.register_theme(BASE_THEME)
         self.theme = "cecli"
+
+    def get_driver_class(self) -> type[Driver]:
+        """Return the platform driver wrapped with cecli's mouse gating.
+
+        Textual resolves the driver through ``get_driver_class()`` during
+        ``App.__init__``, so this override must read only attributes set
+        before ``super().__init__()`` (``_mouse_enabled`` is).
+
+        When mouse reporting is disabled (JetBrains terminal or explicit
+        ``tui-config`` opt-out), the wrapper's ``_enable_mouse_support`` /
+        ``_disable_mouse_support`` are no-ops, so no ``?1000h``/``?1003h``
+        mouse-mode sequences are ever emitted and JediTerm never receives a
+        mode toggle to respond to. When enabled, the wrapper delegates to the
+        stock platform driver unchanged.
+        """
+        return mouse_safe_driver_class(super().get_driver_class(), self._mouse_enabled)
 
     @property
     def render_markdown(self):
@@ -266,6 +293,7 @@ class TUI(App):
 
         # Default settings for the "other" section
         default_other = {
+            "mouse": True,
             "use_terminal_background": False,
         }
 
