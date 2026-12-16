@@ -718,6 +718,17 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             if reload_from_coder:
                 from cecli.hooks import HookService
 
+                # Fire config_change hooks before destroying the old coder's hook
+                # state, so hooks can observe the reload (CLI-77 Phase 2.2).
+                try:
+                    from cecli.hooks import HookIntegration
+
+                    await HookIntegration.call_config_change_hooks(
+                        reload_from_coder, {"reason": "reload"}
+                    )
+                except Exception:
+                    pass
+
                 HookService.destroy_instances(reload_from_coder.uuid)
             continue
 
@@ -757,7 +768,7 @@ async def main_async(
         workspace_layout,
     )
     from cecli.history import ChatSummary
-    from cecli.hooks import HookService
+                from cecli.hooks import HookService
     from cecli.io import InputOutput
     from cecli.mcp import McpServerManager, load_mcp_servers
     from cecli.models import ModelSettings
@@ -1588,6 +1599,16 @@ async def main_async(
             linear_output=args.linear_output,
             security_config=args.security_config,
         )
+
+        # Auto-load user-owned global hooks (~/.cecli/hooks/ and ~/.cecli/hooks.yml);
+        # Session setup fires the setup hook after the coder exists so hooks can
+        # reach the coder, and instructions_loaded reports any --rules files.
+        await HookIntegration.call_setup_hooks(coder)
+        if rules_fnames:
+            instructions = "\n\n".join(
+                io.read_text(fname) or "" for fname in rules_fnames
+            )
+            await HookIntegration.call_instructions_loaded_hooks(coder, instructions)
 
         # Auto-load user-owned global hooks (~/.cecli/hooks/ and ~/.cecli/hooks.yml);
         # project-local hooks are not auto-loaded without explicit user opt-in.

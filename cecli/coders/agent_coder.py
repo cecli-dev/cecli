@@ -906,19 +906,39 @@ class AgentCoder(Coder):
         """Execute local tools via ToolRegistry."""
         tool_responses = []
         used_write_tool = False
+        # Names of the tools attempted in this batch, reported to
+        # post_tool_batch hooks once the whole batch has been processed.
+        batch_tool_names = []
 
         for tool_call in tool_calls_list:
             tool_name = tool_call.function.name
             result_message = ""
             self.io.tool_call_event(tool_call.id, "in_progress")
+            batch_tool_names.append(tool_name)
             try:
                 if responses.unprefix_tool_name(tool_name)[1].lower() in self.write_tools:
                     used_write_tool = True
 
                 args_string = tool_call.function.arguments.strip()
+
+                # Fire permission_request hooks before the tool runs (CLI-77 Phase 2.4).
+                # Best-effort: a failing hook must never break tool dispatch.
+                try:
+                    await HookIntegration.call_permission_request_hooks(self, tool_name)
+                except Exception:
+                    pass
                 parsed_args_list = []
 
                 if not await HookIntegration.call_pre_tool_hooks(self, tool_name, args_string):
+                    # Fire permission_denied hooks when a pre_tool hook aborted
+                    # the tool call (CLI-77 Phase 2.4). Best-effort: a failing
+                    # hook must never break tool dispatch.
+                    try:
+                        await HookIntegration.call_permission_denied_hooks(
+                            self, tool_name, "Tool Request Aborted."
+                        )
+                    except Exception:
+                        pass
                     tool_responses.append(
                         {
                             "role": "tool",
@@ -996,12 +1016,21 @@ class AgentCoder(Coder):
             except Exception as e:
                 self.model_kwargs = {}
                 result_message = f"Error executing {tool_name}: {e}"
+
+                await HookIntegration.call_post_tool_use_failure_hooks(
+                    self, tool_name, str(e)
+                )
                 self.io.tool_error(
                     f"Error during {tool_name} execution: {e}\n{traceback.format_exc()}"
                 )
             tool_responses.append(
                 {"role": "tool", "tool_call_id": tool_call.id, "content": result_message}
             )
+
+        # The whole parallel/local batch is done: report the tools it contained
+        # to post_tool_batch hooks before any auto-lint work begins.
+        if batch_tool_names:
+            await HookIntegration.call_post_tool_batch_hooks(self, batch_tool_names)
 
         if self.auto_lint and used_write_tool:
             edited = list(self.files_edited_by_tools)

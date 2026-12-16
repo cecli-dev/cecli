@@ -54,6 +54,22 @@ def _subagent_event(coder: Any, agent_uuid: Any, event: str, **kwargs: Any) -> N
         logger.warning("Failed to report sub-agent event %r", event, exc_info=True)
 
 
+async def _call_subagent_lifecycle_hooks(coder: Any, hook_call, name: str) -> None:
+    """Fire a subagent_start/subagent_stop hook; never blocks the lifecycle."""
+    try:
+        await hook_call(coder, name)
+    except Exception:
+        logger.warning("Failed to run sub-agent lifecycle hook for %r", name, exc_info=True)
+    """Report a sub-agent's lifecycle to the IO (see ``InputOutput.subagent_event``)."""
+    io = getattr(coder, "io", None)
+    if io is None:
+        return
+    try:
+        io.subagent_event(str(agent_uuid), event, **kwargs)
+    except Exception:
+        logger.warning("Failed to report sub-agent event %r", event, exc_info=True)
+
+
 def _was_cancelled(info: "SubAgentInfo") -> bool:
     """Whether the current run was cancelled, even if the coder absorbed it as a ^C."""
     if info.cancel_requested:
@@ -991,6 +1007,15 @@ class AgentService:
         if worktree_record is not None:
             created_event["worktree"] = worktree_record.to_dict()
         _subagent_event(parent_coder, new_coder.uuid, "created", **created_event)
+
+        # SubagentStart hook: fire on the parent coder so its hooks observe
+        # the spawn. Best-effort: a hook failure must never break the spawn.
+        try:
+            from cecli.hooks import HookIntegration
+
+            await HookIntegration.call_subagent_start_hooks(parent_coder, name)
+        except Exception:
+            logger.warning("subagent_start hook failed", exc_info=True)
 
         # Initialize system prompt from config
         system_prompt = override.get("prompt") or getattr(config, "prompt", "")

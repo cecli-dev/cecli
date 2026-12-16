@@ -2072,6 +2072,10 @@ class Coder(metaclass=UsageMeta):
         self.interrupt_event.set()
         self.last_keyboard_interrupt = time.time()
 
+        # Interrupt hooks are async but this handler is sync; fire-and-forget
+        # matches the pattern used elsewhere in this module.
+        coroutines.fire_and_forget(HookIntegration.call_interrupt_hooks(self))
+
     # Old summarization system removed - using context compaction logic instead
 
     async def compact_context_if_needed(self, force=False, message=""):
@@ -2176,10 +2180,9 @@ class Coder(metaclass=UsageMeta):
             self.io.tool_output("Compacting chat history to make room for new messages...")
 
         self.io.update_spinner("Compacting...")
-
-        try:
-            compaction_prompt = self.gpt_prompts.compaction_prompt
-            if message:
+        if not await HookIntegration.call_pre_compact_hooks(self):
+            self.io.tool_warning("Compaction stopped by pre-compact hook")
+            return
                 compaction_prompt = f"{compaction_prompt}\n\n{message}"
 
             async def summarize_and_update(messages, tag):
@@ -2315,13 +2318,7 @@ class Coder(metaclass=UsageMeta):
                 self.io.tool_output("...chat history compacted.")
 
             self.io.update_spinner(self.io.last_spinner_text)
-
-        except Exception as e:
-            self.io.tool_warning(f"Context compaction failed: {e}")
-            self.io.tool_warning("Proceeding with full history for now.")
-            return
-
-    def normalize_language(self, lang_code):
+            await HookIntegration.call_post_compact_hooks(self)
         """
         Convert a locale code such as ``en_US`` or ``fr`` into a readable
         language name (e.g. ``English`` or ``French``).  If Babel is
