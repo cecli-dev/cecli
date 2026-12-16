@@ -773,6 +773,7 @@ async def main_async(
         workspace_layout,
     )
     from cecli.history import ChatSummary
+    from cecli.hooks import HookIntegration
     from cecli.hooks import HookService
     from cecli.io import InputOutput
     from cecli.mcp import McpServerManager, load_mcp_servers
