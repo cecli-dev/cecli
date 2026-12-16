@@ -456,7 +456,13 @@ class Coder(metaclass=UsageMeta):
             # Store only small/primitive kwargs to avoid retaining large object references.
             # Large objects (repo, mcp_manager, commands, summarizer, file_watcher, etc.)
             # are either overridden during clone() or accessible from instance attributes.
-            _LARGE_KWARGS = {"repo", "mcp_manager", "commands", "summarizer", "file_watcher"}
+            _LARGE_KWARGS = {
+                "repo",
+                "mcp_manager",
+                "commands",
+                "summarizer",
+                "file_watcher",
+            }
             res.original_kwargs = {k: v for k, v in kwargs.items() if k not in _LARGE_KWARGS}
             return res
 
@@ -2072,6 +2078,10 @@ class Coder(metaclass=UsageMeta):
         self.interrupt_event.set()
         self.last_keyboard_interrupt = time.time()
 
+        # Interrupt hooks are async but this handler is sync; fire-and-forget
+        # matches the pattern used elsewhere in this module.
+        coroutines.fire_and_forget(HookIntegration.call_interrupt_hooks(self))
+
     # Old summarization system removed - using context compaction logic instead
 
     async def compact_context_if_needed(self, force=False, message=""):
@@ -2176,6 +2186,9 @@ class Coder(metaclass=UsageMeta):
             self.io.tool_output("Compacting chat history to make room for new messages...")
 
         self.io.update_spinner("Compacting...")
+        if not await HookIntegration.call_pre_compact_hooks(self):
+            self.io.tool_warning("Compaction stopped by pre-compact hook")
+            return
 
         try:
             compaction_prompt = self.gpt_prompts.compaction_prompt
@@ -2219,7 +2232,10 @@ class Coder(metaclass=UsageMeta):
                 else:
                     if self.last_user_message:
                         manager.queue_message(
-                            message_dict={"role": "user", "content": self.last_user_message},
+                            message_dict={
+                                "role": "user",
+                                "content": self.last_user_message,
+                            },
                             tag=tag,
                         )
 
@@ -2315,6 +2331,7 @@ class Coder(metaclass=UsageMeta):
                 self.io.tool_output("...chat history compacted.")
 
             self.io.update_spinner(self.io.last_spinner_text)
+            await HookIntegration.call_post_compact_hooks(self)
 
         except Exception as e:
             self.io.tool_warning(f"Context compaction failed: {e}")
@@ -2766,7 +2783,11 @@ class Coder(metaclass=UsageMeta):
                         messages[-1]["content"] = self.multi_response_content
                     else:
                         messages.append(
-                            dict(role="assistant", content=self.multi_response_content, prefix=True)
+                            dict(
+                                role="assistant",
+                                content=self.multi_response_content,
+                                prefix=True,
+                            )
                         )
                 except Exception as err:
                     self.error_code = 1
@@ -2845,7 +2866,8 @@ class Coder(metaclass=UsageMeta):
             # Always add assistant response to conversation manager
             ConversationService.get_manager(self).add_message(
                 message_dict=dict(
-                    role="assistant", content="I see that you interrupted my previous reply."
+                    role="assistant",
+                    content="I see that you interrupted my previous reply.",
                 ),
                 tag=MessageTag.CUR,
                 force=True,
@@ -3193,7 +3215,9 @@ class Coder(metaclass=UsageMeta):
                                             # Handle non-text blobs gracefully
                                             name = getattr(resource, "name", "unnamed")
                                             mime_type = getattr(
-                                                resource, "mimeType", "unknown mime type"
+                                                resource,
+                                                "mimeType",
+                                                "unknown mime type",
                                             )
                                             content_parts.append(
                                                 f"[embedded binary resource: {name} ({mime_type})]"
@@ -3230,14 +3254,22 @@ class Coder(metaclass=UsageMeta):
                         f" Error: {e}\n"
                     )
                     tool_responses.append(
-                        {"role": "tool", "tool_call_id": tool_call.id, "content": tool_error}
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "content": tool_error,
+                        }
                     )
         except httpx.RemoteProtocolError as e:
             connection_error = f"Server {server.name} disconnected unexpectedly: {e}"
             self.io.tool_warning(connection_error)
             for tool_call in tool_calls:
                 tool_responses.append(
-                    {"role": "tool", "tool_call_id": tool_call.id, "content": connection_error}
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": connection_error,
+                    }
                 )
         except asyncio.CancelledError:
             # Re-raise CancelledError to ensure the task cancellation propagates
@@ -3247,7 +3279,11 @@ class Coder(metaclass=UsageMeta):
             self.io.tool_warning(connection_error)
             for tool_call in tool_calls:
                 tool_responses.append(
-                    {"role": "tool", "tool_call_id": tool_call.id, "content": connection_error}
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": connection_error,
+                    }
                 )
 
         return tool_responses
@@ -4584,7 +4620,12 @@ class Coder(metaclass=UsageMeta):
             return f"{value:.{max(2, 2 - int(math.log10(magnitude)))}f}"
 
     def compute_costs_from_tokens(
-        self, prompt_tokens, completion_tokens, cache_write_tokens, cache_hit_tokens, model=None
+        self,
+        prompt_tokens,
+        completion_tokens,
+        cache_write_tokens,
+        cache_hit_tokens,
+        model=None,
     ):
         cost = 0
         active_model = model or self.get_active_model()

@@ -54,6 +54,14 @@ def _subagent_event(coder: Any, agent_uuid: Any, event: str, **kwargs: Any) -> N
         logger.warning("Failed to report sub-agent event %r", event, exc_info=True)
 
 
+async def _call_subagent_lifecycle_hooks(coder: Any, hook_call, name: str) -> None:
+    """Fire a subagent_start/subagent_stop hook; never blocks the lifecycle."""
+    try:
+        await hook_call(coder, name)
+    except Exception:
+        logger.warning("Failed to run sub-agent lifecycle hook for %r", name, exc_info=True)
+
+
 def _was_cancelled(info: "SubAgentInfo") -> bool:
     """Whether the current run was cancelled, even if the coder absorbed it as a ^C."""
     if info.cancel_requested:
@@ -342,7 +350,9 @@ class AgentService:
                     logger.warning("Failed to parse sub-agent file %s: %s", agent_file, exc)
                 except Exception as exc:
                     logger.warning(
-                        "Unexpected error parsing sub-agent file %s: %s", agent_file, exc
+                        "Unexpected error parsing sub-agent file %s: %s",
+                        agent_file,
+                        exc,
                     )
 
     # ------------------------------------------------------------------ #
@@ -985,12 +995,21 @@ class AgentService:
         created_event = dict(
             parent_uuid=str(parent_coder.uuid),
             name=name,
-            description=metadata.get("description") if isinstance(metadata, dict) else None,
+            description=(metadata.get("description") if isinstance(metadata, dict) else None),
             root=str(getattr(new_coder, "root", "") or ""),
         )
         if worktree_record is not None:
             created_event["worktree"] = worktree_record.to_dict()
         _subagent_event(parent_coder, new_coder.uuid, "created", **created_event)
+
+        # SubagentStart hook: fire on the parent coder so its hooks observe
+        # the spawn. Best-effort: a hook failure must never break the spawn.
+        try:
+            from cecli.hooks import HookIntegration
+
+            await HookIntegration.call_subagent_start_hooks(parent_coder, name)
+        except Exception:
+            logger.warning("subagent_start hook failed", exc_info=True)
 
         # Initialize system prompt from config
         system_prompt = override.get("prompt") or getattr(config, "prompt", "")
@@ -1172,7 +1191,11 @@ class AgentService:
                 raise
             finally:
                 _subagent_event(
-                    info.coder, info.coder.uuid, "idle", stop_reason=stop_reason, error=error
+                    info.coder,
+                    info.coder.uuid,
+                    "idle",
+                    stop_reason=stop_reason,
+                    error=error,
                 )
 
         # Cancel any previous generate task to prevent duplicate concurrent generates
@@ -1226,7 +1249,11 @@ class AgentService:
             ConversationService.get_manager(primary_coder).queue_message(
                 message_dict={"role": "user", "content": message},
                 tag=MessageTag.CUR,
-                hash_key=("broadcast", str(primary_coder.uuid), str(time.monotonic_ns())),
+                hash_key=(
+                    "broadcast",
+                    str(primary_coder.uuid),
+                    str(time.monotonic_ns()),
+                ),
             )
 
         io = primary_coder.io
@@ -1299,12 +1326,21 @@ class AgentService:
             ConversationService.get_manager(parent_coder).add_message(
                 message_dict={"role": "user", "content": user_content},
                 tag=MessageTag.CUR,
-                hash_key=("sub_agent_result", "user", coder_uuid, str(time.monotonic_ns())),
+                hash_key=(
+                    "sub_agent_result",
+                    "user",
+                    coder_uuid,
+                    str(time.monotonic_ns()),
+                ),
                 force=True,
             )
 
         _subagent_event(
-            parent_coder, parent_coder.uuid, "message", sender_uuid=coder_uuid, text=user_content
+            parent_coder,
+            parent_coder.uuid,
+            "message",
+            sender_uuid=coder_uuid,
+            text=user_content,
         )
 
     @staticmethod
@@ -1408,7 +1444,11 @@ class AgentService:
         if prompt:
             sender = parent if parent is not None else self.coder
             _subagent_event(
-                sender, new_coder.uuid, "message", sender_uuid=str(sender.uuid), text=prompt
+                sender,
+                new_coder.uuid,
+                "message",
+                sender_uuid=str(sender.uuid),
+                text=prompt,
             )
             self.start_generate_task(info, prompt)
         return new_coder, info
