@@ -12,7 +12,9 @@ from rich.theme import Theme
 from cecli.mdstream import NoInsetCodeBlock, NoInsetMarkdown
 
 
-def render_markdown_lines(text: str, width: int, code_theme: str = None, style: str = None) -> list:
+def render_markdown_lines(
+    text: str, width: int, code_theme: str | None = None, style: str | None = None
+) -> list:
     """Render markdown to ANSI and split it back into per-line ``Text`` objects."""
     mdargs = {}
 

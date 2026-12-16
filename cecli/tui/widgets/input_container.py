@@ -122,7 +122,8 @@ class InputContainer(Vertical):
 
         Args:
             sub_agents: List of dicts with ``name``, ``uuid``, ``active``, and ``generating`` keys.
-            show_squares: If True, use square icons (□/■) instead of diamonds (◇/◆) for generating agents.
+            show_squares: If True, use square icons (□/■) instead
+            of diamonds (◇/◆) for generating agents.
 
         Returns:
             A string like ``"◍ primary ◆ reviewer (a6b)"``.

@@ -27,22 +27,14 @@ class InputArea(TextArea):
     class CompletionCycle(Message):
         """User wants to cycle through completions."""
 
-        pass
-
     class CompletionCyclePrevious(Message):
         """User wants to cycle through completions backwards."""
-
-        pass
 
     class CompletionAccept(Message):
         """User wants to accept current completion."""
 
-        pass
-
     class CompletionDismiss(Message):
         """User wants to dismiss completions."""
-
-        pass
 
     class TextChanged(Message):
         """Text in the input area has changed."""
@@ -51,7 +43,7 @@ class InputArea(TextArea):
             self.text = text
             super().__init__()
 
-    def __init__(self, history_file: str = None, **kwargs):
+    def __init__(self, history_file: str | None = None, **kwargs):
         """Initialize input area.
 
         Args:
@@ -61,8 +53,10 @@ class InputArea(TextArea):
         # Note: placeholder is not a constructor argument in some versions of Textual TextArea,
         # but it is a reactive property. We set it here.
         # Check if placeholder was passed in kwargs, if not use default
-        # (kwargs are passed to super, so if it WAS passed, it might be handled or ignored depending on version)
-        # To be safe, we set it explicitly if not in kwargs, but we can't easily check what super did.
+        # (kwargs are passed to super, so if it WAS passed, it might be
+        # handled or ignored depending on version)
+        # To be safe, we set it explicitly if not in kwargs,
+        # but we can't easily check what super did.
         # We'll just set it.
         # But wait, kwargs might have had it.
         # Let's assume kwargs might handle it or we set it.
@@ -154,7 +148,7 @@ class InputArea(TextArea):
                     self._history = list(
                         reversed(list(FileHistory(self.history_file).load_history_strings()))
                     )
-                except (OSError, IOError):
+                except OSError:
                     pass  # History file doesn't exist yet or can't be read
         return self._history
 
@@ -187,7 +181,7 @@ class InputArea(TextArea):
         if self.history_file:
             try:
                 FileHistory(self.history_file).append_string(text)
-            except (OSError, IOError):
+            except OSError:
                 pass
 
         # Add to in-memory history
@@ -332,11 +326,10 @@ class InputArea(TextArea):
         elif event.key == "up":
             # If on first line, navigate history
             current_row, current_col = self.cursor_location
-            if current_row == 0:
-                if current_col // self.size.width == 0:
-                    event.stop()
-                    event.prevent_default()
-                    self._history_prev()
+            if current_row == 0 and current_col // self.size.width == 0:
+                event.stop()
+                event.prevent_default()
+                self._history_prev()
         elif event.key == "down":
             # If on last line, navigate history
             current_row, current_col = self.cursor_location

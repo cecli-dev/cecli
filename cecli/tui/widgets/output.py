@@ -229,7 +229,7 @@ class OutputContainer(SelectableRichLog):
         self.set_last_write_type("system")
         self.output(text)
 
-    def add_output(self, text: str, task_id: str = None, dim=True):
+    def add_output(self, text: str, task_id: str | None = None, dim=True):
         """Add output text as a system message.
 
         This handles tool output, status messages, etc.
@@ -247,7 +247,7 @@ class OutputContainer(SelectableRichLog):
 
     def add_output_styled(self, text: str, styles=None):
         if not styles:
-            styles = dict()
+            styles = {}
 
         # Create styled Text object directly
         styled_text = Text(text, style=RichStyle(**styles))
@@ -268,7 +268,8 @@ class OutputContainer(SelectableRichLog):
             clean_line = line.replace("[bright_cyan]", "").replace("[/bright_cyan]", "")
 
             if i == 0:
-                # First line: reformat "Tool Call: server • function" to "Tool Call · server · function"
+                # First line: reformat "Tool Call: server • function" to
+                # "Tool Call · server · function"
                 clean_line = clean_line.replace("Tool Call:", "Tool Call •")
                 self.output(Padding(Text(clean_line, style="dim bright_cyan"), (0, 0, 0, 2)))
             else:

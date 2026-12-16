@@ -17,15 +17,15 @@ from .todo_panel import TodoPanel
 __all__ = [
     "BackgroundCommandsPanel",
     "BtwPanel",
-    "MainFooter",
     "CompletionBar",
+    "FileList",
+    "FloatingPanels",
     "InputArea",
     "InputContainer",
     "KeyHints",
+    "MainFooter",
     "OutputContainer",
     "StatusBar",
-    "FileList",
-    "FloatingPanels",
     "SubAgentPills",
     "TodoPanel",
 ]

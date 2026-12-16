@@ -1,7 +1,5 @@
 """Centered read-only panel for active background shell commands."""
 
-from typing import Dict, List
-
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -37,7 +35,7 @@ class BackgroundCommandsPanel(OverlayPanelActions, Vertical):
         super().__init__(**kwargs)
         self._active_key = None
         self._follow = True
-        self._keys: List[str] = []
+        self._keys: list[str] = []
         self._rendered_signature = None
 
     def compose(self) -> ComposeResult:
@@ -117,7 +115,7 @@ class BackgroundCommandsPanel(OverlayPanelActions, Vertical):
 
         return self.parent is None or self.parent.display
 
-    def _active_commands(self) -> Dict[str, dict]:
+    def _active_commands(self) -> dict[str, dict]:
         """Return running commands, including timeouts that continued in the background."""
         commands = {}
 
@@ -134,7 +132,7 @@ class BackgroundCommandsPanel(OverlayPanelActions, Vertical):
 
         return commands
 
-    def _sync_tabs(self, commands: Dict[str, dict]) -> None:
+    def _sync_tabs(self, commands: dict[str, dict]) -> None:
         """Add and remove tabs so they match the active command set.
 
         Tabs must be updated incrementally: ``Tabs.clear`` removes its children

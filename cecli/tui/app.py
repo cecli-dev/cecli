@@ -880,11 +880,7 @@ class TUI(App):
             return
 
         # Intercept /editor and /edit commands to handle with TUI suspension
-        if (
-            stripped in ("/editor", "/edit")
-            or stripped.startswith("/editor ")
-            or stripped.startswith("/edit ")
-        ):
+        if stripped in ("/editor", "/edit") or stripped.startswith(("/editor ", "/edit ")):
             # Extract initial content if provided (e.g., "/editor some text")
             initial_content = ""
             if stripped.startswith("/editor "):
@@ -1051,9 +1047,10 @@ class TUI(App):
             # Default (primary coder, actively generating sub-agent,
             # or sub-agent not found in tracking): append to conversation
             ConversationService.get_manager(foreground_coder).queue_message(
-                message_dict=dict(
-                    role="user", content=foreground_coder.wrap_user_input(user_input)
-                ),
+                message_dict={
+                    "role": "user",
+                    "content": foreground_coder.wrap_user_input(user_input),
+                },
                 tag=MessageTag.CUR,
                 hash_key=(
                     "user_message",
@@ -1640,7 +1637,7 @@ class TUI(App):
         primary = self.query_one("#output", OutputContainer)
         primary.display = True
 
-        for uuid_key, container in self._sub_agent_containers.items():
+        for container in self._sub_agent_containers.values():
             container.display = False
 
         # Update border title with mode and sub-agent info
@@ -2140,19 +2137,18 @@ class TUI(App):
             fs = getattr(coder, "fs", None) or FileSystemService.for_root(
                 str(root), repo=getattr(coder, "repo", None)
             )
-            if prefix:
+            if prefix and fs.trie:
+                is_fuzzy = False
                 if fs.trie:
-                    is_fuzzy = False
-                    if fs.trie:
-                        matches = fs.list_prefix(prefix)
+                    matches = fs.list_prefix(prefix)
 
-                    if not matches:
-                        is_fuzzy = True
-                        matches = fs.search(prefix, threshold=0.1)
+                if not matches:
+                    is_fuzzy = True
+                    matches = fs.search(prefix, threshold=0.1)
 
-                    if matches:
-                        result = sorted(matches) if not is_fuzzy else matches
-                        return result, set(result)
+                if matches:
+                    result = sorted(matches) if not is_fuzzy else matches
+                    return result, set(result)
         except Exception:
             pass
 
@@ -2212,7 +2208,8 @@ class TUI(App):
                 else:
                     # First get commands that start with the prefix
                     starts_with = [c for c in all_commands if c.startswith(cmd_part)]
-                    # Then get commands that contain the prefix anywhere (excluding those already matched)
+                    # Then get commands that contain the prefix anywhere
+                    # (excluding those already matched)
                     contains = [
                         c for c in all_commands if cmd_part[1:] in c and not c.startswith(cmd_part)
                     ]
@@ -2306,9 +2303,12 @@ class TUI(App):
             host = current_text.split(maxsplit=1)[0]
             is_nested_host = commands.uses_full_args_completion(host)
 
-            if is_nested_host and current_text.endswith(" "):
-                completed = current_text + completion
-            elif len(parts) == 1 and current_text.endswith(" "):
+            if (
+                is_nested_host
+                and current_text.endswith(" ")
+                or len(parts) == 1
+                and current_text.endswith(" ")
+            ):
                 completed = current_text + completion
             elif len(parts) == 1:
                 completed = completion.rstrip()
@@ -2514,10 +2514,7 @@ class TUI(App):
         if prefix in (".", "..", "~"):
             return True
 
-        if len(prefix) >= 3 and prefix[1] == ":" and prefix[2] in "/\\":
-            return True
-
-        return False
+        return bool(len(prefix) >= 3 and prefix[1] == ":" and prefix[2] in "/\\")
 
 
 def patch_textual_kitty_alt_modifier():

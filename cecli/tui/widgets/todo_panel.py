@@ -1,7 +1,6 @@
 """Centered read-only panel for agent todo lists."""
 
 import os
-from typing import Dict, List
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -33,7 +32,7 @@ class TodoPanel(OverlayPanelActions, Vertical):
         super().__init__(**kwargs)
         self._active_key = None
         self._follow = True
-        self._keys: List[str] = []
+        self._keys: list[str] = []
         self._rendered_signature = None
 
     def compose(self) -> ComposeResult:
@@ -115,7 +114,7 @@ class TodoPanel(OverlayPanelActions, Vertical):
 
         return self.parent is None or self.parent.display
 
-    def _agent_snapshots(self) -> Dict[str, dict]:
+    def _agent_snapshots(self) -> dict[str, dict]:
         """Return the primary agent and every tracked sub-agent by UUID."""
         from cecli.helpers.agents.service import AgentService
 
@@ -158,7 +157,7 @@ class TodoPanel(OverlayPanelActions, Vertical):
 
         return agents
 
-    def _sync_tabs(self, agents: Dict[str, dict]) -> None:
+    def _sync_tabs(self, agents: dict[str, dict]) -> None:
         """Add and remove tabs so they match the tracked agent set.
 
         Tabs must be updated incrementally: ``Tabs.clear`` removes its children

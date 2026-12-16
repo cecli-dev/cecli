@@ -18,17 +18,17 @@ class LineBlock:
     """
 
     __slots__ = (
-        "renderable",
-        "explicit_width",
         "expand",
-        "shrink",
-        "text",
-        "starts",
-        "span_starts",
-        "span_ends",
-        "span_styles",
-        "width",
+        "explicit_width",
         "line_count",
+        "renderable",
+        "shrink",
+        "span_ends",
+        "span_starts",
+        "span_styles",
+        "starts",
+        "text",
+        "width",
     )
 
     def __init__(
@@ -80,7 +80,7 @@ class LineBlock:
         shrink: bool,
         strips: list[Strip],
         width: int,
-    ) -> "LineBlock":
+    ) -> LineBlock:
         """Build a compact block from rendered strips, discarding the strips."""
         text_parts: list[str] = []
         starts: array = array("I")

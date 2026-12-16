@@ -76,9 +76,7 @@ class CompletionBar(Widget, can_focus=False):
     class Dismissed(Message):
         """Completion bar dismissed."""
 
-        pass
-
-    def __init__(self, suggestions: list[str] = None, prefix: str = "", **kwargs):
+    def __init__(self, suggestions: list[str] | None = None, prefix: str = "", **kwargs):
         """Initialize completion bar.
 
         Args:

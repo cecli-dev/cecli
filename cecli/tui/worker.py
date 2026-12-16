@@ -8,7 +8,6 @@ import threading
 import time
 import traceback
 import warnings
-from typing import Optional
 
 from cecli.coders import Coder
 from cecli.commands import ReloadProgramSignal, SwitchCoderSignal
@@ -49,8 +48,8 @@ class CoderWorker:
         self.coder = coder
         self.output_queue = output_queue  # queue.Queue
         self.input_queue = input_queue  # queue.Queue
-        self.thread: Optional[threading.Thread] = None
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.thread: threading.Thread | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.running = False
 
     def start(self):
@@ -218,10 +217,9 @@ class CoderWorker:
                 pass
 
             await target_coder.auto_save_session(force=True)
-            kwargs = dict(io=target_coder.io, from_coder=target_coder)
+            kwargs = {"io": target_coder.io, "from_coder": target_coder}
             kwargs.update(switch.kwargs)
-            if "show_announcements" in kwargs:
-                del kwargs["show_announcements"]
+            kwargs.pop("show_announcements", None)
             kwargs["args"] = target_coder.args
             # Skip summarization to avoid blocking LLM calls during mode switch
             kwargs["summarize_from_coder"] = False

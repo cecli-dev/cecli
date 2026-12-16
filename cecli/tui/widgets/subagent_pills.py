@@ -130,7 +130,7 @@ class SubAgentPills(Horizontal):
             )
 
         # Sub-agent pills
-        for uuid_key, info in service.sub_agents.items():
+        for info in service.sub_agents.values():
             coder_uuid = str(info.coder.uuid)
             classes = "pill"
             if coder_uuid == active_uuid:

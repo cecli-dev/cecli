@@ -332,9 +332,7 @@ class FloatingPanels(Vertical):
             # Workflow agents run in isolated trees and are not spawnable from
             # this panel.
             registered = {
-                name
-                for name in AgentService.get_registry().keys()
-                if not str(name).startswith("wf:")
+                name for name in AgentService.get_registry() if not str(name).startswith("wf:")
             }
             live = {
                 info.name

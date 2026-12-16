@@ -576,11 +576,11 @@ class SelectableRichLog(RichLog):
         if y_screen < 0 or (y_screen == 0 and (delta_y < 0 or self._auto_scroll_direction < 0)):
             if self.scroll_offset.y > 0:
                 direction = -1
-        elif y_screen >= height or (
-            y_screen == height - 1 and (delta_y > 0 or self._auto_scroll_direction > 0)
-        ):
-            if self.scroll_offset.y < self.max_scroll_y:
-                direction = 1
+        elif (
+            y_screen >= height
+            or (y_screen == height - 1 and (delta_y > 0 or self._auto_scroll_direction > 0))
+        ) and self.scroll_offset.y < self.max_scroll_y:
+            direction = 1
 
         if direction == 0:
             self._stop_drag_auto_scroll()

@@ -15,7 +15,7 @@ from .app import TUI
 from .io import TextualInputOutput
 from .worker import CoderWorker
 
-__all__ = ["TUI", "TextualInputOutput", "CoderWorker", "create_tui_io", "launch_tui"]
+__all__ = ["TUI", "CoderWorker", "TextualInputOutput", "create_tui_io", "launch_tui"]
 
 
 def create_tui_io(args, editing_mode):
@@ -67,12 +67,7 @@ def create_tui_io(args, editing_mode):
     return io, output_queue, input_queue
 
 
-_TERMINAL_RESET = (
-    "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l"
-    "\x1b[<u"
-    "\x1b[?1049l"
-    "\x1b[?25h"
-)
+_TERMINAL_RESET = "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l" "\x1b[<u" "\x1b[?1049l" "\x1b[?25h"
 
 _terminal_restore_done = False
 
@@ -207,7 +202,7 @@ def _pre_start_resource_tracker():
     register locks and semaphores without re-launching the tracker.
     """
     try:
-        import multiprocessing.resource_tracker as resource_tracker
+        from multiprocessing import resource_tracker
 
         resource_tracker.ensure_running()
     except Exception:
