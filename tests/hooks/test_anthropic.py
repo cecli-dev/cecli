@@ -137,7 +137,7 @@ class TestEventMapping:
     def test_unknown_event_skipped_with_warning(self, registry):
         config = {
             "hooks": {
-                "UnknownEvent": [{"hooks": [{"type": "command", "command": "echo x"}]}],
+                "TotallyUnknownEvent": [{"hooks": [{"type": "command", "command": "echo x"}]}],
                 "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
             }
         }
