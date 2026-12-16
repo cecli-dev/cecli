@@ -287,6 +287,24 @@ class WindowModeTests(unittest.TestCase):
         self.assertNotIn("--window-position=-32000,-32000", visible)
         self.assertIn("--window-size=1280,900", visible)
 
+    def test_wsl_disables_gpu_by_default(self) -> None:
+        with mock.patch.dict(os.environ, {"CECLI_BROWSER_GPU": ""}):
+            with mock.patch.object(browser_bridge, "_is_wsl", return_value=True):
+                args = _launch_args("/usr/bin/chrome", 9222, "/tmp/profile", "headless")
+        self.assertIn("--disable-gpu", args)
+
+    def test_wsl_gpu_can_be_enabled_by_environment(self) -> None:
+        with mock.patch.dict(os.environ, {"CECLI_BROWSER_GPU": "1"}):
+            with mock.patch.object(browser_bridge, "_is_wsl", return_value=True):
+                args = _launch_args("/usr/bin/chrome", 9222, "/tmp/profile", "headless")
+        self.assertNotIn("--disable-gpu", args)
+
+    def test_non_wsl_keeps_gpu_enabled(self) -> None:
+        with mock.patch.dict(os.environ, {"CECLI_BROWSER_GPU": ""}):
+            with mock.patch.object(browser_bridge, "_is_wsl", return_value=False):
+                args = _launch_args("/usr/bin/chrome", 9222, "/tmp/profile", "headless")
+        self.assertNotIn("--disable-gpu", args)
+
     def test_environment_override_wins(self) -> None:
         with mock.patch.dict(os.environ, {"CECLI_BROWSER_WINDOW_MODE": "visible"}):
             self.assertEqual(_resolve_window_mode(), "visible")
