@@ -158,7 +158,6 @@ class HookIntegrationBase:
         }
         return await manager.call_hooks(HookType.POST_TOOL.value, coder, metadata)
 
-
     async def call_setup_hooks(self, coder: Any) -> bool:
         """Call setup hooks when agent is initialized with --init-only."""
         from .service import HookService
