@@ -59,7 +59,9 @@ async def _call_subagent_lifecycle_hooks(coder: Any, hook_call, name: str) -> No
     try:
         await hook_call(coder, name)
     except Exception:
-        logger.warning("Failed to run sub-agent lifecycle hook for %r", name, exc_info=True)
+        logger.warning(
+            "Failed to run sub-agent lifecycle hook for %r", name, exc_info=True
+        )
 
 
 def _was_cancelled(info: "SubAgentInfo") -> bool:
@@ -345,12 +347,18 @@ class AgentService:
                     config = parse_subagent_file(str(agent_file))
                     if config and config.name:
                         cls._global_registry[config.name] = config
-                        logger.info("Loaded sub-agent '%s' from %s", config.name, agent_file)
+                        logger.info(
+                            "Loaded sub-agent '%s' from %s", config.name, agent_file
+                        )
                 except (ValueError, OSError) as exc:
-                    logger.warning("Failed to parse sub-agent file %s: %s", agent_file, exc)
+                    logger.warning(
+                        "Failed to parse sub-agent file %s: %s", agent_file, exc
+                    )
                 except Exception as exc:
                     logger.warning(
-                        "Unexpected error parsing sub-agent file %s: %s", agent_file, exc
+                        "Unexpected error parsing sub-agent file %s: %s",
+                        agent_file,
+                        exc,
                     )
 
     # ------------------------------------------------------------------ #
@@ -563,13 +571,17 @@ class AgentService:
         # Release a finished agent's worktree before tearing down its coder. A
         # still-running task is left to WorktreeManager.release_all() on exit.
         worktree = getattr(info, "worktree", None)
-        if worktree is not None and (info.generate_task is None or info.generate_task.done()):
+        if worktree is not None and (
+            info.generate_task is None or info.generate_task.done()
+        ):
             record = worktree
             result = self._release_worktree(
                 record, f"Failed to release worktree for sub-agent {agent_uuid}"
             )
             if result is not None:
-                _subagent_event(self.coder, info.coder.uuid, "worktree", **result.to_dict())
+                _subagent_event(
+                    self.coder, info.coder.uuid, "worktree", **result.to_dict()
+                )
 
             path = getattr(record, "path", None)
             if path is None and isinstance(record, dict):
@@ -617,7 +629,9 @@ class AgentService:
             if tui is not None:
                 _tui_notify(tui, tui.remove_sub_agent_container, info.coder.uuid)
         except (AttributeError, RuntimeError):
-            logger.warning("Failed to notify TUI to remove sub-agent container", exc_info=True)
+            logger.warning(
+                "Failed to notify TUI to remove sub-agent container", exc_info=True
+            )
 
         _subagent_event(self.coder, info.coder.uuid, "removed")
 
@@ -689,7 +703,9 @@ class AgentService:
 
         path = Path(value).expanduser()
         if not path.is_absolute():
-            base_path = Path(base).expanduser() if isinstance(base, (str, Path)) else Path.cwd()
+            base_path = (
+                Path(base).expanduser() if isinstance(base, (str, Path)) else Path.cwd()
+            )
             path = base_path / path
         path = path.resolve()
         if not path.is_dir():
@@ -744,7 +760,8 @@ class AgentService:
 
         if not config:
             raise ValueError(
-                f"Unknown sub-agent '{name}'. " f"Available: {list(self._global_registry.keys())}"
+                f"Unknown sub-agent '{name}'. "
+                f"Available: {list(self._global_registry.keys())}"
             )
 
         override = self._resolve_agent_overrides(name)
@@ -817,7 +834,9 @@ class AgentService:
         # parent config. The wf: Local-server invariant below still runs after
         # this merge so an allowlist override cannot hide the file/exec tools.
         if override:
-            agent_config = apply_agent_override(agent_config, override.get("agent-config"))
+            agent_config = apply_agent_override(
+                agent_config, override.get("agent-config")
+            )
             if override.get("description") is not None:
                 metadata["description"] = override["description"]
             if "detached" in override:
@@ -827,7 +846,9 @@ class AgentService:
         # the file/exec primitives a worker needs, and an explicit ``servers:``
         # allowlist must not filter them out.
         if name.startswith("wf:") and agent_config.get("servers_includelist"):
-            servers = [str(server).lower() for server in agent_config["servers_includelist"]]
+            servers = [
+                str(server).lower() for server in agent_config["servers_includelist"]
+            ]
             if "local" not in servers:
                 servers.append("local")
             agent_config["servers_includelist"] = servers
@@ -856,7 +877,9 @@ class AgentService:
         elif worktree_spec is not None:
             from cecli.helpers.worktrees import WorktreeManager
 
-            base_ref = worktree_spec.get("branch") if isinstance(worktree_spec, dict) else None
+            base_ref = (
+                worktree_spec.get("branch") if isinstance(worktree_spec, dict) else None
+            )
             try:
                 worktree_record = await asyncio.to_thread(
                     WorktreeManager.create,
@@ -868,7 +891,9 @@ class AgentService:
                     reuse_existing=True,
                 )
             except Exception as e:
-                raise RuntimeError(f"Failed to create worktree for sub-agent '{name}': {e}") from e
+                raise RuntimeError(
+                    f"Failed to create worktree for sub-agent '{name}': {e}"
+                ) from e
             resolved_root = worktree_record.path
         elif configured_root:
             resolved_root = str(configured_root)
@@ -888,7 +913,9 @@ class AgentService:
         # inherited. When ``keep_files`` is set in the sub-agent's metadata,
         # inherit the parent's editable and read-only files instead of
         # resetting them.
-        keep_files = isinstance(metadata, dict) and bool(metadata.get("keep_files", False))
+        keep_files = isinstance(metadata, dict) and bool(
+            metadata.get("keep_files", False)
+        )
         if not keep_files:
             kwargs.update(
                 dict(
@@ -989,11 +1016,15 @@ class AgentService:
             if tui is not None:
                 _tui_notify(tui, tui.create_sub_agent_container, new_uuid, name)
         except Exception:
-            logger.warning("Failed to notify TUI to create sub-agent container", exc_info=True)
+            logger.warning(
+                "Failed to notify TUI to create sub-agent container", exc_info=True
+            )
         created_event = dict(
             parent_uuid=str(parent_coder.uuid),
             name=name,
-            description=metadata.get("description") if isinstance(metadata, dict) else None,
+            description=(
+                metadata.get("description") if isinstance(metadata, dict) else None
+            ),
             root=str(getattr(new_coder, "root", "") or ""),
         )
         if worktree_record is not None:
@@ -1020,7 +1051,9 @@ class AgentService:
 
         # Initialize hooks from sub-agent config if defined
         hooks_override = override.get("hooks") if isinstance(override, dict) else None
-        hooks_config = apply_hooks_override(getattr(config, "hooks", {}), hooks_override)
+        hooks_config = apply_hooks_override(
+            getattr(config, "hooks", {}), hooks_override
+        )
         if hooks_config:
             import tempfile
             from pathlib import Path
@@ -1032,7 +1065,9 @@ class AgentService:
             # Write hooks config to a temp YAML file and load it
             import yaml
 
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as temp_file:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".yml", delete=False
+            ) as temp_file:
                 yaml.dump({"hooks": hooks_config}, temp_file)
                 temp_file_path = Path(temp_file.name)
 
@@ -1095,7 +1130,9 @@ class AgentService:
             await new_coder.process_prompt_queue(preproc)
         return new_coder
 
-    def start_generate_task(self, info: SubAgentInfo, user_message: str) -> asyncio.Task:
+    def start_generate_task(
+        self, info: SubAgentInfo, user_message: str
+    ) -> asyncio.Task:
         """Start a sub-agent's generate task in the background with status management.
 
         Sets status to RUNNING before starting, and handles FINISHED/ERROR
@@ -1189,7 +1226,11 @@ class AgentService:
                 raise
             finally:
                 _subagent_event(
-                    info.coder, info.coder.uuid, "idle", stop_reason=stop_reason, error=error
+                    info.coder,
+                    info.coder.uuid,
+                    "idle",
+                    stop_reason=stop_reason,
+                    error=error,
                 )
 
         # Cancel any previous generate task to prevent duplicate concurrent generates
@@ -1243,7 +1284,11 @@ class AgentService:
             ConversationService.get_manager(primary_coder).queue_message(
                 message_dict={"role": "user", "content": message},
                 tag=MessageTag.CUR,
-                hash_key=("broadcast", str(primary_coder.uuid), str(time.monotonic_ns())),
+                hash_key=(
+                    "broadcast",
+                    str(primary_coder.uuid),
+                    str(time.monotonic_ns()),
+                ),
             )
 
         io = primary_coder.io
@@ -1316,12 +1361,21 @@ class AgentService:
             ConversationService.get_manager(parent_coder).add_message(
                 message_dict={"role": "user", "content": user_content},
                 tag=MessageTag.CUR,
-                hash_key=("sub_agent_result", "user", coder_uuid, str(time.monotonic_ns())),
+                hash_key=(
+                    "sub_agent_result",
+                    "user",
+                    coder_uuid,
+                    str(time.monotonic_ns()),
+                ),
                 force=True,
             )
 
         _subagent_event(
-            parent_coder, parent_coder.uuid, "message", sender_uuid=coder_uuid, text=user_content
+            parent_coder,
+            parent_coder.uuid,
+            "message",
+            sender_uuid=coder_uuid,
+            text=user_content,
         )
 
     @staticmethod
@@ -1425,7 +1479,11 @@ class AgentService:
         if prompt:
             sender = parent if parent is not None else self.coder
             _subagent_event(
-                sender, new_coder.uuid, "message", sender_uuid=str(sender.uuid), text=prompt
+                sender,
+                new_coder.uuid,
+                "message",
+                sender_uuid=str(sender.uuid),
+                text=prompt,
             )
             self.start_generate_task(info, prompt)
         return new_coder, info
@@ -1487,7 +1545,9 @@ class AgentService:
                 "uuid": info.coder.uuid,
                 "status": info.status.value,
                 "summary": info.summary,
-                "worktree": info.worktree.to_dict() if info.worktree is not None else None,
+                "worktree": (
+                    info.worktree.to_dict() if info.worktree is not None else None
+                ),
             }
             for info in self.sub_agents.values()
         ]

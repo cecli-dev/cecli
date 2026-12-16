@@ -193,8 +193,12 @@ def check_config_files_for_yes(config_files):
                     for line in f:
                         if line.strip().startswith("yes:"):
                             print("Configuration error detected.")
-                            print(f"The file {config_file} contains a line starting with 'yes:'")
-                            print("Please replace 'yes:' with 'yes-always:' in this file.")
+                            print(
+                                f"The file {config_file} contains a line starting with 'yes:'"
+                            )
+                            print(
+                                "Please replace 'yes:' with 'yes-always:' in this file."
+                            )
                             found = True
             except Exception:
                 pass
@@ -300,7 +304,9 @@ async def setup_git(git_root, io):
             io.tool_warning('Update git name with: git config user.name "Your Name"')
         if not user_email:
             git_config.set_value("user", "email", "you@example.com")
-            io.tool_warning('Update git email with: git config user.email "you@example.com"')
+            io.tool_warning(
+                'Update git email with: git config user.email "you@example.com"'
+            )
     return repo.working_tree_dir
 
 
@@ -443,13 +449,17 @@ def register_litellm_models(git_root, model_metadata_fname, io, verbose=False):
     from cecli.helpers.file_searcher import generate_search_path_list, handle_core_files
 
     model_metadata_files = []
-    resource_metadata = importlib_resources.files("cecli.resources").joinpath("model-metadata.json")
+    resource_metadata = importlib_resources.files("cecli.resources").joinpath(
+        "model-metadata.json"
+    )
     model_metadata_files.append(str(resource_metadata))
     model_metadata_files += generate_search_path_list(
         handle_core_files(".cecli.model.metadata.json"), git_root, model_metadata_fname
     )
     try:
-        model_metadata_files_loaded = models.register_litellm_models(model_metadata_files)
+        model_metadata_files_loaded = models.register_litellm_models(
+            model_metadata_files
+        )
         if len(model_metadata_files_loaded) > 0 and verbose:
             io.tool_output("Loaded model metadata from:")
             for model_metadata_file in model_metadata_files_loaded:
@@ -469,7 +479,9 @@ def load_model_overrides(git_root, model_overrides_fname, io, verbose=False):
     """Load model tag overrides from a YAML file."""
     from cecli import models
 
-    models.ModelOverrides.load_from_file(git_root, model_overrides_fname, io, verbose=verbose)
+    models.ModelOverrides.load_from_file(
+        git_root, model_overrides_fname, io, verbose=verbose
+    )
 
 
 def load_model_overrides_from_string(model_overrides_str, io):
@@ -509,7 +521,9 @@ async def sanity_check_repo(repo, io):
         bad_ver = True
     if bad_ver:
         io.tool_error("cecli only works with git repos with version number 1 or 2.")
-        io.tool_output("You may be able to convert your repo: git update-index --index-version=2")
+        io.tool_output(
+            "You may be able to convert your repo: git update-index --index-version=2"
+        )
         io.tool_output("Or run cecli --no-git to proceed without using git.")
         await io.offer_url(
             urls.git_index_version,
@@ -686,7 +700,9 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
     while True:
         try:
             if sys.platform == "win32":
-                if sys.version_info >= (3, 12) and hasattr(asyncio, "SelectorEventLoop"):
+                if sys.version_info >= (3, 12) and hasattr(
+                    asyncio, "SelectorEventLoop"
+                ):
                     return asyncio.run(
                         main_async(
                             argv,
@@ -832,10 +848,14 @@ async def main_async(
             all_config_paths.append(path)
 
     conf_yml_files = [
-        p for p in all_config_paths if p.endswith("conf.yml") and not p.endswith(".cecli.conf.yml")
+        p
+        for p in all_config_paths
+        if p.endswith("conf.yml") and not p.endswith(".cecli.conf.yml")
     ]
 
-    cecli_conf_yml_files = [p for p in all_config_paths if p.endswith(".cecli.conf.yml")]
+    cecli_conf_yml_files = [
+        p for p in all_config_paths if p.endswith(".cecli.conf.yml")
+    ]
 
     # ── Read and merge ALL config files as YAML upfront ──────────────────
     # Decode all files as YAML, shallow-merge .cecli/conf.yml, then
@@ -892,12 +912,16 @@ async def main_async(
         # Interpolate environment variables in the workspaces argument
         args.workspaces = interpolate_env_vars(args.workspaces)
 
-    ws_config_arg = convert_yaml_to_json_string(args.workspaces) if args.workspaces else None
+    ws_config_arg = (
+        convert_yaml_to_json_string(args.workspaces) if args.workspaces else None
+    )
 
     # Workspaces can also be defined by the local ``.cecli.workspaces.yml`` or
     # global ``~/.cecli/workspaces.yml`` files, without any workspace flags.
     workspace_conf = resolve_workspace_config(ws_config_arg)
-    workspace_configured = bool(args.workspaces or args.workspace_name or workspace_conf)
+    workspace_configured = bool(
+        args.workspaces or args.workspace_name or workspace_conf
+    )
 
     if workspace_configured:
         from cecli.helpers.workspaces.subagents import register_workspace_subagents
@@ -1115,7 +1139,10 @@ async def main_async(
 
     # Check if we're in "send message and exit" mode to skip non-essential initialization
     suppress_pre_init = (
-        args.message or args.message_file or args.apply_clipboard_edits or args.terminal_setup
+        args.message
+        or args.message_file
+        or args.apply_clipboard_edits
+        or args.terminal_setup
     )
     supress_tui = True
 
@@ -1147,7 +1174,9 @@ async def main_async(
             if not io.pretty:
                 raise err
             io = get_io(False)
-            io.tool_warning("Terminal does not support pretty output (UnicodeDecodeError)")
+            io.tool_warning(
+                "Terminal does not support pretty output (UnicodeDecodeError)"
+            )
     if args.acp:
         from cecli.helpers.server.acp.agent import get_agent
 
@@ -1184,7 +1213,9 @@ async def main_async(
         )
         os.environ["OPENAI_API_VERSION"] = args.openai_api_version
     if args.openai_api_type:
-        io.tool_warning("--openai-api-type is deprecated, use --set-env OPENAI_API_TYPE=<value>")
+        io.tool_warning(
+            "--openai-api-type is deprecated, use --set-env OPENAI_API_TYPE=<value>"
+        )
         os.environ["OPENAI_API_TYPE"] = args.openai_api_type
     if args.openai_organization_id:
         io.tool_warning(
@@ -1270,10 +1301,16 @@ async def main_async(
                 desktop_bridge=desktop_bridge,
             )
 
-    if (args.check_update or args.upgrade) and not args.just_check_update and not suppress_pre_init:
+    if (
+        (args.check_update or args.upgrade)
+        and not args.just_check_update
+        and not suppress_pre_init
+    ):
         await check_version(pre_init_io, verbose=args.verbose, upgrade=args.upgrade)
     elif args.just_check_update:
-        update_available = await check_version(pre_init_io, just_check=True, verbose=args.verbose)
+        update_available = await check_version(
+            pre_init_io, just_check=True, verbose=args.verbose
+        )
         return await graceful_exit(None, 0 if not update_available else 1)
     if args.verbose:
         show = format_settings(parser, args)
@@ -1284,7 +1321,9 @@ async def main_async(
     is_first_run = is_first_run_of_new_version(io, verbose=args.verbose)
     await check_and_load_imports(io, is_first_run, verbose=args.verbose)
     register_models(git_root, args.model_settings_file, io, verbose=args.verbose)
-    register_litellm_models(git_root, args.model_metadata_file, io, verbose=args.verbose)
+    register_litellm_models(
+        git_root, args.model_metadata_file, io, verbose=args.verbose
+    )
 
     # Release transient garbage from the (heavy) model/litellm imports now that
     # registration is done, so import-time bloat doesn't carry into the session.
@@ -1295,9 +1334,13 @@ async def main_async(
         try:
             user_providers = json.loads(args.model_providers)
             if isinstance(user_providers, dict):
-                models.model_info_manager.provider_manager.merge_provider_configs(user_providers)
+                models.model_info_manager.provider_manager.merge_provider_configs(
+                    user_providers
+                )
                 if args.verbose:
-                    io.tool_output(f"Loaded {len(user_providers)} custom model provider(s):")
+                    io.tool_output(
+                        f"Loaded {len(user_providers)} custom model provider(s):"
+                    )
                     for slug in user_providers:
                         io.tool_output(f"  - {slug}")
         except json.JSONDecodeError as e:
@@ -1383,7 +1426,9 @@ async def main_async(
             debug=args.debug,
         )
 
-    if args.model.startswith("openrouter/") and not os.environ.get("OPENROUTER_API_KEY"):
+    if args.model.startswith("openrouter/") and not os.environ.get(
+        "OPENROUTER_API_KEY"
+    ):
         io.tool_warning(
             f"The specified model '{args.model}' requires an OpenRouter API key, which was not"
             " found."
@@ -1522,7 +1567,8 @@ async def main_async(
     else:
         map_tokens = args.map_tokens
     if args.enable_context_compaction and (
-        args.context_compaction_max_tokens is None or args.context_compaction_max_tokens < 1
+        args.context_compaction_max_tokens is None
+        or args.context_compaction_max_tokens < 1
     ):
         max_input_tokens = main_model.info.get("max_input_tokens")
         ratio = 0.8
@@ -1565,7 +1611,8 @@ async def main_async(
             main_model=main_model,
             # Agent mode is the startup default; an explicit flag/config/env value
             # still wins, and reloads keep the session's current mode.
-            edit_format=args.edit_format or (from_coder.edit_format if from_coder else "agent"),
+            edit_format=args.edit_format
+            or (from_coder.edit_format if from_coder else "agent"),
             io=io,
             args=args,
             repo=repo,
@@ -1653,7 +1700,9 @@ async def main_async(
         if args.show_model_warnings and not suppress_pre_init:
             problem = await models.sanity_check_models(pre_init_io, main_model)
             if problem:
-                pre_init_io.tool_output("You can skip this check with --no-show-model-warnings")
+                pre_init_io.tool_output(
+                    "You can skip this check with --no-show-model-warnings"
+                )
                 try:
                     await pre_init_io.offer_url(
                         urls.model_warnings,
@@ -1763,7 +1812,9 @@ async def main_async(
     if args.show_repo_map:
         repo_map = coder.get_repo_map()
         if repo_map:
-            repo_string = ConversationService.get_chunks(coder).get_repo_map_string(repo_map)
+            repo_string = ConversationService.get_chunks(coder).get_repo_map_string(
+                repo_map
+            )
             pre_init_io.tool_output(repo_string)
         return await graceful_exit(coder)
     if args.apply:
@@ -1858,7 +1909,11 @@ async def main_async(
 
                 session_manager = SessionManager(coder, io)
                 await session_manager.load_session(
-                    (args.auto_save_session_name if args.auto_save_session_name else "auto-save"),
+                    (
+                        args.auto_save_session_name
+                        if args.auto_save_session_name
+                        else "auto-save"
+                    ),
                     switch=False,
                 )
             except Exception:
@@ -1892,7 +1947,9 @@ async def main_async(
 
                 ws_bridge = await run_ws_server(port=ws_port, host=ws_host)
                 if args.verbose:
-                    io.tool_output(f"WebSocket server started on ws://{ws_host}:{ws_bridge.port}")
+                    io.tool_output(
+                        f"WebSocket server started on ws://{ws_host}:{ws_bridge.port}"
+                    )
             except Exception as e:
                 io.tool_warning(f"Failed to start WebSocket server: {e}")
     else:
@@ -1985,7 +2042,10 @@ def _scheduler_enabled(scheduler_cfg, workflows):
     if scheduler_cfg.get("enabled") is not None:
         return bool(scheduler_cfg["enabled"])
 
-    return any(getattr(wf, "schedule", None) and getattr(wf, "enabled", True) for wf in workflows)
+    return any(
+        getattr(wf, "schedule", None) and getattr(wf, "enabled", True)
+        for wf in workflows
+    )
 
 
 def _scheduler_config(args):
@@ -2026,7 +2086,11 @@ async def _stop_scheduler_quietly(coder):
 
     scheduler = getattr(coder, "scheduler", None)
     stop = getattr(scheduler, "stop", None)
-    if scheduler is None or not callable(stop) or asyncio.iscoroutinefunction(stop) is not True:
+    if (
+        scheduler is None
+        or not callable(stop)
+        or asyncio.iscoroutinefunction(stop) is not True
+    ):
         return
 
     try:
@@ -2087,7 +2151,9 @@ async def check_and_load_imports(io, is_first_run, verbose=False):
                 load_slow_imports(swallow=False)
             except Exception as err:
                 io.tool_error(str(err))
-                io.tool_output("Error loading required imports. Did you install cecli properly?")
+                io.tool_output(
+                    "Error loading required imports. Did you install cecli properly?"
+                )
                 await io.offer_url(
                     urls.install_properly,
                     "Open documentation url for more info?",
@@ -2251,7 +2317,9 @@ async def graceful_exit(coder=None, exit_code=0):
                             shutil.rmtree(agent_folder, ignore_errors=True)
                         else:
                             # Find all nested subdirectories inside this agent folder
-                            all_subdirs = [d for d in agent_folder.rglob("*") if d.is_dir()]
+                            all_subdirs = [
+                                d for d in agent_folder.rglob("*") if d.is_dir()
+                            ]
 
                             # Sort them by depth (deepest first) so child dirs are processed before parents
                             all_subdirs.sort(key=lambda x: len(x.parts), reverse=True)
