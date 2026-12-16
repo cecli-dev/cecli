@@ -79,7 +79,6 @@ class SubAgentStatus(Enum):
     ERROR = "error"
 
 
-
 @dataclass
 class SubAgentInfo:
     """Information about a running sub-agent."""
