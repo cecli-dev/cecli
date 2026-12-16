@@ -17,6 +17,7 @@ _EXPORTS = {
     "TaskResult": "cecli.helpers.workflows.models",
     "RunResult": "cecli.helpers.workflows.models",
     "load_workflows": "cecli.helpers.workflows.config",
+    "filter_workflows_for_root": "cecli.helpers.workflows.config",
     "validate_workflow_config": "cecli.helpers.workflows.config",
     "register_workflow_subagents": "cecli.helpers.workflows.subagents",
     "execute_workflow": "cecli.helpers.workflows.runner",
