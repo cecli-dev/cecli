@@ -2183,6 +2183,9 @@ class Coder(metaclass=UsageMeta):
         if not await HookIntegration.call_pre_compact_hooks(self):
             self.io.tool_warning("Compaction stopped by pre-compact hook")
             return
+        try:
+            compaction_prompt = self.gpt_prompts.compaction_prompt
+            if message:
                 compaction_prompt = f"{compaction_prompt}\n\n{message}"
 
             async def summarize_and_update(messages, tag):
@@ -2320,7 +2323,13 @@ class Coder(metaclass=UsageMeta):
             self.io.update_spinner(self.io.last_spinner_text)
             await HookIntegration.call_post_compact_hooks(self)
         """
-        Convert a locale code such as ``en_US`` or ``fr`` into a readable
+
+        except Exception as e:
+            self.io.tool_warning(f"Context compaction failed: {e}")
+            self.io.tool_warning("Proceeding with full history for now.")
+            return
+
+    def normalize_language(self, lang_code):
         language name (e.g. ``English`` or ``French``).  If Babel is
         available it is used for reliable conversion; otherwise a small
         built-in fallback map handles common languages.
