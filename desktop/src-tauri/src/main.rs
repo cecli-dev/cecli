@@ -299,21 +299,21 @@ fn ensure_runtime_dir() {
 
 /// Choose WebKitGTK's rendering path for this session.
 ///
-/// `WEBKIT_DISABLE_DMABUF_RENDERER=1` is deliberately never set: on current
-/// WebKitGTK it leaves the renderer buffer transport empty, which nulls
-/// `AcceleratedBackingStore` and crashes the UI process the first time
-/// accelerated compositing is entered (WebKit bugs 321683 and 324730). The safe
-/// shared-memory knob is `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`.
-///
 /// Policies, in precedence order:
 /// - `CECLI_SOFTWARE_WEBKIT`: full software rendering on any Linux host.
 /// - `CECLI_HARDWARE_WEBKIT`: leave the GPU path alone.
-/// - WSL: software GL plus the shared-memory transport, which keeps Mesa's
-///   D3D12 `/dev/dxg` path out of the window and avoids the watchdog resets
-///   behind the idle black screen.
-/// - Native Linux: the shared-memory transport when the proprietary NVIDIA
-///   module is loaded or a Wayland session runs through XWayland, where the
-///   DMA-BUF renderer is unreliable.
+/// - WSL: disable the DMA-BUF renderer and use software GL, avoiding both
+///   WSLg startup crashes under `FORCE_SHM` and Mesa's D3D12 `/dev/dxg`
+///   watchdog path. Note that `WEBKIT_DISABLE_DMABUF_RENDERER=1` on WebKitGTK
+///   2.44+ has a known upstream crash if accelerated compositing is entered
+///   (e.g. `document.startViewTransition()`, WebKit bug 324730); users who
+///   prefer `FORCE_SHM` can export `WEBKIT_DISABLE_DMABUF_RENDERER=0` and
+///   `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`.
+/// - Native Linux: the shared-memory transport (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`
+///   on WebKitGTK 2.44+, or `WEBKIT_DISABLE_DMABUF_RENDERER=1` on older
+///   releases) when the proprietary NVIDIA module is loaded or a Wayland
+///   session runs through XWayland, unless `WEBKIT_DISABLE_DMABUF_RENDERER` is
+///   already enabled.
 ///
 /// Variables the user already exported are never overwritten.
 #[cfg(target_os = "linux")]
@@ -328,7 +328,7 @@ fn configure_webkit() {
     }
 
     if is_wsl() {
-        set_shared_memory_webkit();
+        set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         set_env_if_unset("LIBGL_ALWAYS_SOFTWARE", "1");
         set_env_if_unset("GALLIUM_DRIVER", "llvmpipe");
         return;
@@ -349,7 +349,7 @@ fn configure_webkit() {
 #[cfg(target_os = "linux")]
 fn set_software_webkit(enable_x11: bool) {
     set_env_if_unset("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-    set_shared_memory_webkit();
+    set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     set_env_if_unset("LIBGL_ALWAYS_SOFTWARE", "1");
     set_env_if_unset("GALLIUM_DRIVER", "llvmpipe");
 
@@ -358,10 +358,44 @@ fn set_software_webkit(enable_x11: bool) {
     }
 }
 
-/// Keep accelerated compositing but pass frames through shared memory.
+/// First WebKitGTK release that understands `WEBKIT_DMABUF_RENDERER_FORCE_SHM`.
+#[cfg(target_os = "linux")]
+const FORCE_SHM_MIN_VERSION: (u32, u32) = (2, 44);
+
+/// Keep accelerated compositing on native Linux 2.44+ via shared memory, or
+/// disable the DMA-BUF renderer on older releases that ignore `FORCE_SHM`.
 #[cfg(target_os = "linux")]
 fn set_shared_memory_webkit() {
-    set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+    set_shared_memory_webkit_for(webkit_version());
+}
+
+#[cfg(target_os = "linux")]
+fn set_shared_memory_webkit_for(version: (u32, u32)) {
+    if webkit_dmabuf_renderer_disabled() {
+        return;
+    }
+
+    if version >= FORCE_SHM_MIN_VERSION {
+        set_env_if_unset("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+    } else {
+        set_env_if_unset("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn webkit_version() -> (u32, u32) {
+    unsafe {
+        (
+            webkit2gtk::ffi::webkit_get_major_version(),
+            webkit2gtk::ffi::webkit_get_minor_version(),
+        )
+    }
+}
+
+/// Match WebKitGTK's check (`disableDMABuf && strcmp(disableDMABuf, "0")`).
+#[cfg(target_os = "linux")]
+fn webkit_dmabuf_renderer_disabled() -> bool {
+    env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some_and(|value| value != "0")
 }
 
 /// Which mitigations a native Linux session needs.
@@ -1744,6 +1778,99 @@ mod tests {
 
         assert!(!policy.use_shared_memory());
         assert!(!policy.disable_nvidia_explicit_sync());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn modern_webkit_uses_shared_memory_transport() {
+        let _env_lock = ENV_LOCK.lock().expect("env lock");
+        let _force_shm = EnvVarGuard::capture("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        let _disable_dmabuf = EnvVarGuard::capture("WEBKIT_DISABLE_DMABUF_RENDERER");
+        env::remove_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        env::remove_var("WEBKIT_DISABLE_DMABUF_RENDERER");
+
+        set_shared_memory_webkit_for((2, 44));
+
+        assert_eq!(
+            env::var("WEBKIT_DMABUF_RENDERER_FORCE_SHM").as_deref(),
+            Ok("1")
+        );
+        assert!(env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn older_webkit_disables_dma_buf_renderer() {
+        let _env_lock = ENV_LOCK.lock().expect("env lock");
+        let _force_shm = EnvVarGuard::capture("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        let _disable_dmabuf = EnvVarGuard::capture("WEBKIT_DISABLE_DMABUF_RENDERER");
+        env::remove_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        env::remove_var("WEBKIT_DISABLE_DMABUF_RENDERER");
+
+        set_shared_memory_webkit_for((2, 42));
+
+        assert_eq!(
+            env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+            Ok("1")
+        );
+        assert!(env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn existing_disable_flag_stops_shared_memory_override() {
+        let _env_lock = ENV_LOCK.lock().expect("env lock");
+        let _force_shm = EnvVarGuard::capture("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        let _disable_dmabuf = EnvVarGuard::capture("WEBKIT_DISABLE_DMABUF_RENDERER");
+        env::remove_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+
+        set_shared_memory_webkit_for((2, 44));
+
+        assert_eq!(
+            env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+            Ok("1")
+        );
+        assert!(env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none());
+
+        env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
+
+        set_shared_memory_webkit_for((2, 44));
+
+        assert_eq!(
+            env::var("WEBKIT_DMABUF_RENDERER_FORCE_SHM").as_deref(),
+            Ok("1")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn software_webkit_disables_dmabuf_and_compositing() {
+        let _env_lock = ENV_LOCK.lock().expect("env lock");
+        let _force_shm = EnvVarGuard::capture("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        let _disable_dmabuf = EnvVarGuard::capture("WEBKIT_DISABLE_DMABUF_RENDERER");
+        let _disable_comp = EnvVarGuard::capture("WEBKIT_DISABLE_COMPOSITING_MODE");
+        let _libgl = EnvVarGuard::capture("LIBGL_ALWAYS_SOFTWARE");
+        let _gallium = EnvVarGuard::capture("GALLIUM_DRIVER");
+        env::remove_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
+        env::remove_var("WEBKIT_DISABLE_DMABUF_RENDERER");
+        env::remove_var("WEBKIT_DISABLE_COMPOSITING_MODE");
+        env::remove_var("LIBGL_ALWAYS_SOFTWARE");
+        env::remove_var("GALLIUM_DRIVER");
+
+        set_software_webkit(false);
+
+        assert_eq!(
+            env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(env::var("LIBGL_ALWAYS_SOFTWARE").as_deref(), Ok("1"));
+        assert_eq!(env::var("GALLIUM_DRIVER").as_deref(), Ok("llvmpipe"));
+        assert!(env::var_os("WEBKIT_DMABUF_RENDERER_FORCE_SHM").is_none());
     }
 
     /// Serialize tests that mutate process-wide environment variables.

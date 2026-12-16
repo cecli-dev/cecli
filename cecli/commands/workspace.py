@@ -100,6 +100,7 @@ class WorkspaceCommand(BaseCommand):
             )
 
             agent_service.foreground_uuid = info.coder.uuid
+            io.focus_agent(info.coder.uuid)
 
             if coder.tui and coder.tui():
                 tui = coder.tui()
@@ -149,6 +150,7 @@ class WorkspaceCommand(BaseCommand):
             )
 
             agent_service.foreground_uuid = info.coder.uuid
+            io.focus_agent(info.coder.uuid)
 
             if coder.tui and coder.tui():
                 tui = coder.tui()

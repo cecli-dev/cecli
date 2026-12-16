@@ -34,7 +34,7 @@ class Tool(BaseTool):
                     "wait": {
                         "type": "integer",
                         "default": 60,
-                        "description": "Sleep seconds (15-300) before returning.",
+                        "description": "(Optional) Sleep seconds (15-300) before continuing.",
                     },
                 },
             },

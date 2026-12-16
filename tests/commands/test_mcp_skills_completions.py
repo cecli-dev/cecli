@@ -190,8 +190,8 @@ def _tui_app(coder):
 def test_tui_subcommand_completion_preserves_host(skills_coder):
     app = _tui_app(skills_coder)
 
-    assert app._get_completed_text("/skills ", "load") == "/skills load"
-    assert app._get_completed_text("/skills load ", "pdf") == "/skills load pdf"
+    assert app._get_completed_text("/skills ", "load") == "/skills load "
+    assert app._get_completed_text("/skills load ", "pdf") == "/skills load pdf "
 
 
 def test_tui_completion_request_syncs_prefix():

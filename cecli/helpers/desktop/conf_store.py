@@ -214,6 +214,17 @@ class ConfStore:
         _atomic_dump(self.desktop_path, data)
         return bindings
 
+    def browser_config(self) -> dict[str, Any]:
+        """Browser bridge options from cecli config and desktop.yml."""
+        from cecli.helpers.browser import parse_browser_config
+
+        config = parse_browser_config(_read_yaml(self.global_path).get("browser"))
+        config.update(parse_browser_config(_read_yaml(self.project_path).get("browser")))
+        desktop = parse_browser_config(_read_yaml(self.desktop_path).get("browser"))
+        if desktop:
+            config.update(desktop)
+        return config
+
     def browser_settings(self) -> dict[str, Any]:
         """Desktop browser options from the top-level `browser` section."""
         data = _read_yaml(self.desktop_path)

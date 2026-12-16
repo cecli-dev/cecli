@@ -249,6 +249,10 @@ Chrome DevTools Protocol so the UI can show real pages that refuse framing or
 need a real cookie jar. It is standard-library only and never exposes CDP past
 loopback.
 
+- Config: the bridge honors the cecli `browser` settings (`launch_command`,
+  `port`, `user_data_dir`, `headless`, `cdp_url`, `launch`, `launch_timeout`)
+  merged from global/workspace cecli config and the `browser` section of
+  `desktop.yml`. `--browser` (or `CECLI_BROWSER`) overrides them.
 - Discovery: `CECLI_BROWSER_BIN` first, then `shutil.which` for Chrome, Edge,
   Chromium and Brave, then the usual Windows, macOS, Linux and WSL install
   paths (including `/mnt/c/Program Files/Google/Chrome/Application/chrome.exe`).

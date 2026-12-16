@@ -27,6 +27,11 @@ REASONING_EFFORTS = ["low", "medium", "high"]
 THINKING_BUDGETS = ["4k", "8k", "16k", "32k"]
 # Model metadata modes cecli can chat with (not image generation and the like)
 CHAT_MODES = ("chat", "responses")
+MODEL_ROLE_COMMANDS = {
+    "agent": "/agent-model",
+    "editor": "/editor-model",
+    "weak": "/weak-model",
+}
 
 
 def _value(value: str, name: str | None = None, description: str | None = None) -> dict:
@@ -165,8 +170,8 @@ class SessionConfig:
             return None if coder.edit_format == value else f"/{value}"
         if config_id == "model":
             self.model_choice = value
-            # Agent mode answers with the agent model, which /model leaves alone
-            command = "/agent-model" if coder.edit_format == "agent" else "/model"
+            active = coder.get_active_model()
+            command = MODEL_ROLE_COMMANDS.get(getattr(active, "role", None), "/model")
             return f"{command} {value}"
         if config_id == "reasoning_effort":
             return f"/reasoning-effort {'none' if value == 'default' else value}"

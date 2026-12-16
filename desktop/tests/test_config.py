@@ -198,6 +198,23 @@ class ConfStoreTest(unittest.TestCase):
         data = yaml.safe_load(self.desktop_path.read_text(encoding="utf-8"))
         self.assertEqual(data["key-bindings"], {"submit": "enter"})
 
+    def test_browser_config_merges_cecli_and_desktop_settings(self) -> None:
+        self.global_path.write_text(
+            yaml.safe_dump({"browser": {"launch_command": "chrome --port={port}", "port": 9333}}),
+            encoding="utf-8",
+        )
+        self.project_path.parent.mkdir(parents=True, exist_ok=True)
+        self.project_path.write_text(
+            yaml.safe_dump({"browser": {"headless": True}}), encoding="utf-8"
+        )
+        self.desktop_path.write_text(yaml.safe_dump({"browser": {"port": 9444}}), encoding="utf-8")
+
+        config = self.store().browser_config()
+
+        self.assertEqual(config["launch_command"], "chrome --port={port}")
+        self.assertTrue(config["headless"])
+        self.assertEqual(config["port"], 9444)
+
     def test_browser_launch_on_startup_defaults_and_persists(self) -> None:
         self.desktop_path.write_text("theme: dark\n", encoding="utf-8")
         store = self.store()

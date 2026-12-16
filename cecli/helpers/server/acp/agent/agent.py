@@ -45,6 +45,7 @@ from cecli.helpers.server.acp.events import (
     STATE_IDLE,
     STATE_REQUIRES_ACTION,
     STATE_RUNNING,
+    active_agent_update,
     state_update,
     voice_update,
 )
@@ -1551,6 +1552,14 @@ class AcpAgent:
         """The emitter for output from the coder with this uuid."""
         subagent = self.subagents.get(agent_uuid) if agent_uuid else None
         return subagent.emitter if subagent is not None else self.emitter
+
+    def focus_agent(self, agent_uuid: str | None) -> None:
+        """Tell a supporting client which transcript to show."""
+        if not self.subagents_supported or self.session_id is None:
+            return
+        session_id = self._session_of(agent_uuid)
+        agent_session_id = None if session_id == self.session_id else session_id
+        self.send_update(active_agent_update(agent_session_id))
 
     def subagent_event(self, agent_uuid: str, event: str, **details: Any) -> None:
         """Show a cecli sub-agent to the client as a child session.

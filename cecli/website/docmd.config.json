@@ -65,6 +65,10 @@
           "path": "/config/api/"
         },
         {
+          "title": "Browser",
+          "path": "/config/browser/"
+        },
+        {
           "title": "Custom Commands",
           "path": "/config/custom-commands/"
         },

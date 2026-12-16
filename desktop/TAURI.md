@@ -228,14 +228,16 @@ development package is missing.
 `beforeBuildCommand` children trust the system certificate store.
 
 On Linux the Rust shell chooses WebKitGTK's rendering path. WSL defaults to
-software-friendly settings (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`,
-`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`) without disabling the
-DMABUF renderer, which keeps WebKitGTK 2.46+ working while avoiding the Mesa
-D3D12 `/dev/dxg` path that can trigger a Windows `DPC_WATCHDOG_VIOLATION`. Set
-`CECLI_HARDWARE_WEBKIT=1` to opt back into GPU acceleration (D3D12 on WSL,
-NVIDIA or Wayland/XWayland on native Linux). User-supplied variables always
-win: the shell and the dev/build wrapper only set values that are not already
-defined.
+software-friendly settings (`WEBKIT_DISABLE_DMABUF_RENDERER=1`,
+`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`), avoiding both WSLg
+DMA-BUF renderer crashes and the Mesa D3D12 `/dev/dxg` path that can trigger a
+Windows `DPC_WATCHDOG_VIOLATION`. Native Linux sessions on NVIDIA or
+Wayland/XWayland use `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` on WebKitGTK 2.44+
+(and `WEBKIT_DISABLE_DMABUF_RENDERER=1` on older releases) unless
+`WEBKIT_DISABLE_DMABUF_RENDERER` is already enabled. Set `CECLI_HARDWARE_WEBKIT=1`
+to opt back into GPU acceleration (D3D12 on WSL, NVIDIA or Wayland/XWayland on
+native Linux). User-supplied variables always win: the shell and the dev/build
+wrapper only set values that are not already defined.
 
 When startup fails, the shell writes the error to
 `app_local_data_dir()/logs/desktop.log` (falling back to
@@ -551,14 +553,15 @@ implemented or attempted here.
 - **`ModuleNotFoundError` or a Python stack trace on startup.** The shell picked
   the wrong interpreter. Set `CECLI_PYTHON` to the Python 3.10+ you use for
   cecli, or fix `PATH`.
-- **Blank, flickering, or host-freezing WebKit view under WSL.** WSL defaults
-  to `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`, `LIBGL_ALWAYS_SOFTWARE=1` and
-  `GALLIUM_DRIVER=llvmpipe` (the DMABUF renderer stays enabled). Confirm WSLg
-  is available (`ls /mnt/wslg`) and that a simple GUI app can open a window. If
-  it renders blank or hits a Mesa D3D12 `/dev/dxg` `DPC_WATCHDOG_VIOLATION`,
-  leave `CECLI_HARDWARE_WEBKIT` unset, set `CECLI_SOFTWARE_WEBKIT=1` to force
-  full software rendering, and check
-  `app_local_data_dir()/logs/desktop.log` for the startup error.
+- **Blank, flickering, host-freezing, or crashing WebKit view under WSL.** WSL
+  defaults to `WEBKIT_DISABLE_DMABUF_RENDERER=1`, `LIBGL_ALWAYS_SOFTWARE=1` and
+  `GALLIUM_DRIVER=llvmpipe`. `gst-plugin-scanner` `CRITICAL` lines about
+  `gst_va_encoder_new` / `GST_IS_VA_DISPLAY` are harmless plugin-scan noise
+  when no VA-API display exists. Confirm WSLg is available (`ls /mnt/wslg`) and
+  that a simple GUI app can open a window. If it renders blank or hits a Mesa
+  D3D12 `/dev/dxg` `DPC_WATCHDOG_VIOLATION`, leave `CECLI_HARDWARE_WEBKIT`
+  unset, set `CECLI_SOFTWARE_WEBKIT=1` to force full software rendering, and
+  check `app_local_data_dir()/logs/desktop.log` for the startup error.
 - **`npm install` cannot reach the registry.** The build needs the Tauri CLI
   plus Vite, Lit, Tailwind and daisyUI. On an offline machine, pre-populate the
   npm cache, vendor `node_modules`, or use a cargo-installed `tauri-cli`.

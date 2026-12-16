@@ -287,3 +287,33 @@ test('a snapshot keeps per-agent options and registries', () => {
   assert.equal(selectors.visible_skills(store.state)[0].name, 'child-skill');
   assert.equal(selectors.visible_mcp_servers(store.state)[0].name, 'child-server');
 });
+
+
+test('active_agent_update reports the focused transcript', () => {
+  const store = create_store();
+  handle_event(store, { type: 'session', sessionId: 's1' });
+
+  let focused = 'unset';
+  const hooks = { on_active_agent: (session_id) => (focused = session_id) };
+  handle_event(
+    store,
+    {
+      type: 'update',
+      sessionId: 's1',
+      update: { sessionUpdate: 'active_agent_update', agentSessionId: 'c1' },
+    },
+    hooks,
+  );
+  assert.equal(focused, 'c1');
+
+  handle_event(
+    store,
+    {
+      type: 'update',
+      sessionId: 's1',
+      update: { sessionUpdate: 'active_agent_update', agentSessionId: null },
+    },
+    hooks,
+  );
+  assert.equal(focused, null);
+});

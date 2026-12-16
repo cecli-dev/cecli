@@ -58,6 +58,7 @@ class WorkflowConfig:
     description: str = ""
     schedule: Optional[str] = None
     enabled: bool = True
+    scope: Optional[str] = None
     timezone: str = "local"
     lease_timeout: float = 30.0  # minutes
     model: Optional[str] = None
@@ -76,7 +77,9 @@ class WorkflowConfig:
     source_path: Optional[str] = None
 
     def __post_init__(self) -> None:
-        """Normalize the worktree field for programmatic construction."""
+        """Normalize the worktree and scope fields for programmatic construction."""
+        self.scope = _normalize_scope(self.scope, self.root)
+
         if self.worktree is True:
             self.worktree = {}
         elif self.worktree is False:
@@ -133,6 +136,9 @@ class WorkflowConfig:
 
         if self.preflight is not None:
             data["preflight"] = self.preflight
+
+        if self.scope and self.scope != "global":
+            data["scope"] = self.scope
 
         return data
 
@@ -191,6 +197,7 @@ class WorkflowConfig:
         worktree = _normalize_worktree(data.get("worktree"))
         if isinstance(worktree, dict) and isinstance(worktree.get("branch"), str):
             worktree["branch"] = interpolate_env_vars(worktree["branch"])
+        root = _interp(interpolate_env_vars, data["root"]) if data.get("root") is not None else None
 
         return cls(
             name=str(data.get("name") or ""),
@@ -200,6 +207,7 @@ class WorkflowConfig:
                 _interp(interpolate_env_vars, data["schedule"]) if data.get("schedule") else None
             ),
             enabled=bool(data.get("enabled", True)),
+            scope=_normalize_scope(_interp(interpolate_env_vars, data.get("scope")), root),
             timezone=_interp(interpolate_env_vars, data.get("timezone") or "local"),
             lease_timeout=float(data.get("lease_timeout", 30.0)),
             model=(
@@ -212,11 +220,7 @@ class WorkflowConfig:
                 if data.get("base_agent") is not None
                 else None
             ),
-            root=(
-                _interp(interpolate_env_vars, data["root"])
-                if data.get("root") is not None
-                else None
-            ),
+            root=root,
             repo=(
                 _interp(interpolate_env_vars, data["repo"])
                 if data.get("repo") is not None
@@ -292,6 +296,31 @@ class RunResult:
         return cls(
             name=name, status="error", source=source, error_message=str(exc), summary=str(exc)
         )
+
+
+def _normalize_scope(value: Any, root: Any = None) -> str:
+    """Normalize ``scope`` to ``"local"`` or ``"global"``; invalid values raise."""
+    default = "local" if _has_root(root) else "global"
+
+    if value is None:
+        return default
+
+    if not isinstance(value, str):
+        raise ValueError("'scope' must be 'local' or 'global'")
+
+    scope = value.strip().lower()
+
+    if not scope:
+        return default
+
+    if scope not in ("local", "global"):
+        raise ValueError("'scope' must be 'local' or 'global'")
+
+    return scope
+
+
+def _has_root(root: Any) -> bool:
+    return root is not None and bool(str(root).strip())
 
 
 def _normalize_worktree(value: Any) -> Any:

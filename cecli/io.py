@@ -1631,6 +1631,14 @@ class InputOutput:
         """
         pass
 
+    def focus_agent(self, agent_uuid, **kwargs):
+        """Switch the foreground transcript to this agent, for GUI front ends.
+
+        Terminal UIs switch their own container directly, so this is a no-op
+        here; the ACP adapter overrides it.
+        """
+        pass
+
     def tool_call_event(self, tool_call_id, status, **kwargs):
         """Structured tool call progress, for front ends that render tool calls natively.
 

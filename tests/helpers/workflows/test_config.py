@@ -173,7 +173,7 @@ def test_env_vars_interpolated(isolated, monkeypatch):
     _home_workflow(
         isolated["wdir"],
         "env.yml",
-        "name: envy\nroot: ${REPO_ROOT}/x\ntasks:\n  - prompt: look at $REPO_ROOT\n",
+        "name: envy\nscope: global\nroot: ${REPO_ROOT}/x\ntasks:\n  - prompt: look at $REPO_ROOT\n",
     )
 
     wf = load_workflows()[0]
@@ -779,3 +779,133 @@ def test_to_dict_omits_absent_repo_and_worktree():
 
     assert "repo" not in data
     assert "worktree" not in data
+
+
+# ── Scope: local vs global execution ───────────────────────────────────────
+
+
+def test_scope_defaults_to_local_when_root_is_set(isolated, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "shared.yml",
+        f"name: shared\nroot: {other}\ntasks:\n  - prompt: hi\n",
+    )
+
+    configs = load_workflows(git_root=other)
+
+    assert [wf.name for wf in configs] == ["shared"]
+    assert configs[0].scope == "local"
+    assert load_workflows(git_root=isolated["repo"]) == []
+
+
+def test_explicit_global_scope_loads_everywhere(isolated, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "shared.yml",
+        f"name: shared\nscope: global\nroot: {other}\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert [wf.name for wf in load_workflows(git_root=other)] == ["shared"]
+    assert [wf.name for wf in load_workflows(git_root=isolated["repo"])] == ["shared"]
+
+
+def test_scope_local_restricts_to_root_folder(isolated, tmp_path):
+    allowed = tmp_path / "allowed"
+    nested = allowed / "nested"
+    other = tmp_path / "other"
+    nested.mkdir(parents=True)
+    other.mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        f"name: scoped\nscope: local\nroot: {allowed}\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert [wf.name for wf in load_workflows(git_root=allowed)] == ["scoped"]
+    assert [wf.name for wf in load_workflows(git_root=nested)] == ["scoped"]
+    assert load_workflows(git_root=other) == []
+
+
+def test_scope_local_relative_root_resolves_against_workflow_file(isolated):
+    project = isolated["wdir"] / "project"
+    project.mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        "name: scoped\nscope: local\nroot: project\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert [wf.name for wf in load_workflows(git_root=project)] == ["scoped"]
+    assert load_workflows(git_root=isolated["repo"]) == []
+
+
+def test_out_of_scope_global_does_not_shadow_local(isolated, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "dup.yml",
+        f"name: dup\nscope: local\nroot: {other}\ntasks:\n  - prompt: global\n",
+    )
+    _local_dir_workflow(
+        isolated["repo"],
+        "dup.yml",
+        "name: dup\ntasks:\n  - prompt: local\n",
+    )
+
+    configs = load_workflows(git_root=isolated["repo"])
+
+    assert [wf.tasks[0].prompt for wf in configs] == ["local"]
+
+
+def test_invalid_scope_is_skipped_with_warning(isolated, caplog):
+    _home_workflow(
+        isolated["wdir"],
+        "bad.yml",
+        "name: bad\nscope: sometimes\ntasks:\n  - prompt: hi\n",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        assert load_workflows() == []
+
+    assert "'scope' must be 'local' or 'global'" in caplog.text
+
+
+def test_scope_local_without_root_warns_and_loads(isolated, caplog):
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        "name: scoped\nscope: local\ntasks:\n  - prompt: hi\n",
+    )
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        assert [wf.name for wf in load_workflows()] == ["scoped"]
+
+    assert "'scope: local' has no 'root'" in caplog.text
+
+
+def test_scope_round_trips_in_to_dict():
+    wf = models.WorkflowConfig(name="scoped", tasks=[models.TaskConfig(prompt="p")], scope="local")
+
+    assert wf.scope == "local"
+    assert wf.to_dict()["scope"] == "local"
+
+
+def test_to_dict_omits_default_global_scope():
+    wf = models.WorkflowConfig(name="plain", tasks=[models.TaskConfig(prompt="p")])
+
+    assert wf.scope == "global"
+    assert "scope" not in wf.to_dict()
+
+
+def test_scope_programmatic_defaults_to_local_with_root(tmp_path):
+    wf = models.WorkflowConfig(
+        name="scoped", tasks=[models.TaskConfig(prompt="p")], root=str(tmp_path)
+    )
+
+    assert wf.scope == "local"
+    assert wf.to_dict()["scope"] == "local"

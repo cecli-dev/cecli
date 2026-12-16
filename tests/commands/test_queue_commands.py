@@ -899,9 +899,11 @@ class TestTUICompletionApplication:
         coder = _make_coder_with_commands()
         app = self._app(coder)
 
-        assert app._get_completed_text("/queue /add ", "src/main.py") == ("/queue /add src/main.py")
+        assert app._get_completed_text("/queue /add ", "src/main.py") == (
+            "/queue /add src/main.py "
+        )
         assert app._get_completed_text("/queue /add sr", "src/main.py") == (
-            "/queue /add src/main.py"
+            "/queue /add src/main.py "
         )
 
     def test_insert_queue_argument_completion_preserves_inner_command(self, mock_io):
@@ -910,14 +912,14 @@ class TestTUICompletionApplication:
 
         assert (
             app._get_completed_text("/queue insert1 /sessions save ", "auto-save")
-            == "/queue insert1 /sessions save auto-save"
+            == "/queue insert1 /sessions save auto-save "
         )
 
     def test_non_nested_argument_completion_keeps_existing_behavior(self, mock_io):
         coder = _make_coder_with_commands()
         app = self._app(coder)
 
-        assert app._get_completed_text("/add sr", "src/main.py") == "/add src/main.py"
+        assert app._get_completed_text("/add sr", "src/main.py") == "/add src/main.py "
 
 
 # Nested completion tests

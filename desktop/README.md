@@ -141,7 +141,10 @@ duplicate state updates.
   used (`asyncio`, `http`, `json`, `subprocess`), so there is nothing to install.
 - Chrome, Chromium, Edge or Brave for the browser preview. A dedicated profile
   is kept under `~/.cecli/desktop/browser-profile`; set `CECLI_BROWSER_BIN` if
-  the browser is installed in a nonstandard location.
+  the browser is installed in a nonstandard location. The preview bridge also
+  respects the `browser` config section (`launch_command`, `port`,
+  `user_data_dir`, `headless`, `cdp_url`, `launch`, and `launch_timeout`) from
+  cecli config and `desktop.yml`, plus `--browser` / `CECLI_BROWSER`.
   The preview window opens off-screen on macOS and Windows, minimized on other
   Linux desktops, and hidden under WSL when X11 is available (WSLg cannot
   position or minimize windows, so the browser window is unmapped instead);

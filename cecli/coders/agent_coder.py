@@ -1184,8 +1184,8 @@ class AgentCoder(Coder):
             self.reflected_message = wrap_context(
                 "background_commands",
                 f"⏱️ Waiting for {len(unfinished_commands)} background command(s) to"
-                " complete...\nPlease reply with 'waiting...' if you need the outputs of this"
-                " command for your current task and it has not yet finished or stop the command if"
+                " complete...\nPlease yield with a timeout if you need the outputs of this"
+                " command for your current task or stop the command if you started it and"
                 " its outputs are no longer necessary",
             )
             self.io.tool_output(waiting_msg)
