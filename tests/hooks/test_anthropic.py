@@ -82,14 +82,44 @@ class BlockingPythonHook(BaseHook):
 # ---------------------------------------------------------------------------
 class TestEventMapping:
     def test_event_map_covers_all_documented_events(self):
+        # Full 35-event parity with Anthropic's documented hook events
+        # See: https://docs.anthropic.com/en/docs/claude-code/hooks
         assert ANTHROPIC_EVENT_MAP == {
             "SessionStart": HookType.START,
+            "Setup": HookType.SETUP,
+            "InstructionsLoaded": HookType.INSTRUCTIONS_LOADED,
+            "ConfigChange": HookType.CONFIG_CHANGE,
+            "CwdChanged": HookType.CWD_CHANGED,
+            "DirectoryAdded": HookType.DIRECTORY_ADDED,
             "UserPromptSubmit": HookType.ON_MESSAGE,
+            "UserPromptExpansion": HookType.USER_PROMPT_EXPANSION,
             "PreToolUse": HookType.PRE_TOOL,
+            "PreSkillShellCommand": HookType.PRE_SKILL_SHELL_COMMAND,
+            "PermissionRequest": HookType.PERMISSION_REQUEST,
+            "PermissionDenied": HookType.PERMISSION_DENIED,
             "PostToolUse": HookType.POST_TOOL,
+            "PostToolUseFailure": HookType.POST_TOOL_USE_FAILURE,
+            "PostToolBatch": HookType.POST_TOOL_BATCH,
+            "Notification": HookType.NOTIFICATION,
+            "MessageDisplay": HookType.MESSAGE_DISPLAY,
+            "SubagentStart": HookType.SUBAGENT_START,
+            "SubagentStop": HookType.SUBAGENT_STOP,
+            "TaskCreated": HookType.TASK_CREATED,
+            "TaskCompleted": HookType.TASK_COMPLETED,
             "Stop": HookType.END_MESSAGE,
+            "StopFailure": HookType.STOP_FAILURE,
+            "Interrupt": HookType.INTERRUPT,
+            "TeammateIdle": HookType.TEAMMATE_IDLE,
+            "FileChanged": HookType.FILE_CHANGED,
+            "WorktreeCreate": HookType.WORKTREE_CREATE,
+            "WorktreeRemove": HookType.WORKTREE_REMOVE,
+            "PreCompact": HookType.PRE_COMPACT,
+            "PostCompact": HookType.POST_COMPACT,
+            "PreModelSwitch": HookType.PRE_MODEL_SWITCH,
+            "PostModelSwitch": HookType.POST_MODEL_SWITCH,
             "SessionEnd": HookType.END,
-            "SubagentStop": HookType.END,
+            "Elicitation": HookType.ELICITATION,
+            "ElicitationResult": HookType.ELICITATION_RESULT,
         }
 
     def test_loader_maps_every_documented_event(self, registry):
@@ -107,13 +137,13 @@ class TestEventMapping:
     def test_unknown_event_skipped_with_warning(self, registry):
         config = {
             "hooks": {
-                "PreCompact": [{"hooks": [{"type": "command", "command": "echo x"}]}],
+                "UnknownEvent": [{"hooks": [{"type": "command", "command": "echo x"}]}],
                 "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
             }
         }
         loaded = registry.load_anthropic_config(config)
         assert loaded == ["anthropic:Stop:0:0"]
-        assert registry.hook_manager.hook_exists("anthropic:PreCompact:0:0") is False
+        assert registry.hook_manager.hook_exists("anthropic:TotallyUnknownEvent:0:0") is False
 
     async def test_envelope_carries_anthropic_event_name(self, mock_coder, python_cmd, monkeypatch):
         tmp_out = mock_coder.root + "/echo_out.json"
@@ -239,7 +269,7 @@ class TestLoadAnthropicConfig:
         hook = registry.hook_manager._hooks_by_name["anthropic:PreToolUse:0:4"]
         assert hook.command == "echo valid-one"
         # Unknown event / non-list event value produced no hooks.
-        assert registry.hook_manager.hook_exists("anthropic:PreCompact:0:0") is False
+        assert registry.hook_manager.hook_exists("anthropic:UnknownEvent:0:0") is False
         assert registry.hook_manager.hook_exists("anthropic:SessionEnd:0:0") is False
 
 
