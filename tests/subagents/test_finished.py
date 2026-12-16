@@ -158,3 +158,109 @@ class TestFinishedTool:
         result = await Tool.execute(None)
         errors = result.to_dict()["errors"]
         assert errors
+
+    @pytest.mark.asyncio
+    async def test_wait_is_noop_without_active_work(self):
+        """Passing wait with nothing active yields immediately instead of sleeping."""
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.background_commands import BackgroundCommandManager
+        from cecli.tools._yield import Tool
+
+        mock_coder = MagicMock(
+            uuid="test-uuid",
+            parent_uuid="",
+            files_edited_by_tools=set(),
+            auto_memory=False,
+            turn_count=0,
+            interrupt_event=None,
+            agent_finished=False,
+        )
+        service = MagicMock()
+        service.get_children.return_value = []
+
+        async def fail_sleep(*args, **kwargs):
+            raise AssertionError("wait should have been a no-op")
+
+        with (
+            patch.object(BackgroundCommandManager, "list_background_commands", return_value={}),
+            patch.object(AgentService, "get_instance", return_value=service),
+            patch("cecli.tools._yield.asyncio.sleep", fail_sleep),
+        ):
+            result = await Tool.execute(mock_coder, wait=30, summary="done")
+
+        assert mock_coder.agent_finished is True
+        assert "Yielded. Summary: done" in str(result)
+
+    @pytest.mark.asyncio
+    async def test_wait_still_waits_with_active_background_command(self):
+        """Passing wait with a running background command sleeps as requested."""
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.background_commands import BackgroundCommandManager
+        from cecli.tools._yield import Tool
+
+        mock_coder = MagicMock(
+            uuid="test-uuid",
+            parent_uuid="",
+            files_edited_by_tools=set(),
+            auto_memory=False,
+            turn_count=0,
+            interrupt_event=None,
+            agent_finished=False,
+        )
+        service = MagicMock()
+        service.get_children.return_value = []
+        delays = []
+
+        async def fake_sleep(seconds):
+            delays.append(seconds)
+
+        with (
+            patch.object(
+                BackgroundCommandManager,
+                "list_background_commands",
+                return_value={"bg_1": {"running": True}},
+            ),
+            patch.object(AgentService, "get_instance", return_value=service),
+            patch("cecli.tools._yield.asyncio.sleep", fake_sleep),
+        ):
+            result = await Tool.execute(mock_coder, wait=3)
+
+        assert delays == [15]
+        assert mock_coder.agent_finished is False
+        assert "Waited for 15 seconds." in str(result)
+
+    @pytest.mark.asyncio
+    async def test_wait_still_waits_with_active_sub_agent(self):
+        """Passing wait with a running sub-agent sleeps as requested."""
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.background_commands import BackgroundCommandManager
+        from cecli.tools._yield import Tool
+
+        mock_coder = MagicMock(
+            uuid="test-uuid",
+            parent_uuid="",
+            files_edited_by_tools=set(),
+            auto_memory=False,
+            turn_count=0,
+            interrupt_event=None,
+            agent_finished=False,
+        )
+        child = MagicMock(independent=False, detached=False)
+        child.generate_task.done.return_value = False
+        service = MagicMock()
+        service.get_children.return_value = [child]
+        delays = []
+
+        async def fake_sleep(seconds):
+            delays.append(seconds)
+
+        with (
+            patch.object(BackgroundCommandManager, "list_background_commands", return_value={}),
+            patch.object(AgentService, "get_instance", return_value=service),
+            patch("cecli.tools._yield.asyncio.sleep", fake_sleep),
+        ):
+            result = await Tool.execute(mock_coder, wait=3)
+
+        assert delays == [15]
+        assert mock_coder.agent_finished is False
+        assert "Waited for 15 seconds." in str(result)

@@ -56,7 +56,7 @@ class Tool(BaseTool):
 
         if coder:
             wait = kwargs.get("wait")
-            if wait is not None and wait != "":
+            if wait is not None and wait != "" and cls._has_active_work(coder):
                 if isinstance(wait, bool):
                     wait_seconds = 60
                 else:
@@ -310,3 +310,31 @@ class Tool(BaseTool):
             coder.io.tool_output("")
 
         tool_footer(coder=coder, tool_response=tool_response, params=params)
+
+    @classmethod
+    def _has_active_work(cls, coder):
+        """Return True when a running background command or sub-agent can be awaited."""
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.background_commands import BackgroundCommandManager
+
+        try:
+            background_commands = BackgroundCommandManager.list_background_commands()
+        except Exception:
+            background_commands = {}
+
+        if any(info.get("running", False) for info in background_commands.values()):
+            return True
+
+        try:
+            agent_service = AgentService.get_instance(coder)
+            children = agent_service.get_children(coder)
+        except Exception:
+            return False
+
+        return any(
+            not info.independent
+            and not info.detached
+            and info.generate_task is not None
+            and not info.generate_task.done()
+            for info in children
+        )
