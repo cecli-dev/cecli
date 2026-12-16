@@ -278,6 +278,9 @@ loopback.
   browser leaves its window state untouched.
   The mode is resolved per launch and persists no window setting; attaching to
   an existing browser leaves its window state untouched.
+- GPU: under WSL the browser launches with `--disable-gpu` for software
+  rendering. Set `CECLI_BROWSER_GPU=1` (or another truthy value) to keep GPU
+  rendering enabled. Other platforms are unaffected.
 - Theme: the bridge follows the desktop light/dark theme. Dark launches add
   `--force-dark-mode`; both directions are enforced on every attached page with
   `Emulation.setEmulatedMedia` for `prefers-color-scheme`, so `POST /api/theme`
@@ -541,7 +544,7 @@ required (400 otherwise). Relevant additions:
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/api/sessions` | - | `{sessions, activeBridgeId, maxSessions}` |
+| GET | `/api/sessions` | - | `{sessions, activeBridgeId}` |
 | GET | `/api/state?bridgeId=...` | - | one bridge snapshot plus `sessions` |
 | POST | `/api/sessions` | `{cwd?, title?}` | 201 `{bridgeId, state}` |
 | POST | `/api/sessions/close` | `{bridgeId}` | 200 `{sessions}` |

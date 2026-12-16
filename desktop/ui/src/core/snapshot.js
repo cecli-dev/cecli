@@ -16,7 +16,7 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
 
   const target = bridge_id || snapshot.bridgeId || store.active_bridge_id || '';
   if (Array.isArray(snapshot.sessions)) {
-    store.set_sessions(snapshot.sessions, snapshot.maxSessions);
+    store.set_sessions(snapshot.sessions);
   }
   if (!store.active_bridge_id && target) store.set_active(target);
 

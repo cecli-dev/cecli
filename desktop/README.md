@@ -150,6 +150,8 @@ duplicate state updates.
   position or minimize windows, so the browser window is unmapped instead);
   without an X11 display it falls back to headless. Override this with
   `CECLI_BROWSER_WINDOW_MODE=offscreen|minimized|headless|hidden|visible`.
+  Under WSL the browser also launches with `--disable-gpu`; set
+  `CECLI_BROWSER_GPU=1` to keep GPU rendering enabled.
   On WSL, use a Chrome/Chromium installation inside the Linux distribution. A
   Windows `chrome.exe` found under `/mnt/c` only works with mirrored WSL
   networking; default NAT cannot reach its loopback debug port.

@@ -47,7 +47,6 @@ export class SessionSidebar extends LitElement {
             class="sidebar-add"
             type="button"
             title="Add workspace"
-            ?disabled=${workspaces.length >= state.max_sessions}
             @click=${this._create}
           >+</button>
         </div>

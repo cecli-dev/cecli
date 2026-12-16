@@ -1369,9 +1369,6 @@ def get_parser(default_config_files, git_root):
         "--desktop-bridge-token", default=None, metavar="TOKEN", help=argparse.SUPPRESS
     )
     group.add_argument(
-        "--desktop-bridge-max-sessions", type=int, default=None, metavar="N", help=argparse.SUPPRESS
-    )
-    group.add_argument(
         "--desktop-bridge-terminal-shell", default=None, metavar="SHELL", help=argparse.SUPPRESS
     )
     group.add_argument(

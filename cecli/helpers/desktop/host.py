@@ -12,7 +12,6 @@ from cecli.helpers.server.acp.agent.transport import EOF, InProcessTransport
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
-DEFAULT_MAX_SESSIONS = 8
 
 _VALUE_FLAGS = {
     "--desktop-bridge-host": "host",
@@ -22,7 +21,6 @@ _VALUE_FLAGS = {
     "--desktop-bridge-install-root": "install_root",
     "--desktop-bridge-cecli": "cecli",
     "--desktop-bridge-token": "token",
-    "--desktop-bridge-max-sessions": "max_sessions",
     "--desktop-bridge-terminal-shell": "terminal_shell",
 }
 _BOOL_FLAGS = {
@@ -128,7 +126,6 @@ def parse_desktop_args(argv: list[str]) -> tuple[dict[str, Any] | None, list[str
         "cecli": options.get("cecli"),
         "browser": options.get("browser") or os.environ.get("CECLI_BROWSER") or None,
         "token": options.get("token") or os.environ.get("CECLI_DESKTOP_TOKEN") or "",
-        "max_sessions": max(1, int(options.get("max_sessions", DEFAULT_MAX_SESSIONS))),
         "open_browser": bool(options.get("open_browser")),
         "terminal_enabled": not options.get("no_terminal", False),
         "terminal_shell": (
@@ -154,7 +151,6 @@ def start_desktop_bridge(
         [],
         options["open_browser"],
         options["token"],
-        options["max_sessions"],
         options["terminal_enabled"],
         options["terminal_shell"],
         options["static_root"],

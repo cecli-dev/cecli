@@ -68,7 +68,6 @@ WS_HEARTBEAT_SECONDS = 15.0
 WS_SUBPROTOCOL = "cecli.desktop.v1"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_PROTOCOL = WS_SUBPROTOCOL
-MAX_SESSIONS = max(1, int(os.environ.get("CECLI_DESKTOP_MAX_SESSIONS", "8")))
 INITIALIZE_TIMEOUT = 20.0
 SESSION_TIMEOUT = 300.0
 SHUTDOWN_TIMEOUT = 5.0
@@ -1455,14 +1454,12 @@ class SessionManager:
         cecli: str,
         extra_args: list[str],
         default_workspace: str,
-        max_sessions: int = MAX_SESSIONS,
         token: str = "",
         connection_factory: Any = None,
     ) -> None:
         self.cecli = cecli
         self.extra_args = _sanitize_extra_args(extra_args)
         self.default_workspace = default_workspace
-        self.max_sessions = max_sessions
         self.token = token
         self.connection_factory = connection_factory
         roots = os.environ.get("CECLI_DESKTOP_ALLOWED_ROOTS", "")
@@ -1480,9 +1477,6 @@ class SessionManager:
 
     def create(self, cwd: str | None = None, title: str | None = None) -> AcpBridge:
         """Add a parent session, spawning its ACP child in the background."""
-        if len(self.sessions) >= self.max_sessions:
-            raise BridgeError(409, f"At most {self.max_sessions} sessions are supported")
-
         self._counter += 1
         bridge_id = f"s{self._counter}-{uuid.uuid4().hex[:8]}"
         workspace = _workspace_path(cwd or self.default_workspace)
@@ -1614,7 +1608,6 @@ class SessionManager:
         snapshot = bridge.snapshot()
         snapshot["sessions"] = self.list_sessions()
         snapshot["activeBridgeId"] = self.active_id
-        snapshot["maxSessions"] = self.max_sessions
         return snapshot
 
     async def close(self, bridge_id: str | None = None) -> None:
@@ -1959,7 +1952,6 @@ class DesktopServer:
                 {
                     "sessions": self.sessions.list_sessions(),
                     "activeBridgeId": self.sessions.active_id,
-                    "maxSessions": self.sessions.max_sessions,
                 },
             )
 
@@ -4047,7 +4039,6 @@ class DesktopServer:
             return {
                 "sessions": self.sessions.list_sessions(),
                 "activeBridgeId": self.sessions.active_id,
-                "maxSessions": self.sessions.max_sessions,
             }
         if command == "sessions.create":
             bridge = self.sessions.create(params.get("cwd"), params.get("title"))
@@ -4420,7 +4411,6 @@ class ServerConfig:
         extra_args: list[str],
         open_browser: bool,
         token: str = "",
-        max_sessions: int = MAX_SESSIONS,
         terminal_enabled: bool = False,
         terminal_shell: str | None = None,
         static_root: str | None = None,
@@ -4434,7 +4424,6 @@ class ServerConfig:
         self.extra_args = extra_args
         self.open_browser = open_browser
         self.token = token
-        self.max_sessions = max_sessions
         self.terminal_enabled = terminal_enabled
         self.terminal_shell = terminal_shell
         self.static_root = static_root
@@ -4477,12 +4466,6 @@ def parse_args(argv: list[str]) -> ServerConfig:
         help="WebSocket bearer token (generated per run by default)",
     )
     parser.add_argument(
-        "--max-sessions",
-        type=int,
-        default=MAX_SESSIONS,
-        help="maximum number of concurrent parent sessions",
-    )
-    parser.add_argument(
         "--static-root",
         default=os.environ.get("CECLI_DESKTOP_STATIC") or None,
         help="directory holding the built static UI (defaults to this file's directory)",
@@ -4513,7 +4496,6 @@ def parse_args(argv: list[str]) -> ServerConfig:
         extra_args,
         args.open,
         args.token,
-        max(1, args.max_sessions),
         terminal_enabled,
         args.terminal_shell,
         args.static_root,
@@ -4572,7 +4554,6 @@ async def run_server(
         config.cecli,
         config.extra_args,
         config.workspace,
-        max_sessions=config.max_sessions,
         token=config.token,
         connection_factory=connection_factory,
     )
