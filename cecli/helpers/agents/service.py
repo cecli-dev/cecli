@@ -60,31 +60,6 @@ async def _call_subagent_lifecycle_hooks(coder: Any, hook_call, name: str) -> No
         await hook_call(coder, name)
     except Exception:
         logger.warning("Failed to run sub-agent lifecycle hook for %r", name, exc_info=True)
-    """Report a sub-agent's lifecycle to the IO (see ``InputOutput.subagent_event``)."""
-    io = getattr(coder, "io", None)
-    if io is None:
-        return
-    try:
-        io.subagent_event(str(agent_uuid), event, **kwargs)
-    except Exception:
-        logger.warning("Failed to report sub-agent event %r", event, exc_info=True)
-
-
-def _was_cancelled(info: "SubAgentInfo") -> bool:
-    """Whether the current run was cancelled, even if the coder absorbed it as a ^C."""
-    if info.cancel_requested:
-        return True
-    cancelling = getattr(asyncio.current_task(), "cancelling", None)  # Python 3.11+
-    return bool(cancelling and cancelling())
-
-
-class SubAgentStatus(Enum):
-    """Status of a sub-agent."""
-
-    CREATED = "created"
-    RUNNING = "running"
-    FINISHED = "finished"
-    ERROR = "error"
 
 
 @dataclass

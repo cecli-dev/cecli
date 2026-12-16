@@ -723,8 +723,13 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                 try:
                     from cecli.hooks import HookIntegration
 
-                    await HookIntegration.call_config_change_hooks(
-                        reload_from_coder, {"reason": "reload"}
+                    # main() is sync and the previous event loop is already
+                    # closed by asyncio.run(), so run the async hook chain on
+                    # a fresh loop (CLI-77 Phase 2.2).
+                    asyncio.run(
+                        HookIntegration.call_config_change_hooks(
+                            reload_from_coder, {"reason": "reload"}
+                        )
                     )
                 except Exception:
                     pass
@@ -768,7 +773,7 @@ async def main_async(
         workspace_layout,
     )
     from cecli.history import ChatSummary
-                from cecli.hooks import HookService
+    from cecli.hooks import HookService
     from cecli.io import InputOutput
     from cecli.mcp import McpServerManager, load_mcp_servers
     from cecli.models import ModelSettings
