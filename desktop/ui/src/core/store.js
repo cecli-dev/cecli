@@ -8,7 +8,6 @@ export class Store {
     this._sessions = [];
     this._workspaces = [];
     this._key_bindings = {};
-    this._max_sessions = initial_state.max_sessions || 8;
     this._revisions = new Map();
     this._listeners = new Set();
     this._connection = {
@@ -111,17 +110,12 @@ export class Store {
   }
 
   /** Replace the sidebar list, upserting by bridgeId so races never duplicate. */
-  set_sessions(sessions, max_sessions) {
+  set_sessions(sessions) {
     const sessions_changed = Array.isArray(sessions) && !same_json(sessions, this._sessions);
-    const max_changed = Number.isFinite(max_sessions) && max_sessions !== this._max_sessions;
 
     if (sessions_changed) {
       this._sessions = [...sessions];
       this._prune_views();
-    }
-
-    if (max_changed) {
-      this._max_sessions = max_sessions;
     }
 
     if (!this._active_bridge_id && this._sessions.length) {
@@ -129,7 +123,7 @@ export class Store {
       return;
     }
 
-    if (!sessions_changed && !max_changed) {
+    if (!sessions_changed) {
       return;
     }
 
@@ -200,7 +194,6 @@ export class Store {
       workspaces: this._workspaces,
       key_bindings: this._key_bindings,
       active_bridge_id: this._active_bridge_id,
-      max_sessions: this._max_sessions,
       ...this._connection,
     };
   }
@@ -257,7 +250,6 @@ export class Store {
     delete next.workspaces;
     delete next.key_bindings;
     delete next.active_bridge_id;
-    delete next.max_sessions;
     delete next.connected;
     delete next.had_connection;
     delete next.disconnect_notified;

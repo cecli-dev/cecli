@@ -544,7 +544,7 @@ required (400 otherwise). Relevant additions:
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| GET | `/api/sessions` | - | `{sessions, activeBridgeId, maxSessions}` |
+| GET | `/api/sessions` | - | `{sessions, activeBridgeId}` |
 | GET | `/api/state?bridgeId=...` | - | one bridge snapshot plus `sessions` |
 | POST | `/api/sessions` | `{cwd?, title?}` | 201 `{bridgeId, state}` |
 | POST | `/api/sessions/close` | `{bridgeId}` | 200 `{sessions}` |
