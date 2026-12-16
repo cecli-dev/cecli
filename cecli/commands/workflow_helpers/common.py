@@ -7,13 +7,16 @@ logger = logging.getLogger(__name__)
 
 def workflows(coder) -> list:
     """The loaded WorkflowConfigs: coder-provided first, else the register cache."""
-    loaded = getattr(coder, "workflows", None)
-    if isinstance(loaded, (list, tuple)):
-        return list(loaded)
-
+    from cecli.helpers.workflows.config import filter_workflows_for_root
     from cecli.helpers.workflows.subagents import get_workflow_configs
 
-    return get_workflow_configs()
+    loaded = getattr(coder, "workflows", None)
+    if isinstance(loaded, (list, tuple)):
+        configs = list(loaded)
+    else:
+        configs = get_workflow_configs()
+
+    return filter_workflows_for_root(configs, getattr(coder, "root", None))
 
 
 def find(coder, name):

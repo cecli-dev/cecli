@@ -49,7 +49,6 @@ def bridge_args(argv: list[str]) -> tuple[list[str], str | None]:
         "--workspace": os.getcwd(),
         "--cecli": None,
         "--token": os.environ.get("CECLI_DESKTOP_TOKEN"),
-        "--max-sessions": None,
         "--static-root": str(Path(__file__).resolve().parent),
         "--terminal-shell": os.environ.get("CECLI_DESKTOP_TERMINAL_SHELL"),
     }
@@ -94,8 +93,6 @@ def bridge_args(argv: list[str]) -> tuple[list[str], str | None]:
 
     if values["--token"]:
         translated.extend(["--desktop-bridge-token", str(values["--token"])])
-    if values["--max-sessions"]:
-        translated.extend(["--desktop-bridge-max-sessions", str(values["--max-sessions"])])
     if values["--terminal-shell"]:
         translated.extend(["--desktop-bridge-terminal-shell", str(values["--terminal-shell"])])
     if booleans["--open"]:

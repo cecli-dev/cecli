@@ -124,6 +124,7 @@ WINDOW_MODE_ENV = "CECLI_BROWSER_WINDOW_MODE"
 WINDOW_MODES = ("auto", "offscreen", "minimized", "headless", "hidden", "visible")
 WINDOW_SIZE_FLAG = "--window-size=1280,900"
 OFFSCREEN_POSITION_FLAG = "--window-position=-32000,-32000"
+GPU_ENV = "CECLI_BROWSER_GPU"
 
 GRANTED_PERMISSIONS = (
     "notifications",
@@ -2406,6 +2407,14 @@ def _window_flags(mode: str) -> list[str]:
     return [WINDOW_SIZE_FLAG, OFFSCREEN_POSITION_FLAG]
 
 
+def _gpu_flags() -> list[str]:
+    """Chromium flags for GPU use; WSL disables GPU unless explicitly enabled."""
+
+    if not _is_wsl() or _as_bool(os.environ.get(GPU_ENV), False):
+        return []
+    return ["--disable-gpu"]
+
+
 def _theme_flags(theme: str | None) -> list[str]:
     """Chromium flags that make the browser chrome match the desktop theme."""
 
@@ -2428,6 +2437,7 @@ def _launch_args(
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile}",
         *LAUNCH_FLAGS,
+        *_gpu_flags(),
         *_window_flags(mode),
         *_theme_flags(theme),
         "about:blank",

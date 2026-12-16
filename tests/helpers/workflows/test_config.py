@@ -12,6 +12,7 @@ import pytest
 from cecli.helpers.workflows import models
 from cecli.helpers.workflows.config import (
     WORKFLOW_FILENAMES,
+    filter_workflows_for_root,
     load_workflows,
     resolve_workflow_configs,
     validate_workflow_config,
@@ -826,8 +827,83 @@ def test_scope_local_restricts_to_root_folder(isolated, tmp_path):
     )
 
     assert [wf.name for wf in load_workflows(git_root=allowed)] == ["scoped"]
-    assert [wf.name for wf in load_workflows(git_root=nested)] == ["scoped"]
+    assert load_workflows(git_root=nested) == []
     assert load_workflows(git_root=other) == []
+
+
+def test_scope_local_not_inherited_by_nested_repo(isolated, tmp_path):
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (inner / ".git").mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        f"name: scoped\nscope: local\nroot: {outer}\ntasks:\n  - prompt: hi\n",
+    )
+    _home_workflow(
+        isolated["wdir"],
+        "global.yml",
+        "name: global\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert [wf.name for wf in load_workflows(git_root=outer)] == ["global", "scoped"]
+    assert [wf.name for wf in load_workflows(git_root=inner)] == ["global"]
+
+
+def test_scope_local_not_inherited_by_deep_dir_in_nested_repo(isolated, tmp_path):
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    deep = inner / "deep"
+    deep.mkdir(parents=True)
+    (inner / ".git").mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        f"name: scoped\nscope: local\nroot: {outer}\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert load_workflows(git_root=deep) == []
+
+
+def test_scope_local_matches_nested_repo_as_its_own_root(isolated, tmp_path):
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (inner / ".git").mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        f"name: scoped\nscope: local\nroot: {inner}\ntasks:\n  - prompt: hi\n",
+    )
+
+    assert [wf.name for wf in load_workflows(git_root=inner)] == ["scoped"]
+    assert load_workflows(git_root=outer) == []
+
+
+def test_filter_workflows_for_root_excludes_ancestor_local_scope(isolated, tmp_path):
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (inner / ".git").mkdir()
+    _home_workflow(
+        isolated["wdir"],
+        "scoped.yml",
+        f"name: scoped\nscope: local\nroot: {outer}\ntasks:\n  - prompt: hi\n",
+    )
+    _home_workflow(
+        isolated["wdir"],
+        "global.yml",
+        "name: global\ntasks:\n  - prompt: hi\n",
+    )
+
+    configs = load_workflows(git_root=outer)
+
+    assert [wf.name for wf in filter_workflows_for_root(configs, outer)] == [
+        "global",
+        "scoped",
+    ]
+    assert [wf.name for wf in filter_workflows_for_root(configs, inner)] == ["global"]
 
 
 def test_scope_local_relative_root_resolves_against_workflow_file(isolated):

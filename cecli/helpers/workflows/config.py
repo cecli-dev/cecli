@@ -143,6 +143,26 @@ def resolve_workflow_configs(
     return _dedupe(ordered)
 
 
+def filter_workflows_for_root(
+    workflows: List[WorkflowConfig], root: Optional[Any]
+) -> List[WorkflowConfig]:
+    """Return workflows visible to a coder rooted at *root*."""
+    if not isinstance(root, (str, os.PathLike)):
+        return list(workflows or [])
+
+    root_path = Path(root).expanduser().resolve()
+    return [
+        wf
+        for wf in workflows or []
+        if _scope_matches(
+            getattr(wf, "scope", None),
+            getattr(wf, "root", None),
+            root_path,
+            getattr(wf, "source_path", None),
+        )
+    ]
+
+
 def validate_workflow_config(wf: WorkflowConfig, raw: Optional[Dict[str, Any]] = None) -> List[str]:
     """Validate a workflow definition (design §1).
 
@@ -393,12 +413,7 @@ def _scope_matches(
 
     target = path.resolve()
 
-    try:
-        root.relative_to(target)
-    except ValueError:
-        return False
-
-    return True
+    return root == target
 
 
 def _entries_from_arg(config_arg: str) -> List[_Discovered]:

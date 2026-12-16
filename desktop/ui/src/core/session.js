@@ -96,7 +96,7 @@ export class Session {
       }
 
       if (payload.type === 'sessions') {
-        this.store.set_sessions(payload.sessions, payload.maxSessions);
+        this.store.set_sessions(payload.sessions);
         this._prune_state_generations();
         this._sync_active_summary();
         return;
@@ -163,7 +163,7 @@ export class Session {
         get_sessions(),
         get_workspaces().catch(() => null),
       ]);
-      this.store.set_sessions(payload.sessions, payload.maxSessions);
+      this.store.set_sessions(payload.sessions);
       this._prune_state_generations();
       if (workspace_payload) {
         this.store.set_workspaces(workspace_payload.workspaces || []);
