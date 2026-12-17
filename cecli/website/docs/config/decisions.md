@@ -36,6 +36,7 @@ The endpoint is described with the same keys as a [model provider](model-provide
 | `extra_headers` | No | `{}` | Additional request headers, e.g. per-tenant routing or tracing headers. |
 | `timeout` | No | `30` | Request timeout in seconds. |
 | `max_retries` | No | `2` | Retries for `429`/`529` responses, with exponential backoff. |
+| `supports_images` | No | `true` | Whether state and questions may contain images. Set `false` to reject image inputs with a clear error (aliases: `supports_vision`, `images`, `vision`). |
 
 A System One endpoint in `~/.cecli/conf.yml` or `.cecli.conf.yml`:
 
@@ -131,11 +132,32 @@ wire format automatically:
 | `choice` + `criteria` map | `criteria: {option: description}` | `choices: [{value, description}]` | `criteria: {option: description}` |
 | `score` + `criteria` list | `criteria: [level, ...]` | `levels: [{label}, ...]` | `criteria: [level, ...]` |
 
+## Image inputs
+
+The decision adapters accept cecli's canonical media parts, for example
+`{"type": "image_url", "image_url": {"url": "data:image/png;base64,...", "detail": "high"}}`,
+and chat message lists that contain them. Each dialect receives its own image wire format:
+
+| Dialect | Image wire format |
+|---------|-------------------|
+| System One | Base64 PNG/JPEG images are stored in a top-level `assets` map and replaced by UUID reference strings; `TypeSafe-Danger-Zone-Images: true` is sent automatically when assets are present. |
+| OpenAI Decisions | `{"type": "input_image", "image_url": "<data:|https:// URL>", "detail": ...}` parts inside messages or question instructions. |
+| Gemini Decisions | `{"type": "image", "mime_type": ..., "data": ...}` or `{"type": "image", "uri": ..., "mime_type": ...}` blocks, with message roles flattened into text prefixes. |
+
+Images are not accepted everywhere: Gemini Decisions questions are text-only (pass images in
+`state`), and OpenAI/Gemini reject images nested inside structured JSON state. When `supports_images`
+is `false`, any image input raises `ValueError`. Images a dialect cannot send - for example remote
+URLs or non-PNG/JPEG data with System One - fall back to a short text placeholder.
+
+System One rejects base64 images unless both width and height are between 280 and 1568 pixels;
+resize images outside that range before sending.
+
 ### Gemini input
 
 Gemini accepts `string | Content | Content[]` in its `input` field. The adapter passes strings and
-content blocks through unchanged, and serializes any other structured state to JSON text (the
-documented way to send plain data). Content blocks use Gemini's schema, for example:
+content blocks through unchanged, translates canonical media parts and chat messages, and serializes
+any other structured state (without images) to JSON text, the documented way to send plain data.
+Content blocks use Gemini's schema, for example:
 
 ```python
 response = await decisions.evaluate(
@@ -211,8 +233,8 @@ itself succeeded); `429` and `529` are retried first, per `max_retries`.
 normalization. Each adapter exposes:
 
 - `endpoint_path`, `default_api_base`, `default_model_name`, `default_api_key_env`
-- `build_headers(api_key, extra_headers)`
-- `build_payload(state, questions, model)`
+- `build_headers(api_key, extra_headers, payload=None)`
+- `build_payload(state, questions, model, supports_images=True)`
 - `parse_response(payload)`
 
 ```python

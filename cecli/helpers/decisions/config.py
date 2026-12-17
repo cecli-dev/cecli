@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from cecli.helpers.decisions.adapters import (
     API_DIALECTS,
@@ -96,6 +96,14 @@ _KEY_ALIASES: Dict[str, tuple[str, ...]] = {
     "extra_headers": ("extra_headers", "extra-headers", "headers", "default_headers"),
     "timeout": ("timeout", "request_timeout", "request-timeout"),
     "max_retries": ("max_retries", "max-retries", "retries"),
+    "supports_images": (
+        "supports_images",
+        "supports-images",
+        "supports_vision",
+        "supports-vision",
+        "images",
+        "vision",
+    ),
 }
 
 
@@ -133,6 +141,7 @@ class DecisionsConfig:
     extra_headers: Dict[str, str] = field(default_factory=dict)
     timeout: float = DEFAULT_TIMEOUT
     max_retries: int = 2
+    supports_images: bool = True
 
     def __post_init__(self) -> None:
         """Normalize the dialect and fill unset fields from its defaults."""
@@ -149,6 +158,7 @@ class DecisionsConfig:
             self.model_name = adapter.default_model_name
 
         self.api_base = str(self.api_base).rstrip("/")
+        self.supports_images = _as_bool(self.supports_images, True)
 
     @classmethod
     def from_dict(cls, raw: Optional[Dict[str, Any]]) -> "DecisionsConfig":
@@ -180,6 +190,9 @@ class DecisionsConfig:
         max_retries = _pick(raw, "max_retries")
         max_retries = 2 if max_retries is None else int(max_retries)
 
+        supports_images = _pick(raw, "supports_images")
+        supports_images = True if supports_images is None else _as_bool(supports_images, True)
+
         return cls(
             api=api,
             api_base=str(api_base).rstrip("/"),
@@ -188,6 +201,7 @@ class DecisionsConfig:
             extra_headers={str(k): str(v) for k, v in extra_headers.items()},
             timeout=timeout,
             max_retries=max_retries,
+            supports_images=supports_images,
         )
 
     @classmethod
@@ -242,9 +256,11 @@ class DecisionsConfig:
         """Return the API key from the configured environment variables."""
         return _first_env(self.api_key_env)
 
-    def build_headers(self) -> Dict[str, str]:
+    def build_headers(self, payload: Optional[Mapping[str, Any]] = None) -> Dict[str, str]:
         """Return request headers for the selected dialect."""
-        return get_adapter(self.api).build_headers(self.resolve_api_key(), self.extra_headers)
+        return get_adapter(self.api).build_headers(
+            self.resolve_api_key(), self.extra_headers, payload
+        )
 
 
 #: Config installed via ``--decisions`` / config file / :func:`configure`.
@@ -288,3 +304,23 @@ def is_configured() -> bool:
 def get_config() -> DecisionsConfig:
     """Return the active config, falling back to environment defaults."""
     return _active_config if _active_config is not None else DecisionsConfig.from_env()
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    """Coerce a config flag to bool, falling back to *default*."""
+    if value is None:
+        return default
+
+    if isinstance(value, bool):
+        return value
+
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+
+        if lowered in ("1", "true", "yes", "on", "y"):
+            return True
+
+        if lowered in ("0", "false", "no", "off", "n"):
+            return False
+
+    return bool(value)

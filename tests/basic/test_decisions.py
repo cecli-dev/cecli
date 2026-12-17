@@ -796,6 +796,114 @@ async def test_gemini_request_uses_decisions_endpoint(monkeypatch):
     assert answer.confidence == 0.97
 
 
+async def test_system_one_image_request_sends_assets_and_danger_header(monkeypatch):
+    from cecli.http import httpx
+
+    data_url = "data:image/png;base64,AAAA"
+    monkeypatch.setenv("SYSTEM_ONE_API_KEY", "secret")
+    decisions.configure(
+        {
+            "api": "system_one",
+            "api_base": "http://decide.test:8000",
+            "model_name": "von-1.3.0",
+        }
+    )
+
+    seen = {}
+    _fake_httpx_client(monkeypatch, seen, [httpx.Response(200, json=_predicate_body("judgment"))])
+
+    await decisions.judge(
+        state=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "inspect"},
+                    {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
+                ],
+                "image_file": "x.png",
+            }
+        ],
+        instructions="blocking?",
+    )
+
+    ref = seen["json"]["state"][0]["content"][1]
+
+    assert seen["json"]["assets"] == {
+        ref: {"type": "image", "format": "png", "data_base64": "AAAA"}
+    }
+    assert seen["headers"]["TypeSafe-Danger-Zone-Images"] == "true"
+
+
+async def test_openai_image_request_reaches_decisions_input(monkeypatch):
+    from cecli.http import httpx
+
+    data_url = "data:image/png;base64,AAAA"
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    decisions.configure(
+        {
+            "api": "openai",
+            "api_base": "https://api.openai.com",
+            "model_name": "gpt-6-luna",
+        }
+    )
+
+    seen = {}
+    _fake_httpx_client(
+        monkeypatch, seen, [httpx.Response(200, json=_openai_predicate_body("judgment"))]
+    )
+
+    await decisions.judge(
+        state=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "inspect"},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        instructions="blocking?",
+    )
+
+    assert seen["json"]["input"] == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "inspect"},
+                {"type": "input_image", "image_url": data_url},
+            ],
+        }
+    ]
+    assert "TypeSafe-Danger-Zone-Images" not in seen["headers"]
+
+
+async def test_disabled_image_input_raises_before_the_request():
+    decisions.configure(
+        {
+            "api": "openai",
+            "api_base": "https://api.openai.com",
+            "supports_images": False,
+        }
+    )
+
+    with pytest.raises(ValueError, match="supports_images: true"):
+        await decisions.judge(
+            state=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAAA"},
+                        }
+                    ],
+                }
+            ],
+            instructions="blocking?",
+        )
+
+
 async def test_rate_limited_responses_are_retried(monkeypatch):
     import asyncio
 

@@ -63,6 +63,7 @@ class DecisionsClient:
             model=model,
             default_model=self.config.model_name,
             api=self.config.api,
+            supports_images=self.config.supports_images,
         )
 
     async def evaluate(
@@ -84,7 +85,7 @@ class DecisionsClient:
     async def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         from cecli.http import httpx
 
-        headers = self.config.build_headers()
+        headers = self.config.build_headers(payload)
         url = self.config.endpoint_url
         last_error: Optional[str] = None
         last_status: Optional[int] = None
