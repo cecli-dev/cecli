@@ -12,6 +12,7 @@
 [Discord Chat](https://discord.gg/AX9ZEA7nJn)
 [Issue Queue](https://github.com/cecli-dev/cecli/issues)
 [Code Signing Policy](CODE_SIGNING_POLICY.md)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/cecli-dev/cecli)
 
 
 ## Installation Instructions
