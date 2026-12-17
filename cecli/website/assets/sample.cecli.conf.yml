@@ -385,6 +385,14 @@
 #  - yyy
 #  - zzz
 
+## specify a read-only stub file (can be used multiple times, glob patterns supported)
+#read-stub: xxx
+## Specify multiple values like this:
+#read-stub:
+#  - xxx
+#  - yyy
+#  - zzz
+
 ## Use VI editing mode in the terminal (default: False)
 #vim: false
 
