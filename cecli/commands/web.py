@@ -27,11 +27,15 @@ class WebCommand(BaseCommand):
 
         if not scraper:
             verify_ssl = kwargs.get("verify_ssl", True)
+            coder_args = getattr(coder, "args", None)
+            disable_playwright = bool(getattr(coder_args, "disable_playwright", False))
 
             scraper = Scraper(
                 print_error=io.tool_error,
-                browser_harness_available=is_browser_harness_available(),
-                browser_config=getattr(getattr(coder, "args", None), "browser", None),
+                browser_harness_available=(
+                    False if disable_playwright else is_browser_harness_available()
+                ),
+                browser_config=getattr(coder_args, "browser", None),
                 verify_ssl=verify_ssl,
             )
 
@@ -76,5 +80,8 @@ class WebCommand(BaseCommand):
         )
         help_text += (
             "It uses browser-harness for JavaScript-rendered pages and falls back to plain HTTP.\n"
+        )
+        help_text += (
+            "Pass --disable-playwright to skip browser-harness and use plain HTTP directly.\n"
         )
         return help_text
