@@ -1,13 +1,11 @@
 """``/use-skill`` — single-invocation skill execution without tool calls."""
 
-import json
 from typing import List
 
 from cecli.commands.utils.base_command import BaseCommand
-from cecli.helpers import nested
 from cecli.helpers.skills import SkillsManager
 
-_FLAGS = ("--dry-run", "--apply")
+_FLAGS = ("--dry-run", "--apply", "--list")
 
 
 class UseSkillCommand(BaseCommand):
@@ -17,45 +15,28 @@ class UseSkillCommand(BaseCommand):
 
     @classmethod
     def _manager(cls, coder):
-        """Return the coder's SkillsManager, or a transient one for non-agent modes."""
+        """Return the coder's SkillsManager, or a transient one if unset."""
         manager = getattr(coder, "skills_manager", None)
         if manager is not None:
             return manager
 
-        directory_paths = []
-        include_list = None
-        exclude_list = None
-        args = getattr(coder, "args", None)
-        raw_config = getattr(args, "agent_config", None) if args is not None else None
-        if raw_config:
-            try:
-                config = json.loads(raw_config)
-                if isinstance(config, dict):
-                    paths = nested.getter(config, "skills_paths", [])
-                    directory_paths = paths if isinstance(paths, list) else ([paths] if paths else [])
-                    inc = nested.getter(config, ["skills_includelist", "skills_whitelist"], None)
-                    if inc:
-                        include_list = inc if isinstance(inc, list) else [inc]
-                    exc = nested.getter(config, ["skills_excludelist", "skills_blacklist"], None)
-                    if exc:
-                        exclude_list = exc if isinstance(exc, list) else [exc]
-            except (json.JSONDecodeError, TypeError):
-                pass
-
         root = getattr(coder, "root", None) or getattr(coder, "primary_root", None)
-        return SkillsManager(
-            directory_paths=directory_paths,
-            include_list=include_list,
-            exclude_list=exclude_list,
-            root=root,
-            coder=coder,
-        )
+        return SkillsManager(directory_paths=[], root=root, coder=coder)
+
+    @classmethod
+    def _print_available_skills(cls, io, coder):
+        """Print a readable list of discoverable skills."""
+        try:
+            io.tool_output(cls._manager(coder).get_skills_list_formatted())
+        except Exception as err:
+            io.tool_error(f"Error listing skills: {err}")
 
     @classmethod
     def _parse_args(cls, args: str):
         """Split optional leading flags from ``<skill-name> [extra instructions]``."""
         dry_run = False
         apply_turn = False
+        list_only = False
         tokens = (args or "").strip().split()
 
         while tokens and tokens[0] in _FLAGS:
@@ -64,25 +45,28 @@ class UseSkillCommand(BaseCommand):
                 dry_run = True
             elif flag == "--apply":
                 apply_turn = True
+            elif flag == "--list":
+                list_only = True
 
         if not tokens:
-            return dry_run, apply_turn, "", ""
+            return dry_run, apply_turn, list_only, "", ""
 
-        return dry_run, apply_turn, tokens[0], " ".join(tokens[1:]).strip()
+        return dry_run, apply_turn, list_only, tokens[0], " ".join(tokens[1:]).strip()
 
     @classmethod
     async def execute(cls, io, coder, args, **kwargs):
         """Invoke a skill once against the current conversation context."""
-        dry_run, apply_turn, skill_name, extra = cls._parse_args(args)
+        dry_run, apply_turn, list_only, skill_name, extra = cls._parse_args(args)
+
+        if list_only:
+            cls._print_available_skills(io, coder)
+            return None
 
         if not skill_name:
-            io.tool_output("Usage: /use-skill [--dry-run|--apply] <skill-name> [extra instructions]")
-            try:
-                skills = cls._manager(coder).find_skills()
-                if skills:
-                    io.tool_output("Available skills: " + ", ".join(sorted(s.name for s in skills)))
-            except Exception:
-                pass
+            io.tool_output(
+                "Usage: /use-skill [--list|--dry-run|--apply] <skill-name> [extra instructions]"
+            )
+            cls._print_available_skills(io, coder)
             return None
 
         if dry_run and apply_turn:
@@ -91,6 +75,9 @@ class UseSkillCommand(BaseCommand):
 
         skill = cls._manager(coder).get_skill_content(skill_name)
         if not skill:
+            if skill_name == "list" and not extra:
+                cls._print_available_skills(io, coder)
+                return None
             io.tool_error(f"Skill '{skill_name}' not found.")
             return None
 
@@ -141,7 +128,7 @@ class UseSkillCommand(BaseCommand):
             head, _, current = raw.rpartition(" ")
             completed = head.split()
 
-        if any(token not in _FLAGS for token in completed):
+        if "--list" in completed or any(token not in _FLAGS for token in completed):
             return []
 
         candidates: List[str] = []
@@ -161,13 +148,16 @@ class UseSkillCommand(BaseCommand):
         help_text = super().get_help()
         help_text += "\nUsage:\n"
         help_text += "  /use-skill <skill-name> [extra instructions]\n"
+        help_text += "  /use-skill --list\n"
         help_text += "  /use-skill --dry-run <skill-name> [extra instructions]\n"
         help_text += "  /use-skill --apply <skill-name> [extra instructions]\n"
         help_text += "\nModes:\n"
         help_text += "  default    Send once using current chat context without mutating history.\n"
+        help_text += "  --list     List all discoverable skills and their paths.\n"
         help_text += "  --dry-run  Show the assembled prompt without calling the model.\n"
         help_text += "  --apply    Run through the active coder turn so edits/history apply.\n"
         help_text += "\nExamples:\n"
+        help_text += "  /use-skill --list\n"
         help_text += "  /use-skill catch-up\n"
         help_text += "  /use-skill catch-up focus on the pending PR changes\n"
         help_text += "  /use-skill --dry-run catch-up\n"

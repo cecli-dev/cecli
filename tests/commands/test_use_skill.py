@@ -1,4 +1,4 @@
-"""Tests for the built-in /use-skill command."""
+"""Tests for the built-in /use-skill command and non-agent skills discovery."""
 
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ import pytest
 
 from cecli.coders import Coder
 from cecli.commands import CommandRegistry, Commands, UseSkillCommand
+from cecli.commands.skills_helpers.list import cmd_list
 from cecli.helpers.conversation import ConversationService, MessageTag
 from cecli.helpers.skills import SkillsManager
 from cecli.io import InputOutput
@@ -32,19 +33,19 @@ class _FakeCoder:
         self,
         *,
         skills_manager=None,
-        args=None,
         root=None,
         main_model=None,
         weak_model=None,
         messages=None,
     ):
         self.skills_manager = skills_manager
-        self.args = args
         self.root = root
         self.primary_root = root
         self.main_model = main_model
         self.weak_model = weak_model
-        self._messages = messages if messages is not None else [{"role": "system", "content": "sys"}]
+        self._messages = (
+            messages if messages is not None else [{"role": "system", "content": "sys"}]
+        )
         self.generate = AsyncMock()
 
     def format_chat_chunks(self):
@@ -87,15 +88,17 @@ class TestUseSkillCommand:
         assert CommandRegistry.get_command("use-skill") is UseSkillCommand
         assert "/use-skill" in Commands.FULL_ARGS_COMPLETION_COMMANDS
 
-    async def test_no_args_prints_usage_and_available_skills(self, isolated_skills_dir, mock_io):
-        coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}))
-        )
-        result = await UseSkillCommand.execute(mock_io, coder, "")
+    @pytest.mark.parametrize("args", ["", "--list", "list"])
+    async def test_listing_variants_print_available_skills(
+        self, isolated_skills_dir, mock_io, args
+    ):
+        manager = SkillsManager([str(isolated_skills_dir)])
+        coder = _FakeCoder(skills_manager=manager)
+        result = await UseSkillCommand.execute(mock_io, coder, args)
         assert result is None
         outputs = [call.args[0] for call in mock_io.tool_output.call_args_list if call.args]
-        assert any("Usage: /use-skill" in line for line in outputs)
-        assert any("audit, catch-up" in line for line in outputs)
+        assert any("catch-up" in line and "audit" in line for line in outputs)
+        mock_io.tool_error.assert_not_called()
 
     async def test_default_mode_sends_once_without_mutating_history(
         self, isolated_skills_dir, mock_io
@@ -104,7 +107,7 @@ class TestUseSkillCommand:
         model.simple_send_with_retries = AsyncMock(return_value=("Summary text.", None))
         base_messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
         coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]})),
+            skills_manager=SkillsManager([str(isolated_skills_dir)]),
             main_model=model,
             messages=base_messages,
         )
@@ -126,7 +129,7 @@ class TestUseSkillCommand:
         model = MagicMock()
         model.simple_send_with_retries = AsyncMock()
         coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]})),
+            skills_manager=SkillsManager([str(isolated_skills_dir)]),
             main_model=model,
         )
 
@@ -137,9 +140,7 @@ class TestUseSkillCommand:
         coder.generate.assert_not_awaited()
 
     async def test_apply_mode_delegates_to_coder_generate(self, isolated_skills_dir, mock_io):
-        coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}))
-        )
+        coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))
         await UseSkillCommand.execute(mock_io, coder, "--apply audit check bounds")
         coder.generate.assert_awaited_once()
         kwargs = coder.generate.await_args.kwargs
@@ -148,9 +149,7 @@ class TestUseSkillCommand:
         assert "check bounds" in kwargs["user_message"]
 
     async def test_conflicting_flags_and_missing_skill(self, isolated_skills_dir, mock_io):
-        coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}))
-        )
+        coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))
         await UseSkillCommand.execute(mock_io, coder, "--dry-run --apply catch-up")
         mock_io.tool_error.assert_called_with("Choose either --dry-run or --apply, not both.")
 
@@ -159,48 +158,24 @@ class TestUseSkillCommand:
         mock_io.tool_error.assert_called_with("Skill 'does-not-exist' not found.")
 
     async def test_error_paths_no_model_empty_and_exception(self, isolated_skills_dir, mock_io):
-        coder_no_model = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}))
-        )
+        manager = SkillsManager([str(isolated_skills_dir)])
+        coder_no_model = _FakeCoder(skills_manager=manager)
         await UseSkillCommand.execute(mock_io, coder_no_model, "catch-up")
         mock_io.tool_error.assert_called_with("No model is configured for /use-skill.")
 
         empty_model = MagicMock()
         empty_model.simple_send_with_retries = AsyncMock(return_value=("   ", None))
-        coder_empty = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]})),
-            main_model=empty_model,
-        )
+        coder_empty = _FakeCoder(skills_manager=manager, main_model=empty_model)
         mock_io.tool_error.reset_mock()
         assert await UseSkillCommand.execute(mock_io, coder_empty, "catch-up") is None
         mock_io.tool_error.assert_called_with("Model returned an empty response.")
 
         failing_model = MagicMock()
         failing_model.simple_send_with_retries = AsyncMock(side_effect=RuntimeError("boom"))
-        coder_fail = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]})),
-            main_model=failing_model,
-        )
+        coder_fail = _FakeCoder(skills_manager=manager, main_model=failing_model)
         mock_io.tool_error.reset_mock()
         assert await UseSkillCommand.execute(mock_io, coder_fail, "catch-up") is None
         mock_io.tool_error.assert_called_with("Error invoking skill 'catch-up': boom")
-
-    def test_manager_respects_filters_and_invalid_json(self, isolated_skills_dir):
-        coder = _FakeCoder(
-            args=SimpleNamespace(
-                agent_config=json.dumps(
-                    {
-                        "skills_paths": [str(isolated_skills_dir)],
-                        "skills_includelist": ["catch-up"],
-                        "skills_excludelist": ["audit"],
-                    }
-                )
-            )
-        )
-        assert [s.name for s in UseSkillCommand._manager(coder).find_skills()] == ["catch-up"]
-
-        coder_bad = _FakeCoder(args=SimpleNamespace(agent_config="{not-json"))
-        assert isinstance(UseSkillCommand._manager(coder_bad), SkillsManager)
 
     def test_reuses_existing_skills_manager_when_present(self, isolated_skills_dir):
         existing = SkillsManager([str(isolated_skills_dir)])
@@ -210,8 +185,9 @@ class TestUseSkillCommand:
     @pytest.mark.parametrize(
         "args, expected",
         [
-            ("", ["--dry-run", "--apply", "audit", "catch-up"]),
-            ("--", ["--dry-run", "--apply"]),
+            ("", ["--dry-run", "--apply", "--list", "audit", "catch-up"]),
+            ("--", ["--dry-run", "--apply", "--list"]),
+            ("--list ", []),
             ("--dry-run ", ["audit", "catch-up"]),
             ("--apply c", ["catch-up"]),
             ("catch-up ", []),
@@ -219,29 +195,38 @@ class TestUseSkillCommand:
         ],
     )
     def test_completions(self, isolated_skills_dir, args, expected):
-        coder = _FakeCoder(
-            args=SimpleNamespace(agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}))
-        )
+        coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))
         assert UseSkillCommand.get_completions(None, coder, args) == expected
 
     def test_get_help_documents_modes(self):
         help_text = UseSkillCommand.get_help()
         assert "/use-skill" in help_text
+        assert "--list" in help_text
         assert "--dry-run" in help_text
         assert "--apply" in help_text
 
-    async def test_diff_fenced_coder_end_to_end_leaves_history_clean(
-        self, isolated_skills_dir, tmp_path
+
+class TestNonAgentSkillsDiscovery:
+    @pytest.mark.parametrize("edit_format", ["diff", "diff-fenced"])
+    async def test_non_agent_coder_initializes_skills_manager_without_autoload(
+        self, isolated_skills_dir, tmp_path, edit_format
     ):
         io = InputOutput(yes=True, pretty=False, fancy_input=False)
         model = Model("gpt-4o")
         model.simple_send_with_retries = AsyncMock(return_value=("One-shot summary.", None))
         coder = await Coder.create(
             main_model=model,
-            edit_format="diff-fenced",
+            edit_format=edit_format,
             io=io,
             args=SimpleNamespace(
-                agent_config=json.dumps({"skills_paths": [str(isolated_skills_dir)]}),
+                agent_config=json.dumps(
+                    {
+                        "skills_paths": [str(isolated_skills_dir)],
+                        "skills_includelist": ["catch-up"],
+                        "skills_excludelist": ["audit"],
+                        "skills_init": ["catch-up"],
+                    }
+                ),
                 tui=False,
                 debug=False,
                 use_enhanced_map=False,
@@ -252,6 +237,16 @@ class TestUseSkillCommand:
             map_tokens=0,
         )
 
+        # Discovery works, filters apply, and skills_init is NOT auto-loaded in non-agent mode.
+        assert coder.skills_manager is not None
+        assert [s.name for s in coder.skills_manager.find_skills()] == ["catch-up"]
+        assert coder.skills_manager._loaded_skills == set()
+
+        # /skills list works directly in diff and diff-fenced modes.
+        list_result = await cmd_list(io, coder)
+        assert "list-skills" in list_result
+
+        # /use-skill invokes once and leaves conversation history untouched.
         before = list(coder.format_chat_chunks())
         result = await UseSkillCommand.execute(io, coder, "catch-up")
         after = list(coder.format_chat_chunks())
@@ -263,3 +258,22 @@ class TestUseSkillCommand:
             ConversationService.get_manager(coder).get_messages_dict(tag=MessageTag.ACTIVE_SKILLS)
             == []
         )
+
+    async def test_invalid_agent_config_json_falls_back_gracefully(self, tmp_path):
+        io = InputOutput(yes=True, pretty=False, fancy_input=False)
+        coder = await Coder.create(
+            main_model=Model("gpt-4o"),
+            edit_format="diff",
+            io=io,
+            args=SimpleNamespace(
+                agent_config="{not-json",
+                tui=False,
+                debug=False,
+                use_enhanced_map=False,
+            ),
+            use_git=False,
+            root=str(tmp_path),
+            stream=False,
+            map_tokens=0,
+        )
+        assert isinstance(coder.skills_manager, SkillsManager)
