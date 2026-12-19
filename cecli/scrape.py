@@ -40,6 +40,7 @@ class Scraper:
 
         self.browser_harness_available = browser_harness_available
         self.browser_config = browser_config or {}
+        self.last_scrape_method = None
 
     async def scrape(self, url):
         """
@@ -51,12 +52,19 @@ class Scraper:
 
         content = None
         mime_type = None
+        self.last_scrape_method = None
 
         if self.browser_harness_available:
             content, mime_type = await self.scrape_with_browser_harness(url)
+            if content:
+                self.last_scrape_method = "browser-harness"
 
         if not content:
             content, mime_type = self.scrape_with_httpx(url)
+            if content:
+                self.last_scrape_method = (
+                    "httpx (fallback)" if self.browser_harness_available else "httpx"
+                )
 
         if not content:
             self.print_error(f"Failed to retrieve content from {url}")
