@@ -1162,6 +1162,15 @@ def get_parser(default_config_files, git_root):
         default=False,
     )
     group.add_argument(
+        "--disable-playwright",
+        action="store_true",
+        help=(
+            "Disable browser-based web scraping (browser-harness) and use plain HTTP requests"
+            " instead (default: False)."
+        ),
+        default=False,
+    )
+    group.add_argument(
         "--disable-scraping",
         action="store_true",
         help="Disable automatic url scraping entirely web scraping (default: False).",
