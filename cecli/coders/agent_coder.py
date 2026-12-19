@@ -31,7 +31,6 @@ from cecli.helpers.similarity import (
     create_bigram_vector,
     normalize_vector,
 )
-from cecli.helpers.skills import SkillsManager
 from cecli.hooks import HookIntegration
 from cecli.mcp import LocalServer, McpServerManager
 from cecli.run_cmd import get_shell_info, get_windows_parent_process_name
@@ -341,22 +340,6 @@ class AgentCoder(Coder):
             config["tools_excludelist"].append("removeskill")
 
         return config
-
-    def _initialize_skills_manager(self, config, root=None):
-        """
-        Initialize the skills manager with the configured directory paths and filters.
-        """
-        try:
-            self.skills_manager = SkillsManager(
-                directory_paths=config.get("skills_paths", []),
-                include_list=config.get("skills_includelist", []),
-                exclude_list=config.get("skills_excludelist", []),
-                initialize_list=config.get("skills_init", []),
-                root=root or self.root or self.primary_root,
-                coder=self,
-            )
-        except Exception as e:
-            self.io.tool_warning(f"Failed to initialize skills manager: {str(e)}")
 
     def show_announcements(self):
         super().show_announcements()

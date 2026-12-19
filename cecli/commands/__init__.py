@@ -74,6 +74,7 @@ from .test import TestCommand
 from .think_tokens import ThinkTokensCommand
 from .tokens import TokensCommand
 from .undo import UndoCommand
+from .use_skill import UseSkillCommand
 from .utils.base_command import BaseCommand
 from .utils.helpers import (
     CommandError,
@@ -160,6 +161,7 @@ CommandRegistry.register(TestCommand)
 CommandRegistry.register(ThinkTokensCommand)
 CommandRegistry.register(TokensCommand)
 CommandRegistry.register(UndoCommand)
+CommandRegistry.register(UseSkillCommand)
 CommandRegistry.register(VoiceCommand)
 CommandRegistry.register(WeakModelCommand)
 CommandRegistry.register(WebCommand)
@@ -247,6 +249,7 @@ __all__ = [
     "ThinkTokensCommand",
     "TokensCommand",
     "UndoCommand",
+    "UseSkillCommand",
     "validate_file_access",
     "VoiceCommand",
     "WeakModelCommand",
