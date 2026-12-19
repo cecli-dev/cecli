@@ -772,6 +772,15 @@ class Coder(metaclass=UsageMeta):
             else getattr(self, "primary_root", None) or self.root
         )
 
+        # Initialize skills manager for all edit modes so /skills list,
+        # /skills load, and /skills remove work via context injection without
+        # requiring agent mode or tool calls.
+        if not hasattr(self, "skills_manager"):
+            self._initialize_skills_manager(
+                self._get_skills_config(config=init_metadata),
+                root=self.root or self.primary_root,
+            )
+
         # Initialize the per-base-path FileSystemService for this coder
         self.fs = FileSystemService.for_root(
             root=self.root if hasattr(self, "root") else ".",
@@ -2510,6 +2519,65 @@ class Coder(metaclass=UsageMeta):
 
         return prompt
 
+    def _get_skills_config(self, config=None):
+        """Extract skills configuration from init_metadata or args.agent_config."""
+        source = config or {}
+        if "agent_config" in source and source["agent_config"]:
+            source = source["agent_config"]
+        elif (
+            hasattr(self, "args")
+            and self.args
+            and hasattr(self.args, "agent_config")
+            and self.args.agent_config
+        ):
+            try:
+                args_config = json.loads(self.args.agent_config)
+                if isinstance(args_config, dict):
+                    merged = dict(args_config)
+                    merged.update(source)
+                    source = merged
+            except (json.JSONDecodeError, TypeError):
+                source = dict(source)
+
+        exclude_blocks = nested.getter(source, "exclude_context_blocks", []) or []
+        if "skills" in exclude_blocks:
+            return {}
+
+        skills_config = {}
+        for key, aliases in (
+            ("skills_paths", ["skills_paths"]),
+            ("skills_includelist", ["skills_includelist", "skills_whitelist"]),
+            ("skills_excludelist", ["skills_excludelist", "skills_blacklist"]),
+            ("skills_init", ["skills_init", "skills_startup"]),
+        ):
+            value = nested.getter(source, aliases, [])
+            if value is None:
+                skills_config[key] = []
+            elif not isinstance(value, list):
+                skills_config[key] = [value]
+            else:
+                skills_config[key] = value
+        return skills_config
+
+    def _initialize_skills_manager(self, config, root=None):
+        """
+        Initialize the skills manager with the configured directory paths and filters.
+        """
+        from cecli.helpers.skills import SkillsManager
+
+        self.skills_manager = None
+        try:
+            self.skills_manager = SkillsManager(
+                directory_paths=config.get("skills_paths", []),
+                include_list=config.get("skills_includelist", []),
+                exclude_list=config.get("skills_excludelist", []),
+                initialize_list=config.get("skills_init", []),
+                root=root or self.root or self.primary_root,
+                coder=self,
+            )
+        except Exception as e:
+            self.io.tool_warning(f"Failed to initialize skills manager: {str(e)}")
+
     def format_chat_chunks(self):
         # Choose appropriate fence based on file content
         self.choose_fence()
@@ -2530,6 +2598,11 @@ class Coder(metaclass=UsageMeta):
 
         # Add repository map messages
         ConversationService.get_chunks(self).add_repo_map_messages()
+
+        # Add active (loaded) skill messages
+        ConversationService.get_chunks(self).add_active_skills_messages(
+            getattr(self, "skills_manager", None)
+        )
 
         # Add read-only file messages
         ConversationService.get_chunks(self).add_readonly_files_messages()

@@ -404,15 +404,18 @@ Test content.
         result = manager_no_coder.remove_skill("test-skill")
         assert result == "Error: Skills manager not connected to a coder instance."
 
-        # Test not in agent mode
+        # Test non-agent mode (diff-fenced, whole, udiff, etc.)
         mock_coder3 = MagicMock()
-        mock_coder3.edit_format = "other-mode"
+        mock_coder3.edit_format = "diff-fenced"
         mock_coder3.skills_includelist = ["test-skill"]
         mock_coder3.skills_excludelist = []
 
         manager3 = SkillsManager([self.temp_dir], coder=mock_coder3)
+        assert "Skill 'test-skill' loaded successfully" in manager3.load_skill("test-skill")
+        assert "test-skill" in manager3._loaded_skills
         result = manager3.remove_skill("test-skill")
-        assert result == "Error: Skill removal is only available in agent mode."
+        assert result == "Skill 'test-skill' removed successfully."
+        assert "test-skill" not in manager3._loaded_skills
 
         # Test with empty skill name
         mock_coder4 = MagicMock()
@@ -481,15 +484,16 @@ Test content.
         result = manager_no_coder.load_skill("test-skill")
         assert result == "Error: Skills manager not connected to a coder instance."
 
-        # Test not in agent mode
+        # Test non-agent mode (diff-fenced, whole, udiff, etc.)
         mock_coder3 = MagicMock()
-        mock_coder3.edit_format = "other-mode"
+        mock_coder3.edit_format = "diff-fenced"
         mock_coder3.skills_includelist = []
         mock_coder3.skills_excludelist = []
 
         manager3 = SkillsManager([self.temp_dir], coder=mock_coder3)
         result = manager3.load_skill("test-skill")
-        assert result == "Error: Skill loading is only available in agent mode."
+        assert "Skill 'test-skill' loaded successfully" in result
+        assert "test-skill" in manager3._loaded_skills
 
     def test_get_skill_content_does_not_add_to_loaded_skills(self):
         """Test that get_skill_content() does NOT add to _loaded_skills."""

@@ -568,13 +568,6 @@ class SkillsManager:
         if not self.coder:
             return "Error: Skills manager not connected to a coder instance."
 
-        # Check if we're in agent mode
-        if not hasattr(self.coder, "edit_format") or self.coder.edit_format not in (
-            "agent",
-            "subagent",
-        ):
-            return "Error: Skill loading is only available in agent mode."
-
         # Check if skill is already loaded
         if skill_name in self._loaded_skills:
             return f"Skill '{skill_name}' is already loaded."
@@ -619,13 +612,6 @@ class SkillsManager:
         # Check if coder is available
         if not self.coder:
             return "Error: Skills manager not connected to a coder instance."
-
-        # Check if we're in agent mode
-        if not hasattr(self.coder, "edit_format") or self.coder.edit_format not in (
-            "agent",
-            "subagent",
-        ):
-            return "Error: Skill removal is only available in agent mode."
 
         # Check if skill is already removed
         if skill_name not in self._loaded_skills:

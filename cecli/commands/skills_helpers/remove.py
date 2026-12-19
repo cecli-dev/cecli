@@ -9,12 +9,6 @@ async def cmd_remove(io, coder, args):
 
     skill_names = args.strip().split()
 
-    if not hasattr(coder, "edit_format") or coder.edit_format not in ("agent", "subagent"):
-        io.tool_output("Skill removal is only available in agent mode.")
-        return format_command_result(
-            io, "remove-skill", "Skill removal is only available in agent mode"
-        )
-
     if not hasattr(coder, "skills_manager") or coder.skills_manager is None:
         io.tool_output("Skills manager is not initialized. Skills may not be configured.")
         if hasattr(coder, "skills_directory_paths") and not coder.skills_directory_paths:

@@ -9,13 +9,6 @@ async def cmd_load(io, coder, args):
 
     skill_names = args.strip().split()
 
-    io.tool_output(coder.edit_format)
-    if not hasattr(coder, "edit_format") or coder.edit_format not in ("agent", "subagent"):
-        io.tool_output("Skill loading is only available in agent mode.")
-        return format_command_result(
-            io, "load-skill", "Skill loading is only available in agent mode"
-        )
-
     if not hasattr(coder, "skills_manager") or coder.skills_manager is None:
         io.tool_output("Skills manager is not initialized. Skills may not be configured.")
         if hasattr(coder, "skills_directory_paths") and not coder.skills_directory_paths:

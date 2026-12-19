@@ -61,7 +61,7 @@ You can activate agent mode in several ways:
 
 - **Autonomous file management**: cecli discovers and manages relevant files itself, rather than relying only on the files you explicitly add.
 - **Enhanced context management**: entering agent mode enables context management for large files, and you can tune it with `/context-management`.
-- **Skills**: loading, including, excluding, removing, and importing skills is only available in agent mode (`/skills load`, `/skills include`, `/skills exclude`, `/skills remove`, `/skills import`).
+- **Skills management**: including, excluding, and importing skills is only available in agent mode (`/skills include`, `/skills exclude`, `/skills import`). Listing, loading, and removing skills (`/skills list`, `/skills load`, `/skills remove`) also work in non-agent modes via direct context injection.
 - **Sub-agents**: delegate sub-tasks to specialized sub-agents for parallel or focused work.
 - **Dedicated agent model**: choose a separate model for agent mode with `--agent-model` or `/agent-model`.
 

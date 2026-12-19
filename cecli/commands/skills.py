@@ -45,10 +45,10 @@ class SkillsCommand(BaseCommand):
 
         Syntax:
             /skills list             — Show all skills and their states
-            /skills load <name>...   — Load one or more skills (agent mode)
+            /skills load <name>...   — Load one or more skills into context
             /skills include <name>...— Whitelist one or more skills (agent mode)
             /skills exclude <name>...— Blacklist one or more skills (agent mode)
-            /skills remove <name>... — Remove one or more skills (agent mode)
+            /skills remove <name>... — Remove one or more skills from context
             /skills import [--global] <name> — Import a skill from the registry
         """
         parts = (args or "").strip().split(maxsplit=1)
@@ -100,9 +100,18 @@ class SkillsCommand(BaseCommand):
         help_text += "  /skills import --global pdf  # Import the PDF skill globally\n"
         help_text += "\n"
         help_text += (
-            "Skills are only available in agent mode. /skills list shows all skills found in the\n"
+            "/skills list, /skills load, and /skills remove work in any edit mode.\n"
         )
-        help_text += "configured skill directories, displaying their current status\n"
+        help_text += (
+            "In non-agent modes, loaded skills are injected into conversation context as\n"
+        )
+        help_text += "user messages without tool calls. include, exclude, and import are\n"
+        help_text += "only available in agent mode.\n"
+        help_text += "\n"
+        help_text += (
+            "/skills list shows all skills found in the configured skill directories,\n"
+        )
+        help_text += "displaying their current status\n"
         help_text += (
             "(included/excluded/visible), whether they are loaded into context, and their\n"
         )
