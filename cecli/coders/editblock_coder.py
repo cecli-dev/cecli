@@ -67,6 +67,9 @@ class EditBlockCoder(Coder):
 
             if new_content:
                 if not dry_run:
+                    if self.is_read_only_path(full_path) or full_path in self.abs_read_only_fnames:
+                        self.io.tool_error(f"Refusing to write read-only file: {path}")
+                        continue
                     self.io.write_text(full_path, new_content)
                 passed.append(edit)
             else:

@@ -99,6 +99,14 @@ def validate_file_for_edit(coder, file_path):
     """
     abs_path, rel_path = resolve_paths(coder, file_path)
 
+    from cecli.helpers.read_only_policy import is_coder_read_only_path
+
+    if is_coder_read_only_path(coder, file_path) or is_coder_read_only_path(coder, abs_path):
+        raise ToolError(
+            f"File '{file_path}' is strictly read-only (protected by read-only-paths) "
+            "and cannot be edited."
+        )
+
     if not os.path.isfile(abs_path):
         raise ToolError(f"File '{file_path}' not found")
 

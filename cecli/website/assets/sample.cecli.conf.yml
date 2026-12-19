@@ -393,6 +393,15 @@
 #  - yyy
 #  - zzz
 
+## specify files, directories, or glob patterns that are strictly read-only / never-edit
+## (NOT added to context by default; added as read-only only when requested)
+#read-only-paths: xxx
+## Specify multiple values like this:
+#read-only-paths:
+#  - config/prod.yml
+#  - docs/
+#  - "**/*.lock"
+
 ## Use VI editing mode in the terminal (default: False)
 #vim: false
 

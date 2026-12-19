@@ -11,6 +11,7 @@ from cecli.commands.utils.helpers import (
     quote_filename,
 )
 from cecli.helpers.llms.media import media_unsupported_message
+from cecli.helpers.read_only_policy import is_coder_read_only_path
 from cecli.utils import classify_media_file, run_fzf, safe_relpath
 
 
@@ -86,6 +87,13 @@ class AddCommand(BaseCommand):
                     )
                     continue
 
+            if is_coder_read_only_path(coder, fname):
+                io.tool_error(
+                    f"Path '{confirm_fname}' matches read-only-paths (never-edit) policy. "
+                    "Skipping file creation."
+                )
+                continue
+
             if await io.confirm_ask(
                 f"No files matched '{confirm_fname}'. Do you want to create this file?"
             ):
@@ -102,6 +110,23 @@ class AddCommand(BaseCommand):
             blocked = cls._add_blocked_message(coder, matched_file)
             if blocked:
                 io.tool_error(blocked)
+                continue
+
+            if is_coder_read_only_path(coder, matched_file) or is_coder_read_only_path(
+                coder, abs_file_path
+            ):
+                if abs_file_path in coder.abs_read_only_fnames:
+                    io.tool_warning(
+                        f"{matched_file} is protected by read-only-paths and remains read-only."
+                    )
+                else:
+                    coder.abs_fnames.discard(abs_file_path)
+                    coder.abs_read_only_stubs_fnames.discard(abs_file_path)
+                    coder.abs_read_only_fnames.add(abs_file_path)
+                    rel_fname = coder.get_rel_fname(abs_file_path)
+                    io.tool_output(
+                        f"Added {rel_fname} to the chat (read-only; protected by read-only-paths)"
+                    )
                 continue
 
             if abs_file_path in coder.abs_fnames:

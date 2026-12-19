@@ -32,6 +32,17 @@ added_files = (
     "I added these files to the chat: {fnames}\nLet me know if there are others we should add."
 )
 
+added_read_only_files = (
+    "I added these READ-ONLY files to the chat for reference only (do NOT edit them): {fnames}\n"
+    "Let me know if there are others we should add."
+)
+
+read_only_edit_blocked = (
+    "Edits to the following read-only file(s) were rejected and NOT applied: {fnames}\n"
+    "These files are strictly read-only and must never be edited. "
+    "Revise your approach without modifying them."
+)
+
 
 run_output = """I ran this command:
 

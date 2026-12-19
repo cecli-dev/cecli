@@ -1564,6 +1564,7 @@ async def main_async(
             fnames=fnames,
             read_only_fnames=read_only_fnames,
             read_only_stubs_fnames=read_only_stubs_fnames,
+            read_only_paths=args.read_only_paths or [],
             rules_fnames=rules_fnames,
             show_diffs=args.show_diffs,
             auto_commits=args.auto_commits,

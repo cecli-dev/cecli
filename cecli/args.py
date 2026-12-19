@@ -31,6 +31,7 @@ DEEP_MERGE_LIST_FIELDS: frozenset[str] = frozenset(
         "file",
         "read",
         "read_stub",
+        "read_only_paths",
         "mcp_servers_files",
         "acp_models",
         "set_env",
@@ -1187,6 +1188,17 @@ def get_parser(default_config_files, git_root):
         action="append",
         metavar="FILE",
         help="specify a read-only stub file (can be used multiple times, glob patterns supported)",
+    ).complete = shtab.FILE
+    group.add_argument(
+        "--read-only-paths",
+        dest="read_only_paths",
+        action="append",
+        metavar="PATTERN",
+        help=(
+            "specify a file, directory, or glob pattern as strictly read-only / never-edit "
+            "without adding it to context by default; added as read-only only when requested "
+            "(can be used multiple times)"
+        ),
     ).complete = shtab.FILE
     group.add_argument(
         "--rules",
