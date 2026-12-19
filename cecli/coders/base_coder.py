@@ -56,6 +56,10 @@ from cecli.helpers.loop_detect import (
 from cecli.helpers.memory_control import trim_memory
 from cecli.helpers.observations.service import ObservationService
 from cecli.helpers.profiler import TokenProfiler
+from cecli.helpers.read_only_policy import (
+    ReadOnlyPathPolicy,
+    extract_security_read_only_paths,
+)
 from cecli.helpers.sessions import SessionManager
 from cecli.helpers.threading import ThreadSafeEvent
 from cecli.history import ChatSummary
@@ -250,6 +254,8 @@ class Coder(metaclass=UsageMeta):
     abs_read_only_fnames = None
     abs_read_only_stubs_fnames = None
     abs_rules_fnames = None
+    read_only_paths = None
+    read_only_policy = None
     repo = None
     root = "."
     primary_root = None
@@ -368,6 +374,7 @@ class Coder(metaclass=UsageMeta):
                 read_only_stubs_fnames=list(
                     from_coder.abs_read_only_stubs_fnames
                 ),  # Copy read-only stubs
+                read_only_paths=list(from_coder.read_only_paths or []),
                 rules_fnames=list(from_coder.abs_rules_fnames),  # Copy rules files
                 done_messages=[],
                 cur_messages=[],
@@ -477,6 +484,7 @@ class Coder(metaclass=UsageMeta):
         add_gitignore_files=False,
         read_only_fnames=None,
         read_only_stubs_fnames=None,
+        read_only_paths=None,
         rules_fnames=None,
         show_diffs=False,
         auto_commits=True,
@@ -621,6 +629,14 @@ class Coder(metaclass=UsageMeta):
         self.add_gitignore_files = add_gitignore_files
         self.abs_read_only_stubs_fnames = set()
         self.abs_rules_fnames = set()
+        self._blocked_read_only_edits = set()
+
+        combined_read_only_paths = list(read_only_paths or [])
+        for pat in extract_security_read_only_paths(self.security_config):
+            if pat not in combined_read_only_paths:
+                combined_read_only_paths.append(pat)
+        self.read_only_paths = combined_read_only_paths
+        self.read_only_policy = ReadOnlyPathPolicy(self.read_only_paths, root=root or primary_root)
 
         self.io = io
 
@@ -705,8 +721,24 @@ class Coder(metaclass=UsageMeta):
         if self.repo:
             self.root = self.repo.root
 
+        if self.read_only_paths:
+            early_root = root or (self.repo.root if self.repo else None) or primary_root
+            self.read_only_policy = ReadOnlyPathPolicy(self.read_only_paths, root=early_root)
+
         for fname in fnames:
             fname = Path(fname)
+            if self.is_read_only_path(fname):
+                if fname.exists() and fname.is_file():
+                    self.io.tool_warning(
+                        f"{fname} matches read-only-paths; adding as read-only instead of editable."
+                    )
+                    self.abs_read_only_fnames.add(str(fname.resolve()))
+                else:
+                    self.io.tool_warning(
+                        f"Skipping {fname}: matches read-only-paths (never-edit) policy."
+                    )
+                continue
+
             if self.repo and self.repo.git_ignored_file(fname) and not self.add_gitignore_files:
                 self.io.tool_warning(f"Skipping {fname} that matches gitignore spec.")
                 continue
@@ -771,6 +803,19 @@ class Coder(metaclass=UsageMeta):
             if primary_root is not None
             else getattr(self, "primary_root", None) or self.root
         )
+
+        # Finalize read-only policy against the resolved coder root and ensure no
+        # startup editable file violates the policy.
+        self.read_only_policy = ReadOnlyPathPolicy(self.read_only_paths, root=self.root)
+        if not self.read_only_policy.is_empty and self.abs_fnames:
+            for abs_fname in list(self.abs_fnames):
+                if self.is_read_only_path(abs_fname):
+                    self.abs_fnames.remove(abs_fname)
+                    self.abs_read_only_fnames.add(abs_fname)
+                    self.io.tool_warning(
+                        f"{self.get_rel_fname(abs_fname)} matches read-only-paths; "
+                        "moving to read-only."
+                    )
 
         # Initialize the per-base-path FileSystemService for this coder
         self.fs = FileSystemService.for_root(
@@ -1123,6 +1168,14 @@ class Coder(metaclass=UsageMeta):
             rel_fname = self.get_rel_fname(fname)
             lines.append(f"Added {rel_fname} to the chat (read-only stub).")
 
+        # Read-only paths policy (lazy, never-edit)
+        if self.read_only_policy and not self.read_only_policy.is_empty:
+            count = len(self.read_only_policy.patterns)
+            lines.append(
+                f"Read-only paths: {count} pattern(s) protected (never-edit, added as read-only"
+                " on request)."
+            )
+
         # Restored conversation
         if ConversationService.get_manager(self).get_messages_dict(MessageTag.DONE):
             lines.append("Restored previous conversation history.")
@@ -1145,9 +1198,23 @@ class Coder(metaclass=UsageMeta):
         for lang, cmd in lint_cmds.items():
             self.linter.set_linter(lang, cmd)
 
+    def is_read_only_path(self, path):
+        policy = getattr(self, "read_only_policy", None)
+        if policy is None or policy.is_empty:
+            return False
+        return policy.matches(path)
+
     def add_rel_fname(self, rel_fname):
+        if self.is_read_only_path(rel_fname):
+            self.add_read_only_rel_fname(rel_fname)
+            return
         self.abs_fnames.add(self.abs_root_path(rel_fname))
         self.check_added_files()
+
+    def add_read_only_rel_fname(self, rel_fname):
+        abs_fname = self.abs_root_path(rel_fname)
+        self.abs_fnames.discard(abs_fname)
+        self.abs_read_only_fnames.add(abs_fname)
 
     def drop_rel_fname(self, fname):
         abs_fname = self.abs_root_path(fname)
@@ -3693,11 +3760,18 @@ class Coder(metaclass=UsageMeta):
             return
 
         added_fnames = []
+        added_read_only_fnames = []
         group = ConfirmGroup(new_mentions)
         for rel_fname in sorted(new_mentions):
-            message = "Add file to the chat?"
-            if self.args and self.args.tui:
-                message = f"Add file to the chat? ({rel_fname})"
+            is_protected = self.is_read_only_path(rel_fname)
+            if is_protected:
+                message = "Add read-only file to the chat?"
+                if self.args and self.args.tui:
+                    message = f"Add read-only file to the chat? ({rel_fname})"
+            else:
+                message = "Add file to the chat?"
+                if self.args and self.args.tui:
+                    message = f"Add file to the chat? ({rel_fname})"
 
             if await self.io.confirm_ask(
                 message,
@@ -3706,13 +3780,24 @@ class Coder(metaclass=UsageMeta):
                 group_response=str(new_mentions),
                 allow_never=True,
             ):
-                self.add_rel_fname(rel_fname)
-                added_fnames.append(rel_fname)
+                if is_protected:
+                    self.add_read_only_rel_fname(rel_fname)
+                    added_read_only_fnames.append(rel_fname)
+                else:
+                    self.add_rel_fname(rel_fname)
+                    added_fnames.append(rel_fname)
             else:
                 self.ignore_mentions.add(rel_fname)
 
+        parts = []
         if added_fnames:
-            return prompts.added_files.format(fnames=", ".join(added_fnames))
+            parts.append(prompts.added_files.format(fnames=", ".join(added_fnames)))
+        if added_read_only_fnames:
+            parts.append(
+                prompts.added_read_only_files.format(fnames=", ".join(added_read_only_fnames))
+            )
+        if parts:
+            return "\n".join(parts)
 
     async def send(self, messages, model=None, functions=None, tools=None):
         ModelResponse = litellm.types.utils.ModelResponse
@@ -4833,6 +4918,20 @@ class Coder(metaclass=UsageMeta):
 
     async def allowed_to_edit(self, path):
         full_path = self.abs_root_path(path)
+        if self.is_read_only_path(path) or self.is_read_only_path(full_path):
+            self.io.tool_error(
+                f"Refusing to edit {path}: protected by read-only-paths (never-edit) policy."
+            )
+            self._blocked_read_only_edits.add(path)
+            return False
+
+        if full_path in self.abs_read_only_fnames:
+            self.io.tool_error(
+                f"Refusing to edit {path}: file is read-only in the chat."
+            )
+            self._blocked_read_only_edits.add(path)
+            return False
+
         if self.repo:
             need_to_add = not self.repo.path_in_repo(path)
         else:
@@ -4962,10 +5061,20 @@ class Coder(metaclass=UsageMeta):
 
             edits = self.get_edits()
             edits = self.apply_edits_dry_run(edits)
+            self._blocked_read_only_edits = set()
             edits = await self.prepare_to_edit(edits)
             edited = set(edit[0] for edit in edits)
 
             self.apply_edits(edits)
+
+            if self._blocked_read_only_edits:
+                blocked_list = ", ".join(sorted(self._blocked_read_only_edits))
+                blocked_msg = prompts.read_only_edit_blocked.format(fnames=blocked_list)
+                if self.reflected_message:
+                    self.reflected_message += "\n\n" + blocked_msg
+                else:
+                    self.reflected_message = blocked_msg
+                self._blocked_read_only_edits = set()
         except ValueError as err:
             self.num_malformed_responses += 1
 

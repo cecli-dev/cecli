@@ -1212,6 +1212,15 @@ async def main_async(
             read_only_fnames.extend(str(f) for f in path.rglob("*") if f.is_file())
         else:
             read_only_fnames.append(str(path))
+    read_stub_patterns = args.read_stub or []
+    read_stub_expanded = utils.expand_glob_patterns(read_stub_patterns)
+    read_only_stubs_fnames = []
+    for fn in read_stub_expanded:
+        path = Path(fn).expanduser().resolve()
+        if path.is_dir():
+            read_only_stubs_fnames.extend(str(f) for f in path.rglob("*") if f.is_file())
+        else:
+            read_only_stubs_fnames.append(str(path))
     rules_patterns = args.rules or []
     rules_expanded = utils.expand_glob_patterns(rules_patterns)
     rules_fnames = []
@@ -1554,7 +1563,8 @@ async def main_async(
             repo=repo,
             fnames=fnames,
             read_only_fnames=read_only_fnames,
-            read_only_stubs_fnames=[],
+            read_only_stubs_fnames=read_only_stubs_fnames,
+            read_only_paths=args.read_only_paths or [],
             rules_fnames=rules_fnames,
             show_diffs=args.show_diffs,
             auto_commits=args.auto_commits,

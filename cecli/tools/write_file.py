@@ -191,6 +191,14 @@ class Tool(BaseTool):
                 try:
                     mxc.check_write(coder, file_path_key)
 
+                    from cecli.helpers.read_only_policy import is_coder_read_only_path
+
+                    if is_coder_read_only_path(coder, file_path_key):
+                        raise ToolError(
+                            f"File '{file_path_key}' is strictly read-only (protected by "
+                            "read-only-paths) and cannot be edited or created."
+                        )
+
                     create_edits = [(i, e) for i, e in file_edits if e.get("operation") == "create"]
 
                     if create_edits:

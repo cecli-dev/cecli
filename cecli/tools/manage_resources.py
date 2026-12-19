@@ -328,6 +328,15 @@ class Tool(BaseTool):
         """Make a file editable in the coder's context."""
         try:
             abs_path = cls._resolve_file_path(coder, file_path)
+            from cecli.helpers.read_only_policy import is_coder_read_only_path
+
+            if is_coder_read_only_path(coder, file_path) or is_coder_read_only_path(
+                coder, abs_path
+            ):
+                coder.io.tool_error(
+                    f"Cannot make '{file_path}' editable: protected by read-only-paths policy."
+                )
+                return f"Cannot make editable (protected read-only path): {file_path}"
             if abs_path in coder.abs_fnames:
                 coder.io.tool_output(
                     f"🗀 File '{file_path}' is already editable", type="tool-result"
@@ -370,6 +379,16 @@ class Tool(BaseTool):
         """Create a new file on the file system and make it editable in the coder's context."""
         try:
             abs_path = coder.abs_root_path(os.path.expanduser(file_path))
+
+            from cecli.helpers.read_only_policy import is_coder_read_only_path
+
+            if is_coder_read_only_path(coder, file_path) or is_coder_read_only_path(
+                coder, abs_path
+            ):
+                coder.io.tool_error(
+                    f"Cannot create '{file_path}': protected by read-only-paths policy."
+                )
+                return f"Cannot create (protected read-only path): {file_path}"
 
             if os.path.exists(abs_path):
                 coder.io.tool_output(f"⚠ File '{file_path}' already exists", type="tool-result")
