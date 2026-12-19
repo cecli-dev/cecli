@@ -166,6 +166,7 @@ class RepoMap:
             RepoMap._stub_instance = RepoMap(map_tokens=0, io=io)
 
         rm = RepoMap._stub_instance
+        rm.io = io
 
         rel_fname = rm.get_rel_fname(fname)
 
@@ -176,12 +177,16 @@ class RepoMap:
 
         # Get all definition lines, plus import lines for structural context
         lois = [tag.line for tag in tags if tag.kind == "def" or tag.specific_kind == "import"]
+        if not lois:
+            return "# No outline available"
 
         # Restrict to the requested line range if provided
         if start_line is not None or end_line is not None:
             start = start_line if start_line is not None else 0
             end = end_line if end_line is not None else max(lois) if lois else 0
             lois = [ln for ln in lois if start <= ln <= end]
+            if not lois:
+                return "# No outline available"
         outline = rm.render_tree(
             fname,
             rel_fname,
@@ -190,6 +195,8 @@ class RepoMap:
             start_line=start_line,
             end_line=end_line,
         )
+        if not outline or not outline.strip():
+            return "# No outline available"
 
         return f"{outline}"
 
@@ -1310,14 +1317,15 @@ class RepoMap:
         from cecli.helpers.grep_ast import TreeContext
 
         mtime = self.get_mtime(abs_fname)
-        key = (rel_fname, tuple(sorted(lois)), mtime, start_line, end_line)
+        key = (abs_fname, rel_fname, tuple(sorted(lois)), mtime, line_numbers, start_line, end_line)
 
         if key in self.tree_cache:
             return self.tree_cache[key]
 
+        context_key = (abs_fname, line_numbers)
         if (
-            rel_fname not in self.tree_context_cache
-            or self.tree_context_cache[rel_fname]["mtime"] != mtime
+            context_key not in self.tree_context_cache
+            or self.tree_context_cache[context_key]["mtime"] != mtime
         ):
             code = self.io.read_text(abs_fname) or ""
             if not code.endswith("\n"):
@@ -1336,9 +1344,9 @@ class RepoMap:
                 # header_max=30,
                 show_top_of_file_parent_scope=False,
             )
-            self.tree_context_cache[rel_fname] = {"context": context, "mtime": mtime}
+            self.tree_context_cache[context_key] = {"context": context, "mtime": mtime}
 
-        context = self.tree_context_cache[rel_fname]["context"]
+        context = self.tree_context_cache[context_key]["context"]
         context.lines_of_interest = set()
         context.add_lines_of_interest(lois)
         context.add_context()

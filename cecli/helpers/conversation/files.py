@@ -133,10 +133,76 @@ class ConversationFiles:
             self._file_contents_snapshot[abs_fname] = content
             self._file_timestamps[abs_fname] = current_mtime
 
-            # Clear previous diff
+            # Clear previous diff and cached stub
             self._file_diffs.pop(abs_fname, None)
+            self._file_stub_contents.pop(abs_fname, None)
 
         return self._file_contents_original.get(abs_fname, "")
+
+    def _build_truncated_preview(
+        self, fname: str, max_lines: int = 20, max_line_length: int = 200
+    ) -> str:
+        """Build a compact truncated preview for non-code files without a structural outline."""
+        abs_fname = os.path.abspath(fname)
+        coder = self.get_coder()
+        raw_content = None
+        if coder and hasattr(coder, "io"):
+            try:
+                raw_content = coder.io.read_text(abs_fname, silent=True)
+            except Exception:
+                raw_content = None
+        if raw_content is None:
+            raw_content = self._file_contents_original.get(abs_fname, "")
+        if not raw_content:
+            return ""
+
+        lines = raw_content.splitlines()
+        total_lines = len(lines)
+        if total_lines == 0:
+            return ""
+
+        def _clip(line: str) -> str:
+            if len(line) <= max_line_length:
+                return line
+            return f"{line[:max_line_length]}... (+{len(line) - max_line_length} chars)"
+
+        if total_lines <= max_lines:
+            header = (
+                f"# Preview ({total_lines} lines; no structural code outline available)"
+            )
+            body = [f"{idx + 1}|{_clip(line)}" for idx, line in enumerate(lines)]
+            return "\n".join([header, *body])
+
+        # Pick max_lines equally-spaced lines across the file, always including the last line
+        spacing = max(1, total_lines // max_lines)
+        sample_indices: List[int] = []
+        for idx in range(0, total_lines, spacing):
+            if len(sample_indices) >= max_lines:
+                break
+            if not sample_indices or idx != sample_indices[-1]:
+                sample_indices.append(idx)
+        if sample_indices and sample_indices[-1] != total_lines - 1:
+            sample_indices.append(total_lines - 1)
+
+        header = (
+            f"# Truncated preview ({total_lines} lines total, showing {len(sample_indices)}"
+            " sampled lines; no structural code outline available)"
+        )
+        body: List[str] = []
+        prev_idx = -1
+        for idx in sample_indices:
+            if prev_idx >= 0 and idx > prev_idx + 1:
+                body.append("...")
+            body.append(f"{idx + 1}|{_clip(lines[idx])}")
+            prev_idx = idx
+        return "\n".join([header, *body])
+
+    def _generate_file_stub(self, fname: str, coder) -> str:
+        """Generate a structural code outline or fall back to a truncated preview."""
+        stub = RepoMap.get_file_stub(fname, coder.io, line_numbers=True)
+        if stub and stub.strip() != "# No outline available":
+            return stub
+        return self._build_truncated_preview(fname)
 
     def get_file_content(
         self,
@@ -144,21 +210,26 @@ class ConversationFiles:
         generate_stub: bool = False,
         context_management_enabled: bool = False,
         large_file_token_threshold: int = 8192,
+        force_stub: bool = False,
     ) -> Optional[str]:
         """
-        Get file content with optional stub generation for large files.
+        Get file content with optional stub generation for large or stub-only files.
 
         This is a read-through cache: if file is not in cache, it will be read from disk.
-        If generate_stub is True and file is large, returns a stub instead of full content.
+        If force_stub is True, always returns a structural outline (or truncated preview for
+        non-code files) regardless of context management settings or file size.
+        Otherwise, if generate_stub is True and context management is enabled for a large file,
+        returns a stub instead of full content.
 
         Args:
             fname: Absolute file path
             generate_stub: If True, generate stub for large files
             context_management_enabled: Whether context management is enabled
-            large_file_token_threshold: Line count threshold for stub generation
+            large_file_token_threshold: Token threshold for automatic stub generation
+            force_stub: If True, unconditionally generate a stub regardless of size/settings
 
         Returns:
-            File content, stub for large files, or None if file cannot be read
+            File content, stub, or None if file cannot be read
         """
         abs_fname = os.path.abspath(fname)
         # First, ensure file is in cache (read-through cache)
@@ -170,6 +241,15 @@ class ConversationFiles:
         if content is None:
             return None
 
+        coder = self.get_coder()
+
+        if force_stub:
+            if not content:
+                return content
+            if abs_fname not in self._file_stub_contents:
+                self._file_stub_contents[abs_fname] = self._generate_file_stub(fname, coder)
+            return self._file_stub_contents[abs_fname]
+
         # If not generating stub, return full content
         if not generate_stub:
             return content
@@ -177,8 +257,6 @@ class ConversationFiles:
         # If context management is not enabled, return full content
         if not context_management_enabled:
             return content
-
-        coder = self.get_coder()
 
         # Check if file is large
         content_length = coder.main_model.token_count(content)
@@ -188,9 +266,7 @@ class ConversationFiles:
 
         # Use RepoMap to generate file stub (with read-through cache)
         if abs_fname not in self._file_stub_contents:
-            self._file_stub_contents[abs_fname] = RepoMap.get_file_stub(
-                fname, coder.io, line_numbers=True
-            )
+            self._file_stub_contents[abs_fname] = self._generate_file_stub(fname, coder)
 
         return self._file_stub_contents[abs_fname]
 
@@ -275,9 +351,10 @@ class ConversationFiles:
             context_lines=3,
         )
 
-        # If there's a diff, update the snapshot and invalidate cached read ranges.
+        # If there's a diff, update the snapshot and invalidate cached stubs / read ranges.
         if diff_text.strip():
             self._file_contents_snapshot[abs_fname] = current_content
+            self._file_stub_contents.pop(abs_fname, None)
             self.invalidate_file_context(abs_fname)
 
         return diff_text if diff_text.strip() else None
@@ -347,17 +424,20 @@ class ConversationFiles:
 
         return diff
 
-    def get_file_stub(self, fname: str) -> str:
+    def get_file_stub(self, fname: str, force_stub: bool = False) -> str:
         """
-        Get repository map stub for large files.
+        Get repository map stub for a file.
 
-        This is a convenience method that calls get_file_content with stub generation enabled.
+        When force_stub is True, always generates a structural outline (or truncated preview
+        for non-code files). Otherwise, generates a stub only when context management is
+        enabled and the file exceeds the large file token threshold.
 
         Args:
             fname: Absolute file path
+            force_stub: If True, always generate a stub regardless of size/settings
 
         Returns:
-            Repository map stub or full content for small files
+            Repository map stub, truncated preview, or full content for small non-forced files
         """
         coder = self.get_coder()
         if not coder:
@@ -374,6 +454,7 @@ class ConversationFiles:
             generate_stub=True,
             context_management_enabled=context_management_enabled,
             large_file_token_threshold=large_file_token_threshold,
+            force_stub=force_stub,
         )
 
         return content or ""

@@ -103,7 +103,9 @@ def validate_file_for_edit(coder, file_path):
         raise ToolError(f"File '{file_path}' not found")
 
     if abs_path not in coder.abs_fnames:
-        if abs_path in coder.abs_read_only_fnames:
+        if abs_path in coder.abs_read_only_fnames or abs_path in getattr(
+            coder, "abs_read_only_stubs_fnames", set()
+        ):
             raise ToolError(
                 f"File '{file_path}' is read-only. Make editable with `ManageResources` first."
             )

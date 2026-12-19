@@ -605,7 +605,11 @@ class AgentCoder(Coder):
                 " chat context."
             )
             result += "\n\n"
-            files_to_outline = list(self.abs_fnames) + list(self.abs_read_only_fnames)
+            files_to_outline = (
+                list(self.abs_fnames)
+                + list(self.abs_read_only_fnames)
+                + list(getattr(self, "abs_read_only_stubs_fnames", set()))
+            )
             if not files_to_outline:
                 result += "No files currently in context.\n"
                 return wrap_context("symbol_outline", result)
@@ -796,6 +800,31 @@ class AgentCoder(Coder):
                     )
                 else:
                     result += "No read-only files in context\n\n"
+            if getattr(self, "abs_read_only_stubs_fnames", None):
+                result += "### Read-Only Stub Files\n\n"
+                stub_files = []
+                stub_tokens = 0
+                for fname in sorted(self.abs_read_only_stubs_fnames):
+                    rel_fname = self.get_rel_fname(fname)
+                    stub_content = self.get_file_stub(fname)
+                    if stub_content:
+                        tokens = self.get_active_model().token_count(stub_content)
+                        total_file_tokens += tokens
+                        stub_tokens += tokens
+                        size_indicator = (
+                            "Large" if tokens > 5000 else "Medium" if tokens > 1000 else "Small"
+                        )
+                        stub_files.append(
+                            f"- {rel_fname} (stub): {tokens:,} tokens ({size_indicator})"
+                        )
+                if stub_files:
+                    result += "\n".join(stub_files) + "\n\n"
+                    result += (
+                        f"**Total read-only stubs: {len(stub_files)} files,"
+                        f" {stub_tokens:,} tokens**\n\n"
+                    )
+                else:
+                    result += "No read-only stub files in context\n\n"
             extra_tokens = sum(self.context_block_tokens.values())
             total_tokens = total_file_tokens + extra_tokens
             result += f"**Total files usage: {total_file_tokens:,} tokens**\n\n"
@@ -1553,6 +1582,8 @@ class AgentCoder(Coder):
                         ),
                         type="tool-result",
                     )
+            if abs_path in getattr(self, "abs_read_only_stubs_fnames", set()):
+                self.abs_read_only_stubs_fnames.remove(abs_path)
             self.abs_read_only_fnames.add(abs_path)
             self.files_added_in_exploration.add(rel_path)
             if explicit:

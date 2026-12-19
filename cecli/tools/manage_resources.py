@@ -304,6 +304,10 @@ class Tool(BaseTool):
                 coder.abs_read_only_fnames.remove(abs_path)
                 removed = True
 
+            if abs_path in getattr(coder, "abs_read_only_stubs_fnames", set()):
+                coder.abs_read_only_stubs_fnames.remove(abs_path)
+                removed = True
+
             if not removed:
                 coder.io.tool_output(f"⚠ File '{file_path}' not in context", type="tool-result")
                 return f"File not in context: {file_path}"
@@ -339,6 +343,9 @@ class Tool(BaseTool):
             was_read_only = False
             if abs_path in coder.abs_read_only_fnames:
                 coder.abs_read_only_fnames.remove(abs_path)
+                was_read_only = True
+            if abs_path in getattr(coder, "abs_read_only_stubs_fnames", set()):
+                coder.abs_read_only_stubs_fnames.remove(abs_path)
                 was_read_only = True
             coder.abs_fnames.add(abs_path)
             if was_read_only:

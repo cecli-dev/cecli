@@ -304,6 +304,12 @@ class ConversationChunks:
                 [coder.get_rel_fname(f) for f in coder.abs_read_only_fnames]
             )
 
+        readonly_stub_rel_files = []
+        if hasattr(coder, "abs_read_only_stubs_fnames"):
+            readonly_stub_rel_files = sorted(
+                [coder.get_rel_fname(f) for f in coder.abs_read_only_stubs_fnames]
+            )
+
         editable_rel_files = []
         if hasattr(coder, "abs_fnames"):
             editable_rel_files = sorted([coder.get_rel_fname(f) for f in coder.abs_fnames])
@@ -314,6 +320,13 @@ class ConversationChunks:
             reminder_lines.append("Read-only files:")
             for f in readonly_rel_files:
                 reminder_lines.append(f"  - {f}")
+
+        if readonly_stub_rel_files:
+            if reminder_lines:
+                reminder_lines.append("")
+            reminder_lines.append("Read-only stub files:")
+            for f in readonly_stub_rel_files:
+                reminder_lines.append(f"  - {f} (stub)")
 
         if editable_rel_files:
             if reminder_lines:  # Add separator if we already have readonly files
@@ -561,43 +574,63 @@ class ConversationChunks:
         messages = []
         refresh = not coder.file_diffs
 
-        # Separate image files from regular files
+        # Separate image files from regular files while tracking stub status
         regular_files = []
         media_files = []
+        seen_files = set()
 
-        # Collect all read-only files (including stubs)
-        all_readonly_files = []
+        # Collect regular read-only files first, then read-only stub files
+        readonly_entries = []
         if hasattr(coder, "abs_read_only_fnames"):
-            all_readonly_files.extend(coder.abs_read_only_fnames)
+            for fname in coder.abs_read_only_fnames:
+                if fname not in seen_files:
+                    seen_files.add(fname)
+                    readonly_entries.append((fname, False))
         if hasattr(coder, "abs_read_only_stubs_fnames"):
-            all_readonly_files.extend(coder.abs_read_only_stubs_fnames)
+            for fname in coder.abs_read_only_stubs_fnames:
+                if fname not in seen_files:
+                    seen_files.add(fname)
+                    readonly_entries.append((fname, True))
 
-        for fname in all_readonly_files:
+        for fname, is_stub in readonly_entries:
             if classify_media_file(fname):
                 media_files.append(fname)
             else:
-                regular_files.append(fname)
+                regular_files.append((fname, is_stub))
 
         # Process regular files
-        for fname in regular_files:
-            # First, add file to cache and check for changes
-            ConversationService.get_files(coder).add_file(fname, force_refresh=refresh)
-
-            # Get file content (with proper caching and stub generation)
-            content = None
-            if coder.edit_format in ("agent", "subagent"):
-                content = ConversationService.get_files(coder).get_file_json(fname)
+        conv_files = ConversationService.get_files(coder)
+        for fname, is_stub in regular_files:
+            if is_stub:
+                # Refresh stub cache when file changed on disk (stubs do not emit full-file diffs)
+                needs_refresh = refresh or conv_files.has_file_changed(fname)
+                conv_files.add_file(fname, force_refresh=needs_refresh)
+                content = conv_files.get_file_stub(fname, force_stub=True)
             else:
-                content = ConversationService.get_files(coder).get_file_stub(fname)
+                # First, add file to cache and check for changes
+                conv_files.add_file(fname, force_refresh=refresh)
+
+                # Get file content (with proper caching and stub generation)
+                if coder.edit_format in ("agent", "subagent"):
+                    content = conv_files.get_file_json(fname)
+                else:
+                    content = conv_files.get_file_stub(fname)
 
             if not content:
-                ConversationService.get_files(coder).clear_file_cache(fname)
+                conv_files.clear_file_cache(fname)
                 continue
 
-            if content:
-                # Add user message with file path as hash_key
-                rel_fname = coder.get_rel_fname(fname)
+            # Add user message with file path as hash_key
+            rel_fname = coder.get_rel_fname(fname)
 
+            if is_stub:
+                user_msg = {
+                    "role": "user",
+                    "content": (
+                        f"Read-Only File Stub (Outline) For:\n{rel_fname} (stub)\n\n{content}\n\n"
+                    ),
+                }
+            else:
                 # Create user message
                 file_preamble = "Original File Contents For:"
                 file_postamble = "Modifications will be communicated as diff messages.\n\n"
@@ -611,18 +644,18 @@ class ConversationChunks:
                     "content": f"{file_preamble}\n{rel_fname}\n\n{content}\n\n{file_postamble}",
                 }
 
-                ConversationService.get_manager(coder).add_message(
-                    message_dict=user_msg,
-                    tag=MessageTag.READONLY_FILES,
-                    hash_key=("file_user", fname),  # Use file path as part of hash_key
-                    force=True,
-                    update_timestamp=False,
-                )
-                messages.append(user_msg)
+            ConversationService.get_manager(coder).add_message(
+                message_dict=user_msg,
+                tag=MessageTag.READONLY_FILES,
+                hash_key=("file_user", fname),  # Use file path as part of hash_key
+                force=True,
+                update_timestamp=False,
+            )
+            messages.append(user_msg)
 
-            # Check if file has changed and add diff message if needed
-            if ConversationService.get_files(coder).has_file_changed(fname):
-                ConversationService.get_files(coder).update_file_diff(fname)
+            # Check if non-stub file has changed and add diff message if needed
+            if not is_stub and conv_files.has_file_changed(fname):
+                conv_files.update_file_diff(fname)
 
         # Handle non-text files using coder.get_media_messages()
         if media_files:

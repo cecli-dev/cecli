@@ -166,6 +166,12 @@ class BaseCommand(ABC, metaclass=CommandMeta):
             original_coder.abs_fnames.update(new_coder.abs_fnames)
         if new_coder.abs_read_only_fnames - original_coder.abs_read_only_fnames:
             original_coder.abs_read_only_fnames.update(new_coder.abs_read_only_fnames)
+        if getattr(new_coder, "abs_read_only_stubs_fnames", set()) - getattr(
+            original_coder, "abs_read_only_stubs_fnames", set()
+        ):
+            original_coder.abs_read_only_stubs_fnames.update(
+                new_coder.abs_read_only_stubs_fnames
+            )
 
         # Clear manager and restore original state
         ConversationService.get_manager(original_coder).initialize(
