@@ -397,6 +397,8 @@ class Tool(BaseTool):
                                 }
                                 if abs_path in coder.abs_read_only_fnames:
                                     coder.abs_read_only_fnames.remove(abs_path)
+                                if abs_path in getattr(coder, "abs_read_only_stubs_fnames", set()):
+                                    coder.abs_read_only_stubs_fnames.remove(abs_path)
 
                     preview_key = json.dumps(preview, sort_keys=True)
                     if preview_key not in all_outputs_set:

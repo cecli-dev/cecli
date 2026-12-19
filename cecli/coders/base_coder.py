@@ -4773,7 +4773,7 @@ class Coder(metaclass=UsageMeta):
         return cur + new
 
     def get_file_stub(self, fname):
-        return ConversationService.get_files(self).get_file_stub(fname)
+        return ConversationService.get_files(self).get_file_stub(fname, force_stub=True)
 
     def get_rel_fname(self, fname):
         try:

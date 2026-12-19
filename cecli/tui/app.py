@@ -2023,6 +2023,8 @@ class TUI(App):
             inchat_files.extend(coder.abs_fnames)
         if hasattr(coder, "abs_read_only_fnames"):
             inchat_files.extend(coder.abs_read_only_fnames)
+        if hasattr(coder, "abs_read_only_stubs_fnames"):
+            inchat_files.extend(coder.abs_read_only_stubs_fnames)
 
         # Check if cache is still valid
         files_hash = hash(tuple(sorted(inchat_files)))

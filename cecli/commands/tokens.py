@@ -152,7 +152,11 @@ class TokensCommand(BaseCommand):
         coder.format_chat_chunks()
 
         # Show progress indicator
-        total_files = len(coder.abs_fnames) + len(coder.abs_read_only_fnames)
+        total_files = (
+            len(coder.abs_fnames)
+            + len(coder.abs_read_only_fnames)
+            + len(getattr(coder, "abs_read_only_stubs_fnames", set()))
+        )
         if total_files > 20:
             io.tool_output(f"Calculating tokens for {total_files} files...")
 
