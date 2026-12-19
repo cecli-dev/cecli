@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -35,6 +36,22 @@ def test_run_cmd_async_leaves_no_event_waiters():
         assert len(event._async_event._waiters) == 0
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runs commands through the sync path")
+def test_run_cmd_async_keeps_output_with_line_over_stream_limit():
+    # A single 200k-char line (minified bundle, one-line JSON) overran the
+    # 64 KiB StreamReader limit and the whole output was dropped.
+    event = ThreadSafeEvent()
+    command = f"\"{sys.executable}\" -c \"print('x' * 200000); print('\\u00e9' * 70000)\""
+
+    async def run():
+        return await asyncio.wait_for(run_cmd_async(command, event, should_print=False), 20)
+
+    exit_code, output = asyncio.run(run())
+
+    assert exit_code == 0
+    assert output == "x" * 200000 + "\n" + "\u00e9" * 70000 + "\n"
 
 
 def test_get_windows_parent_process_name_detects_pwsh():
