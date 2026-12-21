@@ -12,6 +12,7 @@ class BaseTool(ABC):
     # Class properties that must be defined by subclasses
     # Note: NORM_NAME should be the lowercase version of the function name in the SCHEMA
     NORM_NAME = None
+    AGENT_CONFIG_FLAG = None
     SCHEMA = None
 
     # Declarative validations (maps param paths to lists of validation method names)

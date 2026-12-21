@@ -20,6 +20,7 @@ from cecli.helpers.agents.service import AgentService
 from cecli.helpers.agents.tree import AgentTree
 from cecli.helpers.background_commands import BackgroundCommandManager
 from cecli.helpers.browser import export_active_cdp_url
+from cecli.helpers.computer_use.config import parse_computer_use_config
 from cecli.helpers.conversation import (
     ConversationService,
     MessageTag,
@@ -230,6 +231,11 @@ class AgentCoder(Coder):
         config["hot_reload"] = nested.getter(config, "hot_reload", False)
         config["diff_colors"] = nested.getter(config, "diff_colors", True)
         config["allow_nested_delegation"] = nested.getter(config, "allow_nested_delegation", False)
+        computer_use_config = parse_computer_use_config(config)
+        config["computer_use"] = computer_use_config["enabled"]
+        config["computer_use_settings"] = computer_use_config["settings"]
+        config["computer_use_decisions"] = computer_use_config["decisions"]
+        config["voice_auto_submit"] = bool(nested.getter(config, "voice_auto_submit", False))
         config["allow_scripting"] = bool(
             nested.first_present(config, ["allow_scripting", "allow_orchestration"], True)
         )
@@ -1810,7 +1816,10 @@ class AgentCoder(Coder):
 
     def get_app_automation_context(self):
         """
-        Generate a brief app-harness usage context block.
+        Generate the app automation context block.
+
+        Uses the Computer tool guidance when computer use is enabled, otherwise
+        falls back to the app-harness usage example.
 
         Returns None when app-harness and its bridge are not installed.
         """
@@ -1818,6 +1827,9 @@ class AgentCoder(Coder):
 
         if not is_app_harness_available():
             return None
+
+        if nested.getter(getattr(self, "agent_config", None) or {}, "computer_use", False):
+            return wrap_context("app_automation", AgentCoder._computer_use_context())
 
         result = "## App Automation\n\n"
         result += (
@@ -1861,6 +1873,18 @@ class AgentCoder(Coder):
             "powershell -NoProfile -Command \"'import os','print(os.getcwd())' |"
             ' app-harness --window "<title>" -"\n'
             "```"
+        )
+
+    @staticmethod
+    def _computer_use_context():
+        """Return the computer-use context for enabled agents."""
+
+        return (
+            "## Computer Use\n\n"
+            "Use the `Computer` tool with action='dispatch' to start a natural-language "
+            "desktop goal asynchronously. It drives whole-screen control through a decision "
+            "model and planner and returns immediately. Use the same tool with action='status', "
+            "'cancel', or 'replace' to inspect or steer the active goal."
         )
 
     def get_servers_context(self):

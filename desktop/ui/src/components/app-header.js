@@ -39,6 +39,10 @@ const MOON_ICON = html`<svg viewBox="0 0 24 24" width="15" height="15" fill="non
   <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 7.5 7.5 0 1 0 20 14.5z"></path>
 </svg>`;
 
+const OVERLAY_ICON = html`<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+  <circle cx="8" cy="8" r="5"></circle>
+</svg>`;
+
 export class AppHeader extends LitElement {
   static properties = {
     chatCollapsed: { type: Boolean },
@@ -74,6 +78,7 @@ export class AppHeader extends LitElement {
   render() {
     const logo_url = `${import.meta.env.BASE_URL}cecli-temp-logo-favicon.svg`;
     const location = active_agent_location(this._store.state);
+    const voice_auto_submit = Boolean(this._store.state.voice_auto_submit);
 
     return html`
       <header class="topbar">
@@ -123,6 +128,15 @@ export class AppHeader extends LitElement {
             title=${this.workbenchCollapsed ? 'Show browser panel' : 'Hide browser panel'}
             @click=${() => this._toggle_pane('workbench')}
           >${PANE_ICONS.workbench}</button>
+          ${voice_auto_submit
+            ? html`<button
+                class="pane-toggle overlay-toggle"
+                type="button"
+                aria-label="Collapse to voice overlay"
+                title="Collapse to voice overlay"
+                @click=${this._enter_overlay}
+              >${OVERLAY_ICON}</button>`
+            : ''}
         </div>
       </header>
     `;
@@ -136,6 +150,12 @@ export class AppHeader extends LitElement {
   _toggle_pane(pane) {
     this.dispatchEvent(
       new CustomEvent('toggle-pane', { detail: { pane }, bubbles: true, composed: true }),
+    );
+  }
+
+  _enter_overlay() {
+    this.dispatchEvent(
+      new CustomEvent('enter-overlay', { bubbles: true, composed: true }),
     );
   }
 }

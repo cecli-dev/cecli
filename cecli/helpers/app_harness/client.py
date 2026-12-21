@@ -6,6 +6,7 @@ validates versions, and sends requests with the token attached.
 """
 
 from __future__ import annotations
+import base64
 
 import ipaddress
 import json
@@ -14,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +41,7 @@ from .models import (
 
 EXPECTED_BRIDGE_VERSION = "0.1.0"
 CONNECT_TIMEOUT_SECONDS = 2.0
+BRIDGE_PROBE_TIMEOUT_SECONDS = 0.5
 DEFAULT_READ_TIMEOUT_MS = 30_000
 _ROUTE_FALLBACK_KINDS = ("unsupported", "not_found", "unknown_route", "route_not_found")
 _TEXT_FALLBACK_KINDS = (
@@ -134,7 +137,7 @@ class BridgeFile:
         return f"http://{self.host}:{self.port}"
 
 
-def discover_bridge_file() -> Path | None:
+def discover_bridge_file(*, prefer_windows: bool = False) -> Path | None:
     """Return the ``bridge.json`` path for this user, or ``None`` when absent."""
 
     override = os.environ.get("CECLI_BRIDGE_FILE")
@@ -142,11 +145,20 @@ def discover_bridge_file() -> Path | None:
     if override:
         return Path(override).expanduser()
 
-    for candidate in _bridge_file_candidates():
-        if candidate.exists():
-            return candidate
+    candidates = [candidate for candidate in _bridge_file_candidates() if candidate.exists()]
 
-    return None
+    if not candidates:
+        return None
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    from . import interop
+
+    if not interop.is_wsl():
+        return candidates[0]
+
+    return _select_wsl_bridge_file(candidates, prefer_windows=prefer_windows)
 
 
 def load_bridge_file(path: Path | None = None) -> BridgeFile:
@@ -202,12 +214,17 @@ class AppClient:
         *,
         ensure_bridge: bool = False,
         timeout_ms: int | None = None,
+        transport: str | None = None,
     ) -> None:
         """Resolve the bridge, optionally starting it first."""
 
         self.timeout_ms = _resolve_timeout_ms(timeout_ms)
+        self.transport = _resolve_transport_mode(transport)
         self.last_notes: list[str] = []
         self._snapshot_cache: dict[tuple[Any, ...], Snapshot] | None = None
+        self._relay: Any = None
+        self._relay_lock = threading.Lock()
+        self._direct_unreachable = False
         bridge = bridge or self._resolve_bridge(ensure_bridge)
         self.bridge = bridge
 
@@ -222,6 +239,81 @@ class AppClient:
         data = self._request("GET", "/api/app/help")
 
         return data if isinstance(data, dict) else {}
+
+    def control_lease(
+        self,
+        op: str,
+        *,
+        owner: str | None = None,
+        task_id: str | None = None,
+        ttl_ms: int | None = None,
+        lease_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Acquire, renew, release, or inspect the serialized control lease."""
+
+        payload = {
+            "op": op,
+            "owner": owner,
+            "task_id": task_id,
+            "ttl_ms": ttl_ms,
+            "lease_id": lease_id,
+        }
+        data = self._request("POST", "/api/app/control/lease", payload)
+        return data if isinstance(data, dict) else {}
+
+    def screen_action(
+        self,
+        action: str,
+        lease_id: str,
+        *,
+        point: Any = None,
+        to_point: Any = None,
+        button: str | None = None,
+        count: int | None = None,
+        duration_ms: int | None = None,
+        direction: str | None = None,
+        amount: int | None = None,
+        text: str | None = None,
+        keys: Any = None,
+    ) -> ActionResult:
+        """Send one whole-screen action under an active control lease."""
+
+        points: dict[str, dict[str, int] | None] = {"point": None, "to_point": None}
+
+        for key, value in (("point", point), ("to_point", to_point)):
+            if value is None:
+                continue
+
+            if hasattr(value, "to_dict"):
+                value = value.to_dict()
+            elif (
+                not isinstance(value, (dict, tuple, list))
+                and hasattr(value, "x")
+                and hasattr(value, "y")
+            ):
+                value = {"x": int(value.x), "y": int(value.y)}
+
+            points[key] = _point_value(value)
+
+        payload = {
+            "action": action,
+            "point": points["point"],
+            "to_point": points["to_point"],
+            "button": button,
+            "count": count,
+            "duration_ms": duration_ms,
+            "direction": direction,
+            "amount": amount,
+            "text": text,
+            "keys": keys,
+            "lease_id": lease_id,
+        }
+        result = ActionResult.from_dict(self._request("POST", "/api/app/screen/action", payload))
+
+        if self._snapshot_cache is not None:
+            self._snapshot_cache.clear()
+
+        return result
 
     def windows(self) -> list[Window]:
         """Return visible top-level windows."""
@@ -1045,6 +1137,91 @@ class AppClient:
 
         return self._screenshot_png(payload)
 
+    def capture_screen(
+        self,
+        *,
+        fmt: str = "jpeg",
+        max_side: int | None = 1280,
+        quality: int = 85,
+        crop: tuple[int, int, int, int] | None = None,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Capture the whole screen plus physical-pixel coordinate metadata."""
+
+        payload: dict[str, Any] = {
+            "window": "",
+            "full_screen": True,
+            "include_metadata": True,
+            "format": fmt,
+            "quality": int(quality),
+        }
+
+        if max_side is not None:
+            payload["max_side"] = int(max_side)
+
+        if crop is not None:
+            payload["crop"] = [int(value) for value in crop]
+
+        self._last_response_headers = {}
+        raw = self._request_raw("POST", "/api/app/screenshot", payload)
+
+        if raw.startswith(b"\xff\xd8\xff"):
+            headers = getattr(self, "_last_response_headers", {}) or {}
+            metadata: dict[str, Any] = {}
+
+            for key, header_name, cast in (
+                ("width", "x-screen-width", int),
+                ("height", "x-screen-height", int),
+                ("origin_x", "x-screen-origin-x", int),
+                ("origin_y", "x-screen-origin-y", int),
+                ("scale", "x-screen-scale", float),
+            ):
+                value = headers.get(header_name)
+
+                if value is not None:
+                    try:
+                        metadata[key] = cast(value)
+                    except ValueError:
+                        pass
+
+            if not metadata and max_side is not None and crop is None:
+                cached = getattr(self, "_screen_metadata", None)
+
+                if cached is None:
+                    _png, cached = self.capture_screen(fmt="png", max_side=None, quality=quality)
+
+                    if cached:
+                        self._screen_metadata = dict(cached)
+
+                if cached:
+                    metadata = dict(cached)
+
+            if metadata and crop is None:
+                self._screen_metadata = dict(metadata)
+
+            return raw, metadata
+
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            return raw, {}
+
+        try:
+            envelope = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppHarnessError(
+                "backend_error", "the bridge returned neither a PNG nor a JSON envelope"
+            ) from exc
+
+        self.last_notes = _envelope_notes(envelope)
+        data = _unwrap_envelope(envelope)
+
+        if not isinstance(data, dict) or not isinstance(data.get("png_base64"), str):
+            raise AppHarnessError("backend_error", "the screenshot response is missing image data")
+
+        png = base64.b64decode(data["png_base64"])
+        metadata = data.get("metadata")
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+
+        return png, metadata
+
     def launch(
         self,
         app: str,
@@ -1088,6 +1265,44 @@ class AppClient:
 
         data = self._request("POST", "/api/app/shutdown", {})
         return data if isinstance(data, dict) else {"ok": True}
+
+    def close_transport(self) -> None:
+        """Stop any Windows relay helper owned by this client."""
+
+        lock = getattr(self, "_relay_lock", None)
+
+        if lock is None:
+            relay = getattr(self, "_relay", None)
+            self._relay = None
+        else:
+            with lock:
+                relay = getattr(self, "_relay", None)
+                self._relay = None
+
+        if relay is not None:
+            try:
+                relay.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> AppClient:
+        """Return this client for context-manager use."""
+
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        """Close the Windows relay when leaving a context block."""
+
+        self.close_transport()
+        return False
+
+    def __del__(self) -> None:
+        """Best-effort relay cleanup when the client is collected."""
+
+        try:
+            self.close_transport()
+        except Exception:
+            pass
 
     def _screenshot_png(self, payload: dict[str, Any]) -> bytes:
         """Request a screenshot and validate that the body is really a PNG."""
@@ -1187,7 +1402,38 @@ class AppClient:
     def _request_bytes(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> bytes:
-        _check_connection(self.bridge.host, self.bridge.port)
+        mode = self.transport
+
+        if mode == "relay":
+            return self._relay_request_bytes(method, path, payload)
+
+        can_relay = mode == "auto" and self._relay_eligible()
+
+        if can_relay:
+            if self._direct_unreachable:
+                return self._relay_request_bytes(method, path, payload)
+
+            try:
+                _check_connection(self.bridge.host, self.bridge.port)
+            except BridgeUnavailable:
+                self._direct_unreachable = True
+
+                return self._relay_request_bytes(method, path, payload)
+
+            return self._direct_request_bytes(method, path, payload, check=False)
+
+        return self._direct_request_bytes(method, path, payload)
+
+    def _direct_request_bytes(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        check: bool = True,
+    ) -> bytes:
+        if check:
+            _check_connection(self.bridge.host, self.bridge.port)
 
         data = None
 
@@ -1201,7 +1447,7 @@ class AppClient:
             headers={
                 "X-Cecli-Token": self.bridge.token,
                 "Content-Type": "application/json",
-                "Accept": "application/json, image/png",
+                "Accept": "application/json, image/png, image/jpeg",
             },
         )
 
@@ -1209,6 +1455,10 @@ class AppClient:
 
         try:
             with _url_opener().open(request, timeout=self.timeout_ms / 1000.0) as response:
+                self._last_response_headers = {
+                    str(key).lower(): str(value)
+                    for key, value in response.headers.items()
+                }
                 return response.read()
         except urllib.error.HTTPError as exc:
             raise _http_error(exc) from exc
@@ -1221,6 +1471,41 @@ class AppClient:
             raise AppHarnessError("uncertain", stalled) from exc
         except OSError as exc:
             raise BridgeUnavailable(f"cannot reach the bridge: {exc}") from exc
+
+    def _relay_eligible(self) -> bool:
+        from . import interop
+
+        return interop.is_wsl() and _is_windows_bridge(self.bridge)
+
+    def _relay_request_bytes(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> bytes:
+        from .relay import RelayError, WindowsBridgeRelay
+
+        relay = self._relay
+
+        if relay is None:
+            with self._relay_lock:
+                relay = self._relay
+
+                if relay is None:
+                    relay = WindowsBridgeRelay(self.bridge, timeout_ms=self.timeout_ms)
+                    self._relay = relay
+
+        stalled = f"the bridge did not answer in time: {method} {path}"
+
+        try:
+            result = relay.request(method, path, payload, timeout_ms=self.timeout_ms)
+        except RelayError as exc:
+            if exc.kind == "http":
+                raise _http_response_error(exc.status or 500, exc.reason, exc.body or b"") from exc
+
+            if exc.kind in ("timeout", "uncertain"):
+                raise AppHarnessError("uncertain", stalled) from exc
+
+            raise BridgeUnavailable(f"cannot reach the bridge: {exc.message}") from exc
+
+        return result.body
 
     def _resolve_point(
         self, window: str, target: dict[str, Any] | None, point: Any
@@ -1453,6 +1738,111 @@ def _bridge_file_candidates() -> list[Path]:
     return candidates
 
 
+def _select_wsl_bridge_file(
+    candidates: list[Path], *, prefer_windows: bool = False
+) -> Path:
+    """Select the best bridge candidate on WSL.
+
+    By default prefers a reachable local bridge, then a Windows bridge candidate.
+    When *prefer_windows* is True (e.g. whole-screen computer use where WSLg X11
+    capture fails), prefers a Windows bridge candidate first.
+    """
+
+    windows: list[Path] = []
+    local: list[Path] = []
+
+    for candidate in candidates:
+        if _candidate_is_windows(candidate):
+            windows.append(candidate)
+        else:
+            local.append(candidate)
+
+    if prefer_windows and windows:
+        return windows[0]
+
+    for candidate in local:
+        if _bridge_file_reachable(candidate):
+            return candidate
+
+    if windows:
+        return windows[0]
+
+    return local[0] if local else candidates[0]
+
+
+def _candidate_is_windows(path: Path) -> bool:
+    """Return whether a bridge candidate describes a Windows bridge."""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+
+    if isinstance(data, dict):
+        platform = _as_str(data.get("platform")).strip().casefold()
+
+        if platform == "windows":
+            return True
+
+        if platform:
+            return False
+
+    text = str(path).replace("\\", "/").casefold()
+
+    return text.startswith("/mnt/") or "/appdata/local/cecli/bridge.json" in text
+
+
+def _bridge_file_reachable(path: Path) -> bool:
+    """Return whether a bridge.json candidate accepts loopback connections."""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+
+    if not isinstance(data, dict):
+        return False
+
+    host = _as_str(data.get("host"), default="127.0.0.1") or "127.0.0.1"
+    port = _as_int(data.get("port"))
+
+    if port <= 0:
+        return False
+
+    try:
+        with socket.create_connection((host, port), timeout=BRIDGE_PROBE_TIMEOUT_SECONDS):
+            return True
+    except OSError:
+        return False
+
+
+def _is_windows_bridge(bridge: BridgeFile) -> bool:
+    """Return whether ``bridge`` belongs to a Windows bridge process."""
+
+    platform = (bridge.platform or "").strip().casefold()
+
+    if platform == "windows":
+        return True
+
+    if platform:
+        return False
+
+    return _candidate_is_windows(bridge.path) if bridge.path is not None else False
+
+
+def _resolve_transport_mode(explicit: str | None) -> str:
+    """Return the app-harness transport mode: ``auto``, ``direct``, or ``relay``."""
+
+    raw = explicit if explicit is not None else os.environ.get("CECLI_APP_TRANSPORT")
+
+    if not raw:
+        return "auto"
+
+    mode = str(raw).strip().casefold()
+
+    return mode if mode in ("auto", "direct", "relay") else "auto"
+
+
 def _resolve_timeout_ms(timeout_ms: int | None) -> int:
     if timeout_ms is not None:
         return max(1, timeout_ms)
@@ -1558,15 +1948,21 @@ def _envelope_notes(envelope: Any) -> list[str]:
 
 
 def _http_error(exc: urllib.error.HTTPError) -> AppHarnessError:
-    if exc.code in (401, 403):
-        return AppHarnessError("unauthorized", "the bridge rejected the token")
-
     body = b""
 
     try:
         body = exc.read()
     except OSError:
         pass
+
+    return _http_response_error(exc.code, exc.reason, body)
+
+
+def _http_response_error(code: int, reason: Any, body: bytes) -> AppHarnessError:
+    """Map an HTTP error status and body to an ``AppHarnessError``."""
+
+    if code in (401, 403):
+        return AppHarnessError("unauthorized", "the bridge rejected the token")
 
     try:
         envelope = json.loads(body.decode("utf-8")) if body else None
@@ -1579,7 +1975,7 @@ def _http_error(exc: urllib.error.HTTPError) -> AppHarnessError:
         except AppHarnessError as error:
             return error
 
-    return AppHarnessError("backend_error", f"bridge HTTP error {exc.code}: {exc.reason}")
+    return AppHarnessError("backend_error", f"bridge HTTP error {code}: {reason}")
 
 
 def _as_str(value: Any, default: str = "") -> str:

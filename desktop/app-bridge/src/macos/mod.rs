@@ -19,8 +19,8 @@ use core_graphics::display::CGDisplay;
 use crate::protocol::error_kind::{self, INPUT_BLOCKED, NO_PERMISSION, UNSUPPORTED};
 use crate::protocol::{
     outcome, ActionRequest, ActionResult, CheckResult, DoctorReport, ElementRef, ErrorInfo, Health,
-    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotRequest, Snapshot,
-    SnapshotRequest, WindowInfo,
+    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotMetadata, ScreenshotRequest,
+    Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::Backend;
 
@@ -51,6 +51,7 @@ impl Backend for MacBackend {
             "windows",
             "snapshot",
             "action",
+            "screen_action",
             "invoke",
             "click",
             "keys",
@@ -70,7 +71,7 @@ impl Backend for MacBackend {
     }
 
     fn health(&self) -> Health {
-        if permissions::accessibility_trusted() {
+        if permissions::accessibility_trusted() && permissions::post_event_access_granted() {
             Health::Ready
         } else {
             Health::Degraded
@@ -80,6 +81,7 @@ impl Backend for MacBackend {
     fn doctor(&self) -> DoctorReport {
         let current = permissions::Permissions::current();
         let trusted = current.accessibility;
+        let input = current.input_monitoring;
         let screen = current.screen_recording;
         let mut entries = BTreeMap::new();
         entries.insert(
@@ -89,6 +91,10 @@ impl Backend for MacBackend {
         entries.insert(
             "screen_recording".to_string(),
             permissions::word(screen).to_string(),
+        );
+        entries.insert(
+            "input_monitoring".to_string(),
+            permissions::word(input).to_string(),
         );
 
         DoctorReport {
@@ -112,11 +118,11 @@ impl Backend for MacBackend {
                 ),
                 CheckResult::new(
                     "cg-event-access",
-                    trusted,
-                    if trusted {
-                        "keys, coordinate clicks, and the scroll fallback can post events"
+                    input,
+                    if input {
+                        "keys, coordinate clicks, whole-screen input, and the scroll fallback can post events"
                     } else {
-                        "CGEventPostToPid needs the Accessibility grant"
+                        "CGEventPost and CGEventPostToPid need Accessibility and Input Monitoring"
                     },
                 ),
                 CheckResult::new("ax-backend", true, "AXUIElement and AXValue are available"),
@@ -142,6 +148,8 @@ impl Backend for MacBackend {
                 "invoke, click by element, focus, and scroll with an AX action do not need the target frontmost"
                     .to_string(),
                 "window capture lands with the capture plane; screenshot reports unsupported until then"
+                    .to_string(),
+                "whole-screen actions post through the global HID event tap in Quartz screen points with the main display's top-left origin; Retina screenshots are in backing pixels, so divide image pixels by the backing scale factor before choosing a point"
                     .to_string(),
             ],
         }
@@ -449,8 +457,13 @@ impl Backend for MacBackend {
                 }
             }
         }
-
         result
+    }
+
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        let plan = plan_screen_action(request)?;
+        ensure_screen_input_allowed()?;
+        execute_screen_action(request, plan)
     }
 
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
@@ -470,6 +483,17 @@ impl Backend for MacBackend {
             UNSUPPORTED,
             "window capture is not implemented in the AX backend; the capture plane will supply PNG bytes",
         ))
+    }
+
+    fn screenshot_metadata(
+        &self,
+        request: &ScreenshotRequest,
+    ) -> Result<ScreenshotMetadata, ErrorInfo> {
+        if request.full_screen {
+            return capture_full_screen_metadata();
+        }
+
+        Ok(ScreenshotMetadata::default())
     }
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
@@ -517,6 +541,39 @@ fn wait_until_closed(root: &AppElement) -> bool {
         }
 
         sleep(CLOSE_POLL);
+    }
+}
+
+fn capture_full_screen_metadata() -> Result<ScreenshotMetadata, ErrorInfo> {
+    let display = CGDisplay::main();
+    let bounds = display.bounds();
+    let pixel_width = display
+        .display_mode()
+        .map(|mode| mode.pixel_width() as f64)
+        .unwrap_or(bounds.size.width);
+
+    Ok(ScreenshotMetadata {
+        origin_x: bounds.origin.x.round() as i32,
+        origin_y: bounds.origin.y.round() as i32,
+        scale: compute_display_scale(pixel_width, bounds.size.width),
+    })
+}
+
+fn compute_display_scale(pixel_width: f64, point_width: f64) -> f64 {
+    if !pixel_width.is_finite()
+        || !point_width.is_finite()
+        || pixel_width <= 0.0
+        || point_width <= 0.0
+    {
+        return 1.0;
+    }
+
+    let scale = pixel_width / point_width;
+
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 
@@ -703,6 +760,245 @@ fn pointer_action(
                     button.as_str(),
                     point.x,
                     point.y
+                )),
+            ))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScreenActionPlan {
+    Click {
+        point: Point,
+        button: PointerButton,
+        count: u32,
+    },
+    Hover {
+        point: Point,
+    },
+    Drag {
+        from: Point,
+        to: Point,
+        button: PointerButton,
+        duration_ms: u64,
+    },
+    Scroll {
+        point: Option<Point>,
+        direction: String,
+        amount: i32,
+    },
+    Keys {
+        keys: String,
+    },
+    Text {
+        text: String,
+    },
+}
+
+fn ensure_screen_input_allowed() -> Result<(), ErrorInfo> {
+    if permissions::accessibility_trusted() && permissions::post_event_access_granted() {
+        return Ok(());
+    }
+
+    Err(ErrorInfo::new(
+        NO_PERMISSION,
+        "whole-screen input requires Accessibility permission; grant it in System Settings > Privacy & Security > Accessibility (and enable Input Monitoring if macOS requests it)",
+    ))
+}
+
+fn plan_screen_action(request: &ActionRequest) -> Result<ScreenActionPlan, ErrorInfo> {
+    let action = request.action.to_ascii_lowercase();
+
+    match action.as_str() {
+        "click" | "double_click" | "right_click" | "hover" => {
+            let point = request
+                .args
+                .point
+                .ok_or_else(|| ErrorInfo::invalid(format!("{action} requires point")))?;
+            let default_button = if action == "right_click" {
+                PointerButton::Right
+            } else {
+                PointerButton::Left
+            };
+            let button = requested_button(request, default_button)?;
+
+            if action == "hover" {
+                return Ok(ScreenActionPlan::Hover { point });
+            }
+
+            let default_count = if action == "double_click" { 2 } else { 1 };
+            let count = request.args.click_count(default_count);
+            Ok(ScreenActionPlan::Click {
+                point,
+                button,
+                count,
+            })
+        }
+        "drag" => {
+            let from = request
+                .args
+                .point
+                .ok_or_else(|| ErrorInfo::invalid("drag requires point"))?;
+            let to = request
+                .args
+                .to_point
+                .ok_or_else(|| ErrorInfo::invalid("drag requires to_point"))?;
+            let button = requested_button(request, PointerButton::Left)?;
+            Ok(ScreenActionPlan::Drag {
+                from,
+                to,
+                button,
+                duration_ms: request.args.drag_duration(),
+            })
+        }
+        "scroll" => {
+            let direction = request
+                .args
+                .direction
+                .as_deref()
+                .unwrap_or("down")
+                .trim()
+                .to_ascii_lowercase();
+            input::validate_scroll_direction(&direction)?;
+            Ok(ScreenActionPlan::Scroll {
+                point: request.args.point,
+                direction,
+                amount: request.args.amount.unwrap_or(3),
+            })
+        }
+        "keys" => {
+            let keys = request
+                .args
+                .keys
+                .as_deref()
+                .ok_or_else(|| ErrorInfo::invalid("keys requires keys"))?;
+            let steps = input::parse::parse_keys(keys).map_err(ErrorInfo::invalid)?;
+            if steps.is_empty() {
+                return Err(ErrorInfo::invalid("keys is empty"));
+            }
+
+            Ok(ScreenActionPlan::Keys {
+                keys: keys.to_string(),
+            })
+        }
+        "type_text" | "text" => {
+            let text = request
+                .args
+                .text
+                .as_deref()
+                .ok_or_else(|| ErrorInfo::invalid(format!("{action} requires text")))?;
+            if text.is_empty() {
+                return Err(ErrorInfo::invalid(format!(
+                    "{action} requires non-empty text"
+                )));
+            }
+
+            Ok(ScreenActionPlan::Text {
+                text: text.to_string(),
+            })
+        }
+        other => Err(ErrorInfo::invalid(format!(
+            "unknown screen action: {other}"
+        ))),
+    }
+}
+
+fn execute_screen_action(
+    request: &ActionRequest,
+    plan: ScreenActionPlan,
+) -> Result<ActionResult, ErrorInfo> {
+    match plan {
+        ScreenActionPlan::Click {
+            point,
+            button,
+            count,
+        } => {
+            let posted = input::click_at_global(point.x, point.y, button, count)?;
+            Ok(completed(
+                &request.action,
+                outcome::POINTER,
+                false,
+                None,
+                Some(format!(
+                    "posted {posted} global {} click event(s) at ({}, {}); pointer left at target; not verified",
+                    button.as_str(),
+                    point.x,
+                    point.y
+                )),
+            ))
+        }
+        ScreenActionPlan::Hover { point } => {
+            input::move_to_global(point.x, point.y)?;
+            Ok(completed(
+                &request.action,
+                outcome::POINTER,
+                false,
+                None,
+                Some(format!(
+                    "moved the global pointer to ({}, {}); not verified",
+                    point.x, point.y
+                )),
+            ))
+        }
+        ScreenActionPlan::Drag {
+            from,
+            to,
+            button,
+            duration_ms,
+        } => {
+            let posted = input::drag_global(from, to, button, duration_ms)?;
+            Ok(completed(
+                &request.action,
+                outcome::POINTER,
+                false,
+                None,
+                Some(format!(
+                    "posted {posted} global drag event(s) from ({}, {}) to ({}, {}); pointer left at destination; not verified",
+                    from.x, from.y, to.x, to.y
+                )),
+            ))
+        }
+        ScreenActionPlan::Scroll {
+            point,
+            direction,
+            amount,
+        } => {
+            let posted = input::scroll_wheel_global(point, &direction, amount)?;
+            let location = match point {
+                Some(point) => format!("at ({}, {})", point.x, point.y),
+                None => "at the current pointer".to_string(),
+            };
+            Ok(completed(
+                &request.action,
+                outcome::POINTER,
+                false,
+                None,
+                Some(format!(
+                    "posted {posted} global scroll wheel event(s) {direction} amount {amount} {location}; not verified"
+                )),
+            ))
+        }
+        ScreenActionPlan::Keys { keys } => {
+            let posted = input::post_key_events_global(&keys)?;
+            Ok(completed(
+                &request.action,
+                outcome::KEYSTROKE,
+                false,
+                None,
+                Some(format!(
+                    "posted {posted} global key event(s) to the focused application; not verified"
+                )),
+            ))
+        }
+        ScreenActionPlan::Text { text } => {
+            let posted = input::type_text_global(&text)?;
+            Ok(completed(
+                &request.action,
+                outcome::KEYSTROKE,
+                false,
+                None,
+                Some(format!(
+                    "posted {posted} global text event(s) to the focused application; not verified"
                 )),
             ))
         }
@@ -1087,5 +1383,168 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(describe_target(&by_role), "\"AXTable\"");
+    }
+
+    fn screen_request(action: &str) -> ActionRequest {
+        ActionRequest {
+            window: String::new(),
+            action: action.to_string(),
+            target: None,
+            args: crate::protocol::ActionArgs::default(),
+        }
+    }
+
+    #[test]
+    fn screen_pointer_actions_require_points_and_parse_buttons() {
+        let mut click = screen_request("click");
+        assert_eq!(
+            plan_screen_action(&click).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        click.args.point = Some(Point { x: 10, y: 20 });
+        assert_eq!(
+            plan_screen_action(&click).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 10, y: 20 },
+                button: PointerButton::Left,
+                count: 1,
+            }
+        );
+
+        let mut right = screen_request("right_click");
+        right.args.point = Some(Point { x: 1, y: 2 });
+        assert_eq!(
+            plan_screen_action(&right).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 1, y: 2 },
+                button: PointerButton::Right,
+                count: 1,
+            }
+        );
+
+        let mut double = screen_request("double_click");
+        double.args.point = Some(Point { x: 3, y: 4 });
+        assert_eq!(
+            plan_screen_action(&double).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 3, y: 4 },
+                button: PointerButton::Left,
+                count: 2,
+            }
+        );
+
+        let mut hover = screen_request("hover");
+        hover.args.point = Some(Point { x: 5, y: 6 });
+        assert_eq!(
+            plan_screen_action(&hover).unwrap(),
+            ScreenActionPlan::Hover {
+                point: Point { x: 5, y: 6 }
+            }
+        );
+
+        let mut bad_button = screen_request("click");
+        bad_button.args.point = Some(Point { x: 1, y: 2 });
+        bad_button.args.button = Some("thumb".to_string());
+        assert_eq!(
+            plan_screen_action(&bad_button).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn screen_drag_and_scroll_validate_arguments() {
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 1, y: 2 });
+        assert_eq!(
+            plan_screen_action(&drag).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        drag.args.to_point = Some(Point { x: 3, y: 4 });
+        drag.args.duration_ms = Some(100);
+        assert_eq!(
+            plan_screen_action(&drag).unwrap(),
+            ScreenActionPlan::Drag {
+                from: Point { x: 1, y: 2 },
+                to: Point { x: 3, y: 4 },
+                button: PointerButton::Left,
+                duration_ms: 100,
+            }
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("scroll")).unwrap(),
+            ScreenActionPlan::Scroll {
+                point: None,
+                direction: "down".to_string(),
+                amount: 3,
+            }
+        );
+
+        let mut bad_scroll = screen_request("scroll");
+        bad_scroll.args.direction = Some("sideways".to_string());
+        assert_eq!(
+            plan_screen_action(&bad_scroll).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn screen_keys_and_text_validate_arguments() {
+        assert_eq!(
+            plan_screen_action(&screen_request("keys"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        let mut keys = screen_request("keys");
+        keys.args.keys = Some("^s".to_string());
+        assert_eq!(
+            plan_screen_action(&keys).unwrap(),
+            ScreenActionPlan::Keys {
+                keys: "^s".to_string()
+            }
+        );
+
+        let mut empty_keys = screen_request("keys");
+        empty_keys.args.keys = Some(String::new());
+        assert_eq!(
+            plan_screen_action(&empty_keys).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("type_text"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        let mut text = screen_request("text");
+        text.args.text = Some("hello".to_string());
+        assert_eq!(
+            plan_screen_action(&text).unwrap(),
+            ScreenActionPlan::Text {
+                text: "hello".to_string()
+            }
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("levitate"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn compute_display_scale_handles_retina_and_invalid_dimensions() {
+        assert_eq!(compute_display_scale(2880.0, 1440.0), 2.0);
+        assert_eq!(compute_display_scale(1920.0, 1920.0), 1.0);
+        assert_eq!(compute_display_scale(0.0, 1440.0), 1.0);
+        assert_eq!(compute_display_scale(2880.0, 0.0), 1.0);
+        assert_eq!(compute_display_scale(f64::NAN, 1440.0), 1.0);
     }
 }

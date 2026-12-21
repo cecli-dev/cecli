@@ -97,50 +97,19 @@ impl X11Input {
     /// Type a tmux/send-keys-style specification and return the event count.
     pub fn send_keys(&self, specification: &str) -> Result<u32, ErrorInfo> {
         let tokens = parse_keys(specification)?;
-        let connection = self.connection()?;
+        self.send_tokens("keys", tokens)
+    }
 
-        bounded("keys", OPERATION_TIMEOUT, move || {
-            ensure_xtest(&connection)?;
-            let keyboard = KeyboardMap::load(&connection)?;
-            let mut events = 0u32;
+    /// Type literal text, one character key per character, ignoring key grammar.
+    pub fn send_text(&self, text: &str) -> Result<u32, ErrorInfo> {
+        if text.is_empty() {
+            return Err(ErrorInfo::invalid(
+                "text is empty; pass at least one character to type",
+            ));
+        }
 
-            for token in &tokens {
-                let base = effective_key_base(token);
-                let (base_code, needs_shift) = keyboard.resolve(&base)?;
-                let mut pressed = Vec::new();
-
-                for modifier in Modifier::ORDER {
-                    if token.modifiers.contains(&modifier)
-                        || (modifier == Modifier::Shift && needs_shift)
-                    {
-                        pressed.push(modifier);
-                    }
-                }
-
-                for modifier in &pressed {
-                    let code = keyboard.modifier_keycode(*modifier)?;
-                    fake_key(&connection, code, true)?;
-                    events += 1;
-                }
-
-                fake_key(&connection, base_code, true)?;
-                fake_key(&connection, base_code, false)?;
-                events += 2;
-
-                for modifier in pressed.iter().rev() {
-                    let code = keyboard.modifier_keycode(*modifier)?;
-                    fake_key(&connection, code, false)?;
-                    events += 1;
-                }
-
-                connection
-                    .flush()
-                    .map_err(|error| x11_error("flush key events", error))?;
-                std::thread::sleep(KEY_INTERVAL);
-            }
-
-            Ok(events)
-        })
+        let tokens = literal_tokens(text);
+        self.send_tokens("type_text", tokens)
     }
 
     /// Move the pointer to an absolute root position and click a button.
@@ -665,6 +634,53 @@ impl X11Input {
         }
     }
 
+    fn send_tokens(&self, label: &str, tokens: Vec<KeyToken>) -> Result<u32, ErrorInfo> {
+        let connection = self.connection()?;
+
+        bounded(label, OPERATION_TIMEOUT, move || {
+            ensure_xtest(&connection)?;
+            let keyboard = KeyboardMap::load(&connection)?;
+            let mut events = 0u32;
+
+            for token in &tokens {
+                let base = effective_key_base(token);
+                let (base_code, needs_shift) = keyboard.resolve(&base)?;
+                let mut pressed = Vec::new();
+
+                for modifier in Modifier::ORDER {
+                    if token.modifiers.contains(&modifier)
+                        || (modifier == Modifier::Shift && needs_shift)
+                    {
+                        pressed.push(modifier);
+                    }
+                }
+
+                for modifier in &pressed {
+                    let code = keyboard.modifier_keycode(*modifier)?;
+                    fake_key(&connection, code, true)?;
+                    events += 1;
+                }
+
+                fake_key(&connection, base_code, true)?;
+                fake_key(&connection, base_code, false)?;
+                events += 2;
+
+                for modifier in pressed.iter().rev() {
+                    let code = keyboard.modifier_keycode(*modifier)?;
+                    fake_key(&connection, code, false)?;
+                    events += 1;
+                }
+
+                connection
+                    .flush()
+                    .map_err(|error| x11_error("flush key events", error))?;
+                std::thread::sleep(KEY_INTERVAL);
+            }
+
+            Ok(events)
+        })
+    }
+
     fn remember_failure(&self, error: ErrorInfo) {
         let mut state = lock(&self.state);
         state.failure = Some((Instant::now(), error));
@@ -742,6 +758,18 @@ impl InputEnvironment {
         }
 
         None
+    }
+
+    /// Hard stop for whole-screen input on Wayland or without an X display.
+    pub fn screen_action_block(&self) -> Option<ErrorInfo> {
+        if self.wayland() {
+            return Some(ErrorInfo::new(
+                error_kind::UNSUPPORTED,
+                WAYLAND_INPUT_MESSAGE,
+            ));
+        }
+
+        self.hard_block()
     }
 }
 
@@ -987,6 +1015,15 @@ fn parse_keys(specification: &str) -> Result<Vec<KeyToken>, ErrorInfo> {
     }
 
     Ok(tokens)
+}
+
+fn literal_tokens(text: &str) -> Vec<KeyToken> {
+    text.chars()
+        .map(|character| KeyToken {
+            modifiers: Vec::new(),
+            base: KeyBase::Character(character),
+        })
+        .collect()
 }
 
 /// Treat a whole-spec key name such as ``Enter`` as a key press, not as text.
@@ -1951,6 +1988,49 @@ mod tests {
         assert_eq!(char_keysym('é'), Some(0xe9));
         assert_eq!(char_keysym('☃'), Some(0x0100_2603));
         assert_eq!(char_keysym('\u{1}'), None);
+    }
+
+    #[test]
+    fn literal_text_ignores_key_grammar() {
+        let text = "Hi {ENTER}+^!}";
+
+        assert_eq!(
+            literal_tokens(text),
+            text.chars().map(character).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn empty_literal_text_is_rejected_before_x11_connect() {
+        let error = X11Input::new().send_text("").expect_err("must reject");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+    }
+
+    #[test]
+    fn screen_action_block_refuses_wayland_even_with_xwayland_display() {
+        let environment = InputEnvironment {
+            display: Some(":0".to_string()),
+            session_type: Some("wayland".to_string()),
+            wayland_display: Some("wayland-0".to_string()),
+        };
+        let error = environment.screen_action_block().expect("must block");
+
+        assert_eq!(error.kind, error_kind::UNSUPPORTED);
+        assert!(error.message.contains("Wayland"), "{}", error.message);
+    }
+
+    #[test]
+    fn screen_action_block_refuses_missing_display() {
+        let environment = InputEnvironment {
+            display: None,
+            session_type: Some("x11".to_string()),
+            wayland_display: None,
+        };
+        let error = environment.screen_action_block().expect("must block");
+
+        assert_eq!(error.kind, error_kind::UNSUPPORTED);
+        assert!(error.message.contains("DISPLAY"), "{}", error.message);
     }
 
     #[test]

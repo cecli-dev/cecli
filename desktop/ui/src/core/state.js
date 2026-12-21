@@ -55,6 +55,7 @@ export function create_initial_state() {
     draft: '',
     draft_revision: 0,
     voice: { active: false, phase: 'idle', partial: '', message: '', language: null, revision: 0 },
+    voice_auto_submit: false,
     transcript: [],
     available_commands: [],
     permissions: [],

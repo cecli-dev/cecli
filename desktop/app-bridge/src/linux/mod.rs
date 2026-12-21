@@ -15,8 +15,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::protocol::{
     error_kind, outcome, ActionRequest, ActionResult, CheckResult, DoctorReport, ErrorInfo, Health,
-    LaunchRequest, LaunchResult, PointerButton, ScreenshotRequest, Snapshot, SnapshotRequest,
-    WindowInfo,
+    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotRequest, Snapshot,
+    SnapshotRequest, WindowInfo,
 };
 use crate::Backend;
 
@@ -64,6 +64,7 @@ impl Backend for LinuxBackend {
 
         if environment.xtest_capable() {
             capabilities.push(XTEST_CAPABILITY.to_string());
+            capabilities.push("screen_action".to_string());
         }
 
         capabilities.push("launch".to_string());
@@ -200,6 +201,11 @@ impl Backend for LinuxBackend {
         }
 
         result
+    }
+
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        let action = parse_screen_action(request)?;
+        self.run_screen_action(action, &InputEnvironment::current())
     }
 
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
@@ -401,6 +407,105 @@ impl LinuxBackend {
             events,
             message,
         ))
+    }
+
+    fn run_screen_action(
+        &self,
+        action: ScreenAction,
+        environment: &InputEnvironment,
+    ) -> Result<ActionResult, ErrorInfo> {
+        if let Some(error) = environment.screen_action_block() {
+            return Err(error);
+        }
+
+        match action {
+            ScreenAction::Pointer {
+                action,
+                point,
+                button,
+                count,
+            } => {
+                let events = self.with_input(|input| {
+                    if action == "hover" {
+                        input.move_to(point.x, point.y)
+                    } else {
+                        input.click_at(point.x, point.y, button, count)
+                    }
+                })?;
+                let message = if action == "hover" {
+                    format!("moved the pointer to ({}, {}) with XTEST", point.x, point.y)
+                } else {
+                    format!(
+                        "posted {count} {} click(s) at ({}, {}) with XTEST",
+                        button.as_str(),
+                        point.x,
+                        point.y
+                    )
+                };
+
+                Ok(input_result(&action, outcome::POINTER, events, message))
+            }
+            ScreenAction::Drag {
+                point,
+                to_point,
+                button,
+                duration_ms,
+            } => {
+                let events =
+                    self.with_input(|input| input.drag(point, to_point, button, duration_ms))?;
+                let message = format!(
+                    "dragged {} from ({}, {}) to ({}, {}) with XTEST",
+                    button.as_str(),
+                    point.x,
+                    point.y,
+                    to_point.x,
+                    to_point.y
+                );
+
+                Ok(input_result("drag", outcome::POINTER, events, message))
+            }
+            ScreenAction::Scroll {
+                direction,
+                amount,
+                point,
+            } => {
+                let events = self.with_input(|input| {
+                    let mut events = 0u32;
+
+                    if let Some(point) = point {
+                        events += input.move_to(point.x, point.y)?;
+                    }
+
+                    events += input.scroll(&direction, amount)?;
+
+                    Ok(events)
+                })?;
+                let message = match point {
+                    Some(point) => format!(
+                        "scrolled {direction} at ({}, {}) with XTEST",
+                        point.x, point.y
+                    ),
+                    None => format!("scrolled {direction} at the current pointer with XTEST"),
+                };
+
+                Ok(input_result("scroll", outcome::POINTER, events, message))
+            }
+            ScreenAction::Keys { keys } => {
+                let events = self.with_input(|input| input.send_keys(&keys))?;
+                let message = format!("sent {events} XTEST key events to the focused window");
+
+                Ok(input_result("keys", outcome::KEYSTROKE, events, message))
+            }
+            ScreenAction::Text { action, text } => {
+                let events = self.with_input(|input| input.send_text(&text))?;
+                let message = format!(
+                    "typed {} character(s) with XTEST into the focused window",
+                    text.chars().count()
+                );
+
+                Ok(input_result(&action, outcome::KEYSTROKE, events, message))
+            }
+        }
     }
 
     fn capture_screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
@@ -702,6 +807,145 @@ fn input_result(action: &str, outcome: &str, events: u32, message: String) -> Ac
     }
 }
 
+#[derive(Debug)]
+enum ScreenAction {
+    Pointer {
+        action: String,
+        point: Point,
+        button: PointerButton,
+        count: u32,
+    },
+    Drag {
+        point: Point,
+        to_point: Point,
+        button: PointerButton,
+        duration_ms: u64,
+    },
+    Scroll {
+        direction: String,
+        amount: i32,
+        point: Option<Point>,
+    },
+    Keys {
+        keys: String,
+    },
+    Text {
+        action: String,
+        text: String,
+    },
+}
+
+fn parse_screen_action(request: &ActionRequest) -> Result<ScreenAction, ErrorInfo> {
+    let action = request.action.as_str();
+
+    match action {
+        "click" | "double_click" | "right_click" | "hover" => {
+            let point = request
+                .args
+                .point
+                .ok_or_else(|| ErrorInfo::invalid(format!("{action} requires args.point")))?;
+            let explicit_button = request
+                .args
+                .button
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|name| !name.is_empty());
+            let button = if explicit_button {
+                request.args.pointer_button()?
+            } else if action == "right_click" {
+                PointerButton::Right
+            } else {
+                PointerButton::Left
+            };
+            let default_count = if action == "double_click" { 2 } else { 1 };
+            let count = request.args.click_count(default_count);
+
+            Ok(ScreenAction::Pointer {
+                action: action.to_string(),
+                point,
+                button,
+                count,
+            })
+        }
+        "drag" => {
+            let point = request
+                .args
+                .point
+                .ok_or_else(|| ErrorInfo::invalid("drag requires args.point"))?;
+            let to_point = request
+                .args
+                .to_point
+                .ok_or_else(|| ErrorInfo::invalid("drag requires args.to_point"))?;
+            let button = request.args.pointer_button()?;
+
+            Ok(ScreenAction::Drag {
+                point,
+                to_point,
+                button,
+                duration_ms: request.args.drag_duration(),
+            })
+        }
+        "scroll" => {
+            let direction = request
+                .args
+                .direction
+                .clone()
+                .unwrap_or_else(|| "down".to_string());
+            validate_scroll_direction(&direction)?;
+            let amount = request.args.amount.unwrap_or(DEFAULT_SCROLL_NOTCHES);
+
+            Ok(ScreenAction::Scroll {
+                direction,
+                amount,
+                point: request.args.point,
+            })
+        }
+        "keys" => {
+            let keys = request.args.keys.clone().ok_or_else(|| {
+                ErrorInfo::invalid("keys requires args.keys with a tmux-style key specification")
+            })?;
+
+            if keys.is_empty() {
+                return Err(ErrorInfo::invalid(
+                    "keys is empty; pass a tmux-style specification such as '^s' or '{ENTER}'",
+                ));
+            }
+
+            Ok(ScreenAction::Keys { keys })
+        }
+        "type_text" | "text" => {
+            let text = request
+                .args
+                .text
+                .clone()
+                .ok_or_else(|| ErrorInfo::invalid(format!("{action} requires args.text")))?;
+
+            if text.is_empty() {
+                return Err(ErrorInfo::invalid(format!(
+                    "{action} requires non-empty args.text"
+                )));
+            }
+
+            Ok(ScreenAction::Text {
+                action: action.to_string(),
+                text,
+            })
+        }
+        other => Err(ErrorInfo::invalid(format!(
+            "unknown screen action: {other}"
+        ))),
+    }
+}
+
+fn validate_scroll_direction(direction: &str) -> Result<(), ErrorInfo> {
+    match direction.to_ascii_lowercase().as_str() {
+        "up" | "down" | "left" | "right" => Ok(()),
+        other => Err(ErrorInfo::invalid(format!(
+            "unsupported scroll direction '{other}'; expected up, down, left, or right"
+        ))),
+    }
+}
+
 fn select_window<'a>(windows: &'a [WindowInfo], query: &str) -> Option<&'a WindowInfo> {
     let normalized = query.trim().to_lowercase();
 
@@ -766,4 +1010,188 @@ fn encode_png(width: u16, height: u16, rgb: &[u8]) -> Result<Vec<u8>, ErrorInfo>
             .map_err(|error| ErrorInfo::backend(format!("PNG encode failed: {error}")))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::protocol::ActionArgs;
+
+    fn screen_request(action: &str) -> ActionRequest {
+        ActionRequest {
+            window: String::new(),
+            action: action.to_string(),
+            target: None,
+            args: ActionArgs::default(),
+        }
+    }
+
+    fn x11_environment() -> InputEnvironment {
+        InputEnvironment {
+            display: Some(":0".to_string()),
+            session_type: Some("x11".to_string()),
+            wayland_display: None,
+        }
+    }
+
+    fn wayland_environment() -> InputEnvironment {
+        InputEnvironment {
+            display: Some(":0".to_string()),
+            session_type: Some("wayland".to_string()),
+            wayland_display: Some("wayland-0".to_string()),
+        }
+    }
+
+    fn assert_invalid(request: &ActionRequest, expected: &str) {
+        let error = parse_screen_action(request).expect_err("must reject");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(
+            error.message.contains(expected),
+            "expected {expected:?} in {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn screen_action_validates_required_args() {
+        let backend = LinuxBackend::new();
+        let mut click = screen_request("click");
+        let error = backend
+            .screen_action(&click)
+            .expect_err("click needs a point");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(error.message.contains("args.point"), "{}", error.message);
+
+        click.args.point = Some(Point { x: 10, y: 20 });
+        click.args.button = Some("sideways".to_string());
+        let error = backend.screen_action(&click).expect_err("invalid button");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(error.message.contains("sideways"), "{}", error.message);
+
+        let drag = screen_request("drag");
+        assert_invalid(&drag, "args.point");
+
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 1, y: 2 });
+        assert_invalid(&drag, "args.to_point");
+
+        let mut scroll = screen_request("scroll");
+        scroll.args.direction = Some("sideways".to_string());
+        assert_invalid(&scroll, "sideways");
+
+        let keys = screen_request("keys");
+        assert_invalid(&keys, "args.keys");
+
+        let mut empty_keys = screen_request("keys");
+        empty_keys.args.keys = Some(String::new());
+        assert_invalid(&empty_keys, "keys is empty");
+
+        for action in ["type_text", "text"] {
+            let text = screen_request(action);
+            assert_invalid(&text, "args.text");
+
+            let mut empty_text = screen_request(action);
+            empty_text.args.text = Some(String::new());
+            assert_invalid(&empty_text, "non-empty args.text");
+        }
+
+        assert_invalid(&screen_request("teleport"), "unknown screen action");
+    }
+
+    #[test]
+    fn screen_action_parses_fake_defaults() {
+        let mut right_click = screen_request("right_click");
+        right_click.args.point = Some(Point { x: 4, y: 5 });
+        match parse_screen_action(&right_click).expect("parse") {
+            ScreenAction::Pointer { button, count, .. } => {
+                assert_eq!(button, PointerButton::Right);
+                assert_eq!(count, 1);
+            }
+            _ => panic!("expected pointer action"),
+        }
+
+        let mut double_click = screen_request("double_click");
+        double_click.args.point = Some(Point { x: 4, y: 5 });
+        match parse_screen_action(&double_click).expect("parse") {
+            ScreenAction::Pointer { count, .. } => assert_eq!(count, 2),
+            _ => panic!("expected pointer action"),
+        }
+
+        match parse_screen_action(&screen_request("scroll")).expect("parse") {
+            ScreenAction::Scroll {
+                direction,
+                amount,
+                point,
+            } => {
+                assert_eq!(direction, "down");
+                assert_eq!(amount, DEFAULT_SCROLL_NOTCHES);
+                assert!(point.is_none());
+            }
+            _ => panic!("expected scroll action"),
+        }
+
+        let mut text = screen_request("text");
+        text.args.text = Some("hello".to_string());
+        match parse_screen_action(&text).expect("parse") {
+            ScreenAction::Text { action, text } => {
+                assert_eq!(action, "text");
+                assert_eq!(text, "hello");
+            }
+            _ => panic!("expected text action"),
+        }
+    }
+
+    #[test]
+    fn screen_action_refuses_wayland_before_touching_x11() {
+        let backend = LinuxBackend::new();
+        let environment = wayland_environment();
+
+        let mut click = screen_request("click");
+        click.args.point = Some(Point { x: 10, y: 20 });
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 10, y: 20 });
+        drag.args.to_point = Some(Point { x: 30, y: 40 });
+        let mut keys = screen_request("keys");
+        keys.args.keys = Some("^s".to_string());
+        let mut text = screen_request("type_text");
+        text.args.text = Some("hello".to_string());
+
+        for request in [click, drag, screen_request("scroll"), keys, text] {
+            let action = parse_screen_action(&request).expect("parse");
+            let error = backend
+                .run_screen_action(action, &environment)
+                .expect_err("wayland must refuse screen actions");
+
+            assert_eq!(error.kind, error_kind::UNSUPPORTED);
+            assert!(error.message.contains("Wayland"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn screen_action_refuses_missing_display() {
+        let backend = LinuxBackend::new();
+        let environment = InputEnvironment {
+            display: None,
+            session_type: Some("x11".to_string()),
+            wayland_display: None,
+        };
+        let mut click = screen_request("click");
+        click.args.point = Some(Point { x: 10, y: 20 });
+        let action = parse_screen_action(&click).expect("parse");
+        let error = backend
+            .run_screen_action(action, &environment)
+            .expect_err("missing display must refuse screen actions");
+
+        assert_eq!(error.kind, error_kind::UNSUPPORTED);
+        assert!(error.message.contains("DISPLAY"), "{}", error.message);
+    }
+
+    #[test]
+    fn x11_environment_allows_screen_actions() {
+        assert!(x11_environment().screen_action_block().is_none());
+    }
 }

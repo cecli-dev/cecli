@@ -4160,28 +4160,11 @@ class Coder(metaclass=UsageMeta):
         # full ordered item list being present in the assistant message so that
         # exact-prefix prompt caching keeps working across turns, so we collect the
         # fields ourselves and concatenate list-valued entries.
-        message_provider_specific_fields = {}
-        for chunk in self.partial_response_chunks:
-            try:
-                if chunk.choices and chunk.choices[0].delta:
-                    psf = getattr(chunk.choices[0].delta, "provider_specific_fields", None)
-                    if psf and isinstance(psf, dict):
-                        for key, value in psf.items():
-                            if isinstance(value, list):
-                                message_provider_specific_fields.setdefault(key, []).extend(value)
-                            elif (
-                                key in message_provider_specific_fields
-                                and isinstance(message_provider_specific_fields[key], dict)
-                                and isinstance(value, dict)
-                            ):
-                                # Merge dict-valued metadata (e.g. gemini per-call
-                                # function_call_signatures) so parallel tool calls
-                                # each keep their own signature across chunks.
-                                message_provider_specific_fields[key].update(value)
-                            elif value is not None:
-                                message_provider_specific_fields[key] = value
-            except (AttributeError, IndexError):
-                continue
+        from cecli.helpers.streaming import extract_provider_specific_fields
+
+        message_provider_specific_fields = extract_provider_specific_fields(
+            self.partial_response_chunks
+        )
 
         if message_provider_specific_fields:
             message_psf = getattr(response.choices[0].message, "provider_specific_fields", None)

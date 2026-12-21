@@ -17,6 +17,7 @@ from .client import (
     discover_bridge_file,
     load_bridge_file,
 )
+from .computer import AppHarnessScreenBackend, ScreenControlLease, create_goal_loop
 from .keys import chord_to_sendkeys, chords_to_sendkeys
 from .models import (
     ActionResult,
@@ -29,6 +30,7 @@ from .models import (
     StateInfo,
     Window,
 )
+from .screen import Screen
 
 
 def is_app_harness_available():
@@ -46,6 +48,7 @@ __all__ = [
     "ActionResult",
     "AppClient",
     "AppHarnessError",
+    "AppHarnessScreenBackend",
     "BridgeFile",
     "BridgeUnavailable",
     "CheckResult",
@@ -54,11 +57,14 @@ __all__ = [
     "LaunchResult",
     "Rect",
     "Snapshot",
+    "Screen",
+    "ScreenControlLease",
     "StateInfo",
     "VersionMismatch",
     "Window",
     "chord_to_sendkeys",
     "chords_to_sendkeys",
+    "create_goal_loop",
     "discover_bridge_file",
     "is_app_harness_available",
     "load_bridge_file",

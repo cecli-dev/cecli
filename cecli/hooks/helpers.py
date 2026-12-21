@@ -108,8 +108,9 @@ class HookHelpers:
         system: Optional[str] = None,
         model_name: Optional[str] = None,
         max_tokens: Optional[int] = None,
+        return_response: bool = False,
         **kwargs: Any,
-    ) -> Optional[str]:
+    ) -> Any:
         """Make a language model generation call.
 
         You can provide ``messages`` directly (a list of message dicts), or
@@ -153,13 +154,60 @@ class HookHelpers:
         else:
             model = coder.main_model
 
-        content, _ = await model.simple_send_with_retries(
+        content, response = await model.simple_send_with_retries(
             messages=messages,
             max_tokens=max_tokens,
             coder=coder,
             override_kwargs=kwargs,
         )
+
+        if return_response:
+            return content, response
+
         return content
+
+    @staticmethod
+    async def call_stream(
+        coder: Any,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        prompt: Optional[str] = None,
+        system: Optional[str] = None,
+        model_name: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ):
+        """Stream generation chunks as ``(delta_text, chunk)`` tuples."""
+        from cecli.models import Model
+
+        if messages is None:
+            msgs: List[Dict[str, Any]] = []
+
+            if system:
+                msgs.append({"role": "system", "content": system})
+
+            if prompt:
+                msgs.append({"role": "user", "content": prompt})
+
+            messages = msgs
+
+        if not messages:
+            return
+
+        if model_name:
+            model = Model(
+                model_name,
+                from_model=coder.main_model,
+            )
+        else:
+            model = coder.main_model
+
+        async for item in model.simple_send_stream_with_retries(
+            messages=messages,
+            max_tokens=max_tokens,
+            coder=coder,
+            override_kwargs=kwargs,
+        ):
+            yield item
 
     @staticmethod
     async def call_subagent(

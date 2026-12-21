@@ -15,6 +15,13 @@ class VoiceCommand(BaseCommand):
         tui = coder.tui() if coder.tui else None
         stop_queue = kwargs.get("stop_queue")
 
+        agent_config = getattr(coder, "agent_config", {})
+        auto_submit = (
+            bool(agent_config.get("voice_auto_submit", False))
+            if isinstance(agent_config, dict)
+            else False
+        )
+
         if tui is not None and stop_queue is None:
             tui.call_from_thread(tui.action_start_voice)
             return ""
@@ -40,7 +47,8 @@ class VoiceCommand(BaseCommand):
                 import moonshine_voice  # noqa: F401
             except ImportError:
                 io.tool_error(
-                    "To use /voice you must install `moonshine-voice` (pip install moonshine-voice)."
+                    "To use /voice you must install `moonshine-voice` "
+                    "(pip install moonshine-voice)."
                 )
                 return format_command_result(io, "voice", "moonshine-voice not installed")
 
@@ -84,6 +92,7 @@ class VoiceCommand(BaseCommand):
                 on_status=on_status,
                 stop_binding=stop_binding,
                 stop_queue=stop_queue,
+                auto_submit=auto_submit,
             )
         except Exception as err:
             io.tool_error(f"Unable to transcribe: {err}")
@@ -92,13 +101,24 @@ class VoiceCommand(BaseCommand):
             if owns_voice:
                 voice_instance.close()
 
+        auto_submitted = getattr(text, "auto_submitted", False) is True
+        text = str(text) if text is not None else None
+
         if text:
             io.placeholder = text
 
             if tui is not None:
                 tui.set_input_value(text)
                 tui.refresh()
+
+                if auto_submit and auto_submitted:
+                    return voice.VoiceResult(text, auto_submitted=True)
+
                 return ""
+
+            if auto_submit and auto_submitted and await _submit_cli_text(coder, text):
+                io.placeholder = None
+                return format_command_result(io, "voice", "Voice recorded and submitted")
 
         return format_command_result(io, "voice", "Voice recorded and transcribed")
 
@@ -128,3 +148,23 @@ class VoiceCommand(BaseCommand):
         help_text += "  - PortAudio library installed (for sounddevice)\n"
         help_text += "\nThe transcribed text will be placed in the input prompt for editing.\n"
         return help_text
+
+
+async def _submit_cli_text(coder, text):
+    """Submit a transcript through the coder's normal run path when available."""
+    import inspect
+
+    run = getattr(coder, "run", None)
+
+    if not callable(run):
+        return False
+
+    try:
+        result = run(text)
+    except TypeError:
+        return False
+
+    if inspect.isawaitable(result):
+        await result
+
+    return True

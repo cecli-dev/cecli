@@ -59,6 +59,27 @@ test('send_prompt steers while the session is busy', async () => {
   });
 });
 
+test('send_prompt with interrupt passes interrupt flag and starts a fresh turn', async () => {
+  await with_fast_timers(async () => {
+    const store = new Store(create_initial_state());
+    store.set_sessions([{ bridgeId: 'b1', status: 'ready', busy: true }], 8);
+    store.update((state) => ({ ...state, status: 'ready', busy: true }));
+    const session = new Session(store);
+    let captured = null;
+    globalThis.fetch = async (_url, init) => {
+      captured = JSON.parse(init.body);
+      return response({ ok: true, steered: false }, true, 202);
+    };
+
+    assert.equal(await session.send_prompt('new voice turn', { interrupt: true }), true);
+    assert.deepEqual(captured, { bridgeId: 'b1', text: 'new voice turn', interrupt: true });
+    assert.equal(store.state.busy, true);
+    assert.equal(store.state.stopping, false);
+    assert.equal(store.state.transcript.length, 1);
+    assert.equal(store.state.transcript[0].text, 'new voice turn');
+  });
+});
+
 test('a rejected prompt preserves retry state without adding a turn', async () => {
   await with_fast_timers(async () => {
     const store = new Store(create_initial_state());

@@ -27,6 +27,7 @@ from .client import (
     VersionMismatch,
 )
 from .models import ActionResult, Element, Snapshot
+from .screen import Screen
 from .spreadsheet import Spreadsheet
 
 EXIT_OK = runtime.EXIT_OK
@@ -232,6 +233,8 @@ def _script_namespace(
     def record(result: ActionResult) -> ActionResult:
         results.append(result)
         return result
+
+    screen = Screen(client, record)
 
     def state() -> Any:
         return client.state()
@@ -696,6 +699,7 @@ def _script_namespace(
         "emit": emit,
         "expect": expect,
         "refresh": refresh,
+        "screen": screen,
     }
 
 

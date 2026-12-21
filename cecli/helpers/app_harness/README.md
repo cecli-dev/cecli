@@ -19,6 +19,12 @@ PY
 From WSL, add `--host windows` (or `--interop`) to forward the call to a Windows
 Python that can see Windows windows.
 
+`AppClient` also handles WSL NAT transparently: when a discovered `bridge.json`
+belongs to a Windows bridge and direct loopback access fails, requests are sent
+through one persistent Windows Python helper started from the existing Windows
+Python discovery. JSON and PNG responses share the same helper process. Set
+`CECLI_APP_TRANSPORT=direct` to opt out of the relay, or `relay` to force it.
+
 `app-harness help`, `app-harness help --list-apps`, and
 `app-harness help --app excel` document the bridge endpoints, selectors, and
 application recipes.

@@ -120,6 +120,10 @@ export function apply_snapshot(store, snapshot, bridge_id = null, prune_keys = n
     hooks: prefer_unchanged(state.hooks, snapshot.hooks),
     workflows: prefer_unchanged(state.workflows, snapshot.workflows),
     context_files: prefer_unchanged(state.context_files, snapshot.contextFiles),
+    voice_auto_submit:
+      typeof snapshot.voiceAutoSubmit === 'boolean'
+        ? snapshot.voiceAutoSubmit
+        : state.voice_auto_submit,
     details_supported:
       snapshot.detailsSupported === undefined
         ? state.details_supported

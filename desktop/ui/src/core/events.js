@@ -278,12 +278,17 @@ function reset_voice(store) {
 /** Mirror voice recording state and surface failures. */
 function handle_voice_update(store, update) {
   const phase = typeof update.state === 'string' ? update.state : 'idle';
-  const active = ['recording', 'preparing', 'transcribing', 'status', 'partial'].includes(phase);
+  const auto_submitted = Boolean(update.auto_submitted);
+  const active =
+    ['recording', 'preparing', 'transcribing', 'status', 'partial'].includes(phase) ||
+    (phase === 'final' && auto_submitted);
   const has_text = typeof update.text === 'string';
 
   store.update((state) => {
     const previous = state.voice || {};
-    const partial = has_text ? update.text : previous.partial || '';
+    const cleared_for_next =
+      !has_text && phase === 'recording' && (previous.phase === 'final' || previous.auto_submitted);
+    const partial = has_text ? update.text : cleared_for_next ? '' : previous.partial || '';
     const message =
       typeof update.message === 'string'
         ? update.message
@@ -300,6 +305,7 @@ function handle_voice_update(store, update) {
         phase,
         partial,
         message,
+        auto_submitted: phase === 'final' ? auto_submitted : false,
         language: update.language || previous.language || null,
         revision: (previous.revision || 0) + 1,
       },
@@ -380,11 +386,19 @@ function apply_details(store, payload) {
       next.context_files = details.contextFiles;
     }
 
+    if (
+      typeof details.voiceAutoSubmit === 'boolean' &&
+      details.voiceAutoSubmit !== state.voice_auto_submit
+    ) {
+      next.voice_auto_submit = details.voiceAutoSubmit;
+    }
+
     const changed =
       next.skills !== state.skills ||
       next.mcp_servers !== state.mcp_servers ||
       next.workflows !== state.workflows ||
-      next.context_files !== state.context_files;
+      next.context_files !== state.context_files ||
+      next.voice_auto_submit !== state.voice_auto_submit;
 
     if (!changed) return details.usage ? apply_usage(state, details.usage) : state;
     return details.usage ? apply_usage(next, details.usage) : next;

@@ -18,6 +18,12 @@ _WSLG_PULSE_SOCKET = "/mnt/wslg/PulseServer"
 # Below this RMS level a recording is treated as silent (no usable mic input).
 _SILENCE_RMS_THRESHOLD = 0.005
 
+_DEFAULT_SILENCE_MS = 800
+_DEFAULT_MIN_SPEECH_MS = 300
+_DEFAULT_SPEECH_RMS = _SILENCE_RMS_THRESHOLD
+_DEFAULT_NOISE_FLOOR_FACTOR = 3.0
+_NOISE_FLOOR_ALPHA = 0.05
+
 # Moonshine voice-asset language tags (ISO639-1) whose models are shipped.
 _MOONSHINE_LANGUAGES = ("ar", "es", "de", "en", "ja", "ko", "vi", "uk", "zh", "tl")
 
@@ -71,6 +77,19 @@ class SoundDeviceError(Exception):
     """Raised when the audio recording stack cannot be initialized."""
 
 
+class VoiceResult(str):
+    """Transcript string carrying whether VAD auto-submit ended the recording."""
+
+    def __new__(cls, text="", auto_submitted=False):
+        result = super().__new__(cls, text or "")
+        result.text = str.__str__(result)
+        result.auto_submitted = bool(auto_submitted)
+        return result
+
+    def __reduce__(self):
+        return (self.__class__, (str(self), self.auto_submitted))
+
+
 def resolve_moonshine_language(voice_language=None, user_language=None):
     """Resolve the Moonshine model language from a voice-language setting.
 
@@ -114,13 +133,20 @@ class Voice:
         on_status=None,
         stop_binding=None,
         stop_queue=None,
+        auto_submit=False,
+        silence_ms=_DEFAULT_SILENCE_MS,
+        min_speech_ms=_DEFAULT_MIN_SPEECH_MS,
+        speech_rms=_DEFAULT_SPEECH_RMS,
+        noise_floor_factor=_DEFAULT_NOISE_FLOOR_FACTOR,
     ):
-        """Record until Enter, or until any item arrives on ``stop_queue``.
+        """Record until Enter, stop input, or a detected speech endpoint.
 
         ``stop_queue`` is a caller-owned, thread-safe ``queue.Queue``. Queue
         mode never accesses stdin. Cancellation signals the worker in queue
         mode and waits for it to finish before releasing IPC resources. In
         CLI mode the worker still needs Enter before cancellation can finish.
+        With ``auto_submit`` enabled the worker stops on trailing silence and
+        returns a ``VoiceResult`` carrying whether the endpoint triggered.
         """
         import multiprocessing
 
@@ -149,9 +175,7 @@ class Voice:
                 worker_stop_queue = manager.Queue()
                 stop_task = loop.create_task(_bridge_stop_queue(stop_queue, worker_stop_queue))
 
-            worker_future = loop.run_in_executor(
-                self._executor,
-                _run_record_process,
+            worker_args = [
                 stdin_fd,
                 self.audio_format,
                 self.device_name,
@@ -161,6 +185,23 @@ class Voice:
                 status_queue,
                 stop_binding,
                 worker_stop_queue,
+            ]
+
+            if (
+                auto_submit
+                or silence_ms != _DEFAULT_SILENCE_MS
+                or min_speech_ms != _DEFAULT_MIN_SPEECH_MS
+                or speech_rms != _DEFAULT_SPEECH_RMS
+                or noise_floor_factor != _DEFAULT_NOISE_FLOOR_FACTOR
+            ):
+                worker_args.extend(
+                    [auto_submit, silence_ms, min_speech_ms, speech_rms, noise_floor_factor]
+                )
+
+            worker_future = loop.run_in_executor(
+                self._executor,
+                _run_record_process,
+                *worker_args,
             )
 
             try:
@@ -216,6 +257,11 @@ def _run_record_process(
     status_queue=None,
     stop_binding=None,
     stop_queue=None,
+    auto_submit=False,
+    silence_ms=_DEFAULT_SILENCE_MS,
+    min_speech_ms=_DEFAULT_MIN_SPEECH_MS,
+    speech_rms=_DEFAULT_SPEECH_RMS,
+    noise_floor_factor=_DEFAULT_NOISE_FLOOR_FACTOR,
 ):
     """Record mic audio and transcribe it on-device with Moonshine.
 
@@ -227,6 +273,7 @@ def _run_record_process(
     cloud API accepted is not applied; Moonshine transcription runs on-device.
     """
     import queue
+    import threading
 
     _configure_pulse_server()
 
@@ -238,9 +285,14 @@ def _run_record_process(
         sys.stdin = os.fdopen(os.dup(stdin_fd))
 
     q = queue.Queue()
+    endpoint_event = threading.Event() if auto_submit else None
+    detector = None
 
     def callback(indata, frames, time, status):
         q.put(indata.copy())
+
+        if detector is not None and detector.process_block(indata, sample_rate):
+            endpoint_event.set()
 
     try:
         # Device setup.
@@ -255,8 +307,16 @@ def _run_record_process(
         info = sd.query_devices(device_id, "input")
         sample_rate = int(info["default_samplerate"])
 
+        if auto_submit:
+            detector = _EndpointDetector(
+                silence_ms=silence_ms,
+                min_speech_ms=min_speech_ms,
+                speech_rms=speech_rms,
+                noise_floor_factor=noise_floor_factor,
+            )
+
         if text_queue is not None and language in _STREAMING_LANGUAGES:
-            return _record_and_stream(
+            text = _record_and_stream(
                 q,
                 callback,
                 sample_rate,
@@ -266,6 +326,12 @@ def _run_record_process(
                 status_queue,
                 stop_binding,
                 stop_queue,
+                endpoint_event=endpoint_event,
+            )
+            return _make_voice_result(
+                text,
+                auto_submit,
+                auto_submitted=bool(endpoint_event and endpoint_event.is_set()),
             )
 
         # Buffered path: record into a temp WAV, then transcribe the whole clip.
@@ -276,7 +342,7 @@ def _run_record_process(
             stream = _open_input_stream(callback, sample_rate, device_id)
             with stream:
                 _status(status_queue, f"\n⬤ recording: {stop_binding or 'Enter'} to stop")
-                _wait_for_stop(stop_queue)
+                _wait_for_stop(stop_queue, endpoint_event)
 
             # Write buffered audio using the named path.
             total_energy = 0.0
@@ -300,7 +366,12 @@ def _run_record_process(
 
             # On-device transcription.
             _status(status_queue, "\n⬤ Transcribing")
-            return _transcribe_local(temp_path, language, status_queue)
+            text = _transcribe_local(temp_path, language, status_queue)
+            return _make_voice_result(
+                text,
+                auto_submit,
+                auto_submitted=bool(endpoint_event and endpoint_event.is_set()),
+            )
         finally:
             # Manual cleanup since delete=False was used.
             if os.path.exists(temp_path):
@@ -323,6 +394,7 @@ def _record_and_stream(
     status_queue=None,
     stop_binding=None,
     stop_queue=None,
+    endpoint_event=None,
 ):
     """Stream microphone audio and return the assembled transcript.
 
@@ -403,7 +475,7 @@ def _record_and_stream(
             stream = _open_input_stream(callback, sample_rate, device_id)
             with stream:
                 _status(status_queue, f"\n⬤ recording: {stop_binding or 'Enter'} to stop")
-                _wait_for_stop(stop_queue)
+                _wait_for_stop(stop_queue, endpoint_event)
         finally:
             q.put(None)
             feed_thread.join()
@@ -655,7 +727,8 @@ def _input_device_error_message(err):
         + ". Check that your mic is the default input device (Windows: Settings > "
         "System > Sound > Input) and that Windows grants WSLg microphone access "
         "(Settings > Privacy & security > Microphone). In WSL, confirm the mic is "
-        "bridged first, e.g. `PULSE_SERVER=unix:/mnt/wslg/PulseServer parec -d RDPSource --channels=1`."
+        "bridged first, e.g. `PULSE_SERVER=unix:/mnt/wslg/PulseServer "
+        "parec -d RDPSource --channels=1`."
     )
 
 
@@ -732,12 +805,125 @@ def _download_progress(status_queue=None):
     return on_progress
 
 
-def _wait_for_stop(stop_queue):
-    """Wait for any queue item, or Enter in the legacy CLI mode."""
+class _EndpointDetector:
+    """Conservative energy-based endpoint detector for auto-submit recording."""
+
+    def __init__(
+        self,
+        silence_ms=_DEFAULT_SILENCE_MS,
+        min_speech_ms=_DEFAULT_MIN_SPEECH_MS,
+        speech_rms=_DEFAULT_SPEECH_RMS,
+        noise_floor_factor=_DEFAULT_NOISE_FLOOR_FACTOR,
+    ):
+        self.silence_ms = float(silence_ms)
+        self.min_speech_ms = float(min_speech_ms)
+        self.speech_rms = float(speech_rms)
+        self.noise_floor_factor = float(noise_floor_factor)
+        self.noise_floor = 0.0
+        self.speech_ms = 0.0
+        self.trailing_silence_ms = 0.0
+        self.speech_started = False
+        self.triggered = False
+
+    @property
+    def threshold(self):
+        """Return the RMS threshold for voiced audio."""
+        return max(self.speech_rms, self.noise_floor * self.noise_floor_factor)
+
+    def process_block(self, block, sample_rate):
+        """Process one audio block and return True once an endpoint is detected."""
+        rms, frames = _block_rms(block)
+        duration_ms = frames * 1000.0 / sample_rate if sample_rate else 0.0
+        return self.process_level(rms, duration_ms)
+
+    def process_level(self, rms, duration_ms):
+        """Update detector state from a block RMS level and duration."""
+        if self.triggered:
+            return True
+
+        threshold = self.threshold
+
+        if not self.speech_started:
+            if rms >= threshold:
+                self.speech_ms += duration_ms
+
+                if self.speech_ms >= self.min_speech_ms:
+                    self.speech_started = True
+                    self.trailing_silence_ms = 0.0
+            else:
+                self.speech_ms = 0.0
+                self._update_noise_floor(rms)
+
+            return False
+
+        if rms >= threshold:
+            self.trailing_silence_ms = 0.0
+        else:
+            self.trailing_silence_ms += duration_ms
+
+            if self.trailing_silence_ms >= self.silence_ms:
+                self.triggered = True
+                return True
+
+        return False
+
+    def _update_noise_floor(self, rms):
+        self.noise_floor = (1.0 - _NOISE_FLOOR_ALPHA) * self.noise_floor + _NOISE_FLOOR_ALPHA * rms
+
+
+def _block_rms(block):
+    """Return ``(rms, frame_count)`` for an audio block."""
+    import numpy as np
+
+    array = np.asarray(block, dtype=np.float32)
+
+    if array.size == 0:
+        return 0.0, 0
+
+    frames = array.shape[0] if array.ndim > 1 else array.size
+    return float(np.sqrt(np.mean(array * array))), int(frames)
+
+
+def _make_voice_result(text, auto_submit=False, auto_submitted=False):
+    if not auto_submit or text is None:
+        return text
+
+    return VoiceResult(text, auto_submitted=auto_submitted)
+
+
+def _wait_for_stop(stop_queue, endpoint_event=None):
+    """Wait for any queue item, Enter in CLI mode, or a detected endpoint."""
+    import queue
+    import threading
+
+    if endpoint_event is None:
+        if stop_queue is not None:
+            stop_queue.get()
+        else:
+            sys.stdin.readline()
+
+        return
+
     if stop_queue is not None:
-        stop_queue.get()
-    else:
+        while not endpoint_event.is_set():
+            try:
+                stop_queue.get(timeout=0.05)
+                return
+            except queue.Empty:
+                continue
+
+        return
+
+    done = threading.Event()
+
+    def read_stdin():
         sys.stdin.readline()
+        done.set()
+
+    threading.Thread(target=read_stdin, daemon=True).start()
+
+    while not endpoint_event.is_set() and not done.is_set():
+        done.wait(0.05)
 
 
 async def _bridge_stop_queue(stop_queue, worker_stop_queue):

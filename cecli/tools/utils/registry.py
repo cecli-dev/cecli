@@ -11,7 +11,7 @@ import traceback
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Type
 
-from cecli.helpers import plugin_manager
+from cecli.helpers import nested, plugin_manager
 from cecli.tools import TOOL_MODULES
 
 
@@ -157,6 +157,18 @@ class ToolRegistry:
         else:
             working_set = (set(cls._tools.keys()) - excluded) | cls._essential_tools
 
+        # Apply per-tool agent-config gates (for example Computer requires computer_use).
+        for tool_name, tool_class in cls._tools.items():
+            flag = getattr(tool_class, "AGENT_CONFIG_FLAG", None)
+
+            if not flag:
+                continue
+
+            if not _agent_flag_enabled(agent_config, flag):
+                working_set.discard(tool_name)
+            elif tool_name not in excluded:
+                working_set.add(tool_name)
+
         # Build the final registry from the working set
         registry = {name: cls._tools[name] for name in working_set if name in cls._tools}
 
@@ -235,6 +247,15 @@ class ToolRegistry:
         """Resolve deprecated tool names to their current canonical name."""
         key = str(name).strip().lower()
         return cls.TOOL_ALIASES.get(key, key)
+
+
+def _agent_flag_enabled(agent_config: Dict, flag: str) -> bool:
+    value = nested.getter(agent_config, flag, False)
+
+    if isinstance(value, dict):
+        return bool(value.get("enabled", value.get("enable", True)))
+
+    return bool(value)
 
 
 # Initialize the registry when module is imported

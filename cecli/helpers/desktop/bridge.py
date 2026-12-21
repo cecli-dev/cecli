@@ -185,6 +185,7 @@ class AcpBridge:
             "usage": {},
             "cwd": "",
             "gitBranch": "",
+            "voiceAutoSubmit": False,
         }
         self.extra_sinks: list[Any] = []
         self.details_supported: bool | None = None
@@ -234,6 +235,7 @@ class AcpBridge:
             "lastActivity": self.last_activity,
             "subagents": self._subagent_entries(),
             "voice": self.voice_state,
+            "voiceAutoSubmit": bool(self.details.get("voiceAutoSubmit", False)),
             "detailsSupported": self.details_supported,
             "skills": self.details.get("skills", []),
             "mcpServers": self.details.get("mcpServers", []),
@@ -248,15 +250,19 @@ class AcpBridge:
             "clients": len(self.clients),
         }
 
-    async def prompt(self, text: str) -> bool:
-        """Start a turn, or steer the running one, when the bridge is ready."""
+    async def prompt(self, text: str, *, interrupt: bool = False) -> bool:
+        """Start a turn, or steer/interrupt the running one, when the bridge is ready."""
         if self.status != "ready" or self.session_id is None:
             raise BridgeError(409, "The agent is not ready")
         if self._session_pending:
             raise BridgeError(409, "The agent is busy")
         if self.busy:
-            await self.steer(text)
-            return True
+            if not interrupt:
+                await self.steer(text)
+                return True
+            await self.cancel_and_wait()
+            if self.busy:
+                raise BridgeError(409, "The agent is busy")
         self.busy = True
         self.activity = "running"
         self.last_activity = time.time()
@@ -308,6 +314,17 @@ class AcpBridge:
         try:
             await self._notify("session/cancel", {"sessionId": self.session_id})
         except (AcpError, ConnectionError, BrokenPipeError):
+            pass
+
+    async def cancel_and_wait(self, timeout: float = 5.0) -> None:
+        """Cancel the running turn and wait until its prompt task finishes."""
+        task = self._prompt_task
+        await self.cancel()
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
             pass
 
     async def new_session(self, cwd: str) -> None:
@@ -1044,6 +1061,8 @@ class AcpBridge:
             self.details["cwd"] = result["cwd"]
         if isinstance(result.get("gitBranch"), str):
             self.details["gitBranch"] = result["gitBranch"]
+        if isinstance(result.get("voiceAutoSubmit"), bool):
+            self.details["voiceAutoSubmit"] = result["voiceAutoSubmit"]
         if isinstance(result.get("subagents"), list):
             for item in result["subagents"]:
                 child_id = item.get("sessionId")
@@ -2523,7 +2542,7 @@ class DesktopServer:
             return self._json(400, {"ok": False, "error": "text is required"})
         try:
             bridge = self.sessions.get_mutation(data.get("bridgeId"))
-            steered = await bridge.prompt(text)
+            steered = await bridge.prompt(text, interrupt=bool(data.get("interrupt", False)))
         except BridgeError as err:
             return self._json(err.status, {"ok": False, "error": str(err)})
 

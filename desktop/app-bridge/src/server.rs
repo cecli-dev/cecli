@@ -18,12 +18,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::observe::Observation;
 use crate::protocol::{
-    error_kind, ActionRequest, ActionResult, Bounds, BridgeFile, ElementRef, Envelope, ErrorInfo,
-    FindRequest, Health, LaunchRequest, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    error_kind, ActionArgs, ActionRequest, ActionResult, Bounds, BridgeFile, ControlLeaseRequest,
+    ControlLeaseResponse, ElementRef, Envelope, ErrorInfo, FindRequest, Health, LaunchRequest,
+    ScreenActionRequest, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::{default_backend, state_for, Backend};
 
@@ -39,6 +42,8 @@ const DOCTOR_PATH: &str = "/api/app/doctor";
 const SHUTDOWN_PATH: &str = "/api/app/shutdown";
 const BATCH_PATH: &str = "/api/app/batch";
 const HELP_PATH: &str = "/api/app/help";
+const CONTROL_LEASE_PATH: &str = "/api/app/control/lease";
+const SCREEN_ACTION_PATH: &str = "/api/app/screen/action";
 
 /// Maximum accepted request body.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -50,6 +55,8 @@ const MAX_BATCH_OPS: usize = 512;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Default per-call backend timeout.
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Default lifetime of an exclusive whole-screen control lease.
+const DEFAULT_LEASE_TTL_MS: u64 = 60_000;
 /// Budget for the health probe that tags every response.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a sampled health value is reused instead of re-probing.
@@ -108,6 +115,7 @@ pub fn serve(backend: Arc<dyn Backend>, shutdown: Arc<AtomicBool>) -> io::Result
         token,
         queue: Arc::new(CallGate::new()),
         observation: Mutex::new(Observation::default()),
+        lease: Arc::new(Mutex::new(ControlLeaseManager::default())),
         screenshot_cache: Mutex::new(ScreenshotCache::default()),
         health_cache: Mutex::new(None),
         timeout: backend_timeout(),
@@ -310,11 +318,178 @@ struct ServerState {
     token: String,
     queue: Arc<CallGate>,
     observation: Mutex<Observation>,
+    lease: Arc<Mutex<ControlLeaseManager>>,
     screenshot_cache: Mutex<ScreenshotCache>,
     health_cache: Mutex<Option<(Instant, Health)>>,
     timeout: Duration,
     shutdown: Arc<AtomicBool>,
     port: u16,
+}
+
+/// In-process mockup of an exclusive whole-screen control lease.
+///
+/// Only one caller may hold the lease at a time; expiry clears it lazily on
+/// access. A production build will back this with an OS-level input lock so
+/// other processes cannot inject input while a task controls the screen.
+#[derive(Debug, Default)]
+struct ControlLeaseManager {
+    lease: Option<ActiveControlLease>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveControlLease {
+    lease_id: String,
+    owner: Option<String>,
+    task_id: Option<String>,
+    ttl: Duration,
+    expires_at: Instant,
+}
+
+impl ControlLeaseManager {
+    fn acquire(
+        &mut self,
+        request: &ControlLeaseRequest,
+    ) -> Result<ControlLeaseResponse, ErrorInfo> {
+        let now = Instant::now();
+        self.clear_if_expired(now);
+
+        if let Some(active) = &self.lease {
+            let remaining = active.remaining_ms(now);
+            let holder = active
+                .owner
+                .as_deref()
+                .or(active.task_id.as_deref())
+                .unwrap_or("another caller");
+            return Err(ErrorInfo::new(
+                error_kind::CONTROL_BUSY,
+                format!("control lease is held by {holder} for another {remaining} ms"),
+            ));
+        }
+
+        let lease_id = generate_lease_id()?;
+        let ttl = lease_ttl(request.ttl_ms, default_lease_ttl());
+        let active = ActiveControlLease {
+            lease_id,
+            owner: request.owner.clone(),
+            task_id: request.task_id.clone(),
+            ttl,
+            expires_at: now + ttl,
+        };
+        let response = active.response(now);
+        self.lease = Some(active);
+
+        Ok(response)
+    }
+
+    fn renew(&mut self, request: &ControlLeaseRequest) -> Result<ControlLeaseResponse, ErrorInfo> {
+        let now = Instant::now();
+        self.clear_if_expired(now);
+
+        let requested = lease_id_from(request)?;
+        let Some(active) = self.lease.as_mut() else {
+            return Err(lease_required("no active control lease to renew"));
+        };
+
+        if active.lease_id != requested {
+            return Err(lease_required(
+                "lease_id does not match the active control lease",
+            ));
+        }
+
+        let ttl = lease_ttl(request.ttl_ms, active.ttl);
+        active.ttl = ttl;
+        active.expires_at = now + ttl;
+
+        if request.owner.is_some() {
+            active.owner = request.owner.clone();
+        }
+
+        if request.task_id.is_some() {
+            active.task_id = request.task_id.clone();
+        }
+
+        Ok(active.response(now))
+    }
+
+    fn release(
+        &mut self,
+        request: &ControlLeaseRequest,
+    ) -> Result<ControlLeaseResponse, ErrorInfo> {
+        let now = Instant::now();
+        let requested = lease_id_from(request)?;
+
+        match self.lease.as_ref() {
+            Some(active) if active.lease_id == requested => {
+                self.lease = None;
+            }
+            Some(active) if active.expires_at <= now => {
+                self.lease = None;
+                return Err(lease_required("no active control lease to release"));
+            }
+            _ => {
+                return Err(lease_required(
+                    "lease_id does not match the active control lease",
+                ));
+            }
+        }
+
+        Ok(ControlLeaseResponse::default())
+    }
+
+    fn status(&mut self) -> ControlLeaseResponse {
+        let now = Instant::now();
+        self.clear_if_expired(now);
+
+        self.lease
+            .as_ref()
+            .map(|active| active.response(now))
+            .unwrap_or_default()
+    }
+
+    fn validate(&mut self, lease_id: Option<&str>) -> Result<(), ErrorInfo> {
+        let now = Instant::now();
+        self.clear_if_expired(now);
+
+        let Some(requested) = lease_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Err(lease_required(
+                "screen_action requires a lease_id from /api/app/control/lease",
+            ));
+        };
+
+        match self.lease.as_ref() {
+            Some(active) if active.lease_id == requested => Ok(()),
+            _ => Err(lease_required(
+                "control lease is missing, expired, or held by another caller",
+            )),
+        }
+    }
+
+    fn clear_if_expired(&mut self, now: Instant) {
+        if let Some(active) = &self.lease {
+            if active.expires_at <= now {
+                self.lease = None;
+            }
+        }
+    }
+}
+
+impl ActiveControlLease {
+    fn remaining_ms(&self, now: Instant) -> u64 {
+        self.expires_at
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64
+    }
+
+    fn response(&self, now: Instant) -> ControlLeaseResponse {
+        ControlLeaseResponse {
+            active: true,
+            lease_id: Some(self.lease_id.clone()),
+            owner: self.owner.clone(),
+            task_id: self.task_id.clone(),
+            expires_in_ms: Some(self.remaining_ms(now)),
+        }
+    }
 }
 
 enum CallResult<T> {
@@ -399,6 +574,8 @@ impl ServerState {
                     "doctor" => self.doctor_response(),
                     "snapshot" => self.snapshot_response(&bytes),
                     "action" => self.action_response(&bytes),
+                    "control_lease" => self.control_lease_response(&bytes),
+                    "screen_action" => self.screen_action_response(&bytes),
                     "find" => self.find_response(&bytes),
                     "screenshot" => self.screenshot_response(&bytes),
                     "launch" => self.launch_response(&bytes),
@@ -624,6 +801,127 @@ impl ServerState {
         }
     }
 
+    fn control_lease_response(&self, body: &[u8]) -> Response {
+        let request: ControlLeaseRequest = match decode_json(body) {
+            Ok(request) => request,
+            Err(message) => return bad_request("control_lease", message),
+        };
+
+        let op = request.op.trim().to_ascii_lowercase();
+        let result = {
+            let mut lease = lock_unpoisoned(&self.lease);
+            match op.as_str() {
+                "acquire" => lease.acquire(&request),
+                "renew" => lease.renew(&request),
+                "release" => lease.release(&request),
+                "status" => Ok(lease.status()),
+                other => {
+                    return bad_request(
+                        "control_lease",
+                        format!(
+                            "unknown lease op '{other}'; use acquire, renew, release, or status"
+                        ),
+                    )
+                }
+            }
+        };
+
+        match result {
+            Ok(response) => Response::json(
+                200,
+                Envelope::ok("control_lease", json!(response), self.live_health()),
+            ),
+            Err(error) => Response::json(
+                200,
+                Envelope::fail("control_lease", error, self.live_health()),
+            ),
+        }
+    }
+
+    fn screen_action_response(&self, body: &[u8]) -> Response {
+        let request: ScreenActionRequest = match decode_json(body) {
+            Ok(request) => request,
+            Err(message) => return bad_request("screen_action", message),
+        };
+
+        if let Err(error) = lock_unpoisoned(&self.lease).validate(request.lease_id.as_deref()) {
+            return Response::json(
+                200,
+                Envelope::fail("screen_action", error, self.live_health()),
+            );
+        }
+
+        let action = request.action.clone();
+        let mut args = ActionArgs {
+            point: request.point,
+            to_point: request.to_point,
+            button: request.button,
+            count: request.count,
+            duration_ms: request.duration_ms,
+            direction: request.direction,
+            amount: request.amount,
+            text: request.text,
+            keys: request.keys,
+            chord: request.chord,
+            chords: request.chords,
+            ..Default::default()
+        };
+
+        if action.eq_ignore_ascii_case("keys") {
+            match crate::keys::resolve_keys_spec(&args) {
+                Ok(Some(keys)) => args.keys = Some(keys),
+                Ok(None) => {}
+                Err(error) => {
+                    return Response::json(
+                        200,
+                        Envelope::fail("screen_action", error, self.live_health()),
+                    )
+                }
+            }
+        }
+
+        let action_request = ActionRequest {
+            window: String::new(),
+            action: action.clone(),
+            target: None,
+            args,
+        };
+        let backend = Arc::clone(&self.backend);
+        let lease = Arc::clone(&self.lease);
+        let lease_id = request.lease_id.clone();
+        let call = self.call_serialized(move || {
+            lock_unpoisoned(&lease).validate(lease_id.as_deref())?;
+            backend.screen_action(&action_request)
+        });
+
+        match call {
+            CallResult::Done(result) => {
+                lock_unpoisoned(&self.screenshot_cache).clear();
+                Response::json(
+                    200,
+                    Envelope::ok("screen_action", json!(result), self.live_health()),
+                )
+            }
+            CallResult::TimedOut => {
+                lock_unpoisoned(&self.screenshot_cache).clear();
+                let result = ActionResult::uncertain(
+                    action,
+                    format!(
+                        "no response within {} ms; observe before retrying",
+                        self.timeout.as_millis()
+                    ),
+                );
+                Response::json(
+                    200,
+                    Envelope::ok("screen_action", json!(result), self.live_health()),
+                )
+            }
+            CallResult::Failed(error) => Response::json(
+                200,
+                Envelope::fail("screen_action", error, Health::Degraded),
+            ),
+        }
+    }
     fn screenshot_response(&self, body: &[u8]) -> Response {
         let request: ScreenshotRequest = match decode_json(body) {
             Ok(request) => request,
@@ -647,6 +945,14 @@ impl ServerState {
         let mut request = request;
         let mut variant = "full".to_string();
         let mut crop = None;
+        let include_metadata = request.include_metadata;
+        let want_jpeg = request
+            .format
+            .as_deref()
+            .is_some_and(|fmt| fmt.eq_ignore_ascii_case("jpeg") || fmt.eq_ignore_ascii_case("jpg"));
+        let max_side = request.max_side;
+        let jpeg_quality = request.quality.unwrap_or(85);
+        let crop_rect = request.crop;
 
         if request.full_screen {
             request.window.clear();
@@ -672,7 +978,11 @@ impl ServerState {
             }
         }
 
-        let key = self.screenshot_key(&request.window, &variant);
+        let key = if include_metadata || want_jpeg || crop_rect.is_some() {
+            None
+        } else {
+            self.screenshot_key(&request.window, &variant)
+        };
 
         if let Some((window, bounds)) = key.as_ref() {
             if let Some((bytes, burst)) =
@@ -687,8 +997,63 @@ impl ServerState {
         let backend = Arc::clone(&self.backend);
         let capture = request.clone();
 
-        match self.call_serialized(move || backend.screenshot(&capture)) {
-            CallResult::Done(bytes) => {
+        match self.call_serialized(move || {
+            if want_jpeg && crop.is_none() {
+                let mut crop_meta: Option<(u32, u32, i32, i32)> = None;
+                let bytes = match (backend.screenshot_rgba(&capture), crop_rect) {
+                    (Some(Ok((width, height, rgba))), Some(rect)) => {
+                        let (cw, ch, cl, ct, cropped) =
+                            crate::image::crop_rgba(width, height, &rgba, rect)?;
+                        crop_meta = Some((cw, ch, cl, ct));
+                        crate::image::encode_jpeg_from_rgba(cw, ch, &cropped, max_side, jpeg_quality)?
+                    }
+                    (Some(Ok((width, height, rgba))), None) => {
+                        crate::image::encode_jpeg_from_rgba(width, height, &rgba, max_side, jpeg_quality)?
+                    }
+                    (Some(Err(error)), _) => return Err(error),
+                    (None, Some(rect)) => {
+                        let png_bytes = backend.screenshot(&capture)?;
+                        let (cw, ch, cl, ct, jpeg) = crate::image::crop_and_encode_png_to_jpeg(
+                            &png_bytes,
+                            rect,
+                            max_side,
+                            jpeg_quality,
+                        )?;
+                        crop_meta = Some((cw, ch, cl, ct));
+                        jpeg
+                    }
+                    (None, None) => {
+                        let png_bytes = backend.screenshot(&capture)?;
+                        crate::image::transcode_png_to_jpeg(&png_bytes, max_side, jpeg_quality)?
+                    }
+                };
+                let metadata = if include_metadata {
+                    let mut meta = backend.screenshot_metadata(&capture)?;
+
+                    if let Some((cw, ch, cl, ct)) = crop_meta {
+                        meta.origin_x += cl;
+                        meta.origin_y += ct;
+                        meta.width = cw;
+                        meta.height = ch;
+                        meta.scale = 1.0;
+                    }
+
+                    Some(meta)
+                } else {
+                    None
+                };
+                return Ok((bytes, metadata));
+            }
+
+            let bytes = backend.screenshot(&capture)?;
+            let metadata = if include_metadata {
+                Some(backend.screenshot_metadata(&capture)?)
+            } else {
+                None
+            };
+            Ok((bytes, metadata))
+        }) {
+            CallResult::Done((bytes, metadata)) => {
                 let bytes = match crop {
                     Some((window_bounds, element_bounds)) => {
                         match crate::image::crop_png_to_bounds(
@@ -707,6 +1072,47 @@ impl ServerState {
                     }
                     None => bytes,
                 };
+
+                if want_jpeg {
+                    let jpeg_bytes = if crop.is_some() {
+                        match crate::image::transcode_png_to_jpeg(&bytes, max_side, jpeg_quality) {
+                            Ok(encoded) => encoded,
+                            Err(error) => {
+                                return Response::json(
+                                    200,
+                                    Envelope::fail("screenshot", error, Health::Degraded),
+                                )
+                            }
+                        }
+                    } else {
+                        bytes
+                    };
+                    let mut headers = Vec::new();
+
+                    if let Some(meta) = metadata {
+                        headers.push(("X-Screen-Width".to_string(), meta.width.to_string()));
+                        headers.push(("X-Screen-Height".to_string(), meta.height.to_string()));
+                        headers.push(("X-Screen-Origin-X".to_string(), meta.origin_x.to_string()));
+                        headers.push(("X-Screen-Origin-Y".to_string(), meta.origin_y.to_string()));
+                        headers.push(("X-Screen-Scale".to_string(), meta.scale.to_string()));
+                    }
+
+                    return Response::jpeg(jpeg_bytes, headers);
+                }
+
+                if let Some(metadata) = metadata {
+                    return Response::json(
+                        200,
+                        Envelope::ok(
+                            "screenshot",
+                            json!({
+                                "png_base64": STANDARD.encode(&bytes),
+                                "metadata": metadata,
+                            }),
+                            self.live_health(),
+                        ),
+                    );
+                }
 
                 if let Some((window, bounds)) = key {
                     lock_unpoisoned(&self.screenshot_cache).store(&window, bounds, bytes.clone());
@@ -1113,6 +1519,10 @@ enum Response {
         bytes: Vec<u8>,
         headers: Vec<(String, String)>,
     },
+    Jpeg {
+        bytes: Vec<u8>,
+        headers: Vec<(String, String)>,
+    },
 }
 
 impl Response {
@@ -1138,6 +1548,10 @@ impl Response {
         }
     }
 
+    fn jpeg(bytes: Vec<u8>, headers: Vec<(String, String)>) -> Self {
+        Self::Jpeg { bytes, headers }
+    }
+
     /// Collapse the response into a JSON value for batch results.
     fn into_value(self) -> Value {
         match self {
@@ -1152,6 +1566,23 @@ impl Response {
                 }
 
                 value
+            }
+            Self::Jpeg { bytes, headers } => {
+                let notes: Vec<String> = headers
+                    .iter()
+                    .filter(|(name, _)| name == NOTES_HEADER)
+                    .flat_map(|(_, value)| value.split('\n'))
+                    .map(|note| note.trim().to_string())
+                    .filter(|note| !note.is_empty())
+                    .collect();
+
+                json!({
+                    "ok": true,
+                    "action": "screenshot",
+                    "data": {"format": "jpeg", "bytes": bytes.len()},
+                    "error": null,
+                    "notes": notes,
+                })
             }
             Self::Png { bytes, headers } => {
                 let notes: Vec<String> = headers
@@ -1284,6 +1715,8 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
         ("GET", DIALOGS_PATH) => state.dialogs_response(),
         ("POST", SNAPSHOT_PATH) => state.snapshot_response(&request.body),
         ("POST", ACTION_PATH) => state.action_response(&request.body),
+        ("POST", CONTROL_LEASE_PATH) => state.control_lease_response(&request.body),
+        ("POST", SCREEN_ACTION_PATH) => state.screen_action_response(&request.body),
         ("POST", FIND_PATH) => state.find_response(&request.body),
         ("POST", SCREENSHOT_PATH) => state.screenshot_response(&request.body),
         ("POST", LAUNCH_PATH) => state.launch_response(&request.body),
@@ -1321,6 +1754,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
         }
         Response::Png { bytes, headers } => {
             let _ = write_response(&mut stream, 200, "image/png", &bytes, &headers);
+        }
+        Response::Jpeg { bytes, headers } => {
+            let _ = write_response(&mut stream, 200, "image/jpeg", &bytes, &headers);
         }
     }
 }
@@ -1487,6 +1923,8 @@ fn action_for_path(path: &str) -> &'static str {
         DIALOGS_PATH => "dialogs",
         SNAPSHOT_PATH => "snapshot",
         ACTION_PATH => "action",
+        CONTROL_LEASE_PATH => "control_lease",
+        SCREEN_ACTION_PATH => "screen_action",
         FIND_PATH => "find",
         SCREENSHOT_PATH => "screenshot",
         LAUNCH_PATH => "launch",
@@ -1501,7 +1939,7 @@ fn allowed_method(path: &str) -> Option<&'static str> {
     match path {
         STATE_PATH | WINDOWS_PATH | DIALOGS_PATH | DOCTOR_PATH | HELP_PATH => Some("GET"),
         SNAPSHOT_PATH | ACTION_PATH | SCREENSHOT_PATH | SHUTDOWN_PATH | LAUNCH_PATH => Some("POST"),
-        FIND_PATH => Some("POST"),
+        CONTROL_LEASE_PATH | SCREEN_ACTION_PATH | FIND_PATH => Some("POST"),
         _ => None,
     }
 }
@@ -1552,6 +1990,37 @@ fn generate_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| io::Error::other(format!("could not generate bridge token: {error}")))?;
+    Ok(hex::encode(bytes))
+}
+
+fn default_lease_ttl() -> Duration {
+    Duration::from_millis(DEFAULT_LEASE_TTL_MS)
+}
+
+fn lease_ttl(ttl_ms: Option<u64>, fallback: Duration) -> Duration {
+    ttl_ms
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(fallback)
+}
+
+fn lease_id_from(request: &ControlLeaseRequest) -> Result<&str, ErrorInfo> {
+    request
+        .lease_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| lease_required("lease_id is required for this operation"))
+}
+
+fn lease_required(message: impl Into<String>) -> ErrorInfo {
+    ErrorInfo::new(error_kind::CONTROL_LEASE_REQUIRED, message)
+}
+
+fn generate_lease_id() -> Result<String, ErrorInfo> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| ErrorInfo::backend(format!("could not generate lease id: {error}")))?;
     Ok(hex::encode(bytes))
 }
 
@@ -2140,6 +2609,10 @@ impl ScreenshotCache {
             bytes,
             captured: Instant::now(),
         });
+    }
+
+    fn clear(&mut self) {
+        self.entry = None;
     }
 
     fn bump(&mut self, window: &str) -> u32 {
@@ -3483,6 +3956,43 @@ mod tests {
     }
 
     #[test]
+    fn full_screen_screenshots_include_metadata_when_requested() {
+        let _env = BridgeEnv::new("full-screen-metadata");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+
+        let (status, head, body) = server.send(
+            "POST",
+            SCREENSHOT_PATH,
+            Some(&token),
+            Some("{\"full_screen\":true,\"include_metadata\":true}"),
+        );
+        assert_eq!(status, 200);
+        assert!(head.contains("Content-Type: application/json"));
+        let envelope = decode(&body);
+        let data = envelope.data;
+        assert!(!data.is_null());
+        assert!(!data["png_base64"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(data["metadata"]["origin_x"], 0);
+        assert_eq!(data["metadata"]["origin_y"], 0);
+        assert_eq!(data["metadata"]["scale"], 1.0);
+    }
+
+    #[test]
+    fn full_screen_screenshots_bypass_the_cache_when_metadata_is_requested() {
+        let _env = BridgeEnv::new("full-screen-metadata-cache");
+        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
+        let token = server.token().to_string();
+        let body = Some("{\"full_screen\":true,\"include_metadata\":true}");
+
+        for _ in 0..2 {
+            let (status, _, body) = server.send("POST", SCREENSHOT_PATH, Some(&token), body);
+            assert_eq!(status, 200);
+            assert!(!decode(&body).data.is_null());
+        }
+    }
+
+    #[test]
     fn element_screenshots_are_cropped_to_the_element_bounds() {
         let _env = BridgeEnv::new("element-shot");
         let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
@@ -3517,6 +4027,271 @@ mod tests {
             decode(&body).error.expect("error").kind,
             error_kind::INVALID_REQUEST
         );
+    }
+
+    #[test]
+    fn control_lease_manager_acquires_renews_releases_and_expires() {
+        let mut manager = ControlLeaseManager::default();
+        assert!(!manager.status().active);
+
+        let acquired = manager
+            .acquire(&ControlLeaseRequest {
+                op: "acquire".to_string(),
+                owner: Some("alice".to_string()),
+                task_id: Some("task-1".to_string()),
+                ttl_ms: Some(5_000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(acquired.active);
+        let lease_id = acquired.lease_id.clone().expect("lease id");
+        assert_eq!(lease_id.len(), 32);
+        assert_eq!(acquired.owner.as_deref(), Some("alice"));
+        assert_eq!(acquired.task_id.as_deref(), Some("task-1"));
+        assert!(acquired.expires_in_ms.unwrap() > 0);
+
+        let busy = manager
+            .acquire(&ControlLeaseRequest {
+                op: "acquire".to_string(),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(busy.kind, error_kind::CONTROL_BUSY);
+
+        let wrong = manager
+            .renew(&ControlLeaseRequest {
+                op: "renew".to_string(),
+                lease_id: Some("wrong".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(wrong.kind, error_kind::CONTROL_LEASE_REQUIRED);
+
+        let renewed = manager
+            .renew(&ControlLeaseRequest {
+                op: "renew".to_string(),
+                lease_id: Some(lease_id.clone()),
+                ttl_ms: Some(10_000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(renewed.active);
+        assert!(renewed.expires_in_ms.unwrap() > 5_000);
+
+        manager.validate(Some(&lease_id)).unwrap();
+        assert_eq!(
+            manager.validate(None).unwrap_err().kind,
+            error_kind::CONTROL_LEASE_REQUIRED
+        );
+
+        let released = manager
+            .release(&ControlLeaseRequest {
+                op: "release".to_string(),
+                lease_id: Some(lease_id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!released.active);
+        assert!(released.lease_id.is_none());
+        assert!(!manager.status().active);
+        assert_eq!(
+            manager.validate(Some(&lease_id)).unwrap_err().kind,
+            error_kind::CONTROL_LEASE_REQUIRED
+        );
+
+        let expiring = manager
+            .acquire(&ControlLeaseRequest {
+                op: "acquire".to_string(),
+                ttl_ms: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(expiring.active);
+        thread::sleep(Duration::from_millis(10));
+
+        let status = manager.status();
+        assert!(!status.active);
+        assert!(status.lease_id.is_none());
+        assert_eq!(
+            manager
+                .validate(expiring.lease_id.as_deref())
+                .unwrap_err()
+                .kind,
+            error_kind::CONTROL_LEASE_REQUIRED
+        );
+
+        let default_ttl = manager
+            .acquire(&ControlLeaseRequest {
+                op: "acquire".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        let default_remaining = default_ttl.expires_in_ms.expect("remaining");
+        assert!(default_remaining > 55_000 && default_remaining <= 60_000);
+    }
+
+    #[test]
+    fn control_lease_gates_whole_screen_actions_against_the_fake() {
+        let _env = BridgeEnv::new("control-lease");
+        let backend = Arc::new(crate::backend::fake::FakeBackend::ready());
+        let server = TestServer::start(Arc::clone(&backend) as Arc<dyn Backend>);
+        let token = server.token().to_string();
+
+        let unleased = json!({"action":"click","point":{"x":10,"y":20}}).to_string();
+        let (status, _, body) =
+            server.send("POST", SCREEN_ACTION_PATH, Some(&token), Some(&unleased));
+        assert_eq!(status, 200);
+        let envelope = decode(&body);
+        assert!(!envelope.ok);
+        assert_eq!(
+            envelope.error.expect("error").kind,
+            error_kind::CONTROL_LEASE_REQUIRED
+        );
+
+        let acquire = json!({
+            "op":"acquire",
+            "owner":"python",
+            "task_id":"task-1",
+            "ttl_ms":5000
+        })
+        .to_string();
+        let (status, _, body) =
+            server.send("POST", CONTROL_LEASE_PATH, Some(&token), Some(&acquire));
+        assert_eq!(status, 200);
+        let envelope = decode(&body);
+        assert!(envelope.ok);
+        assert_eq!(envelope.action, "control_lease");
+        assert_eq!(envelope.data["active"], true);
+        assert_eq!(envelope.data["owner"], "python");
+        assert_eq!(envelope.data["task_id"], "task-1");
+        let lease_id = envelope.data["lease_id"]
+            .as_str()
+            .expect("lease_id")
+            .to_string();
+        assert_eq!(lease_id.len(), 32);
+        assert!(envelope.data["expires_in_ms"].as_u64().unwrap() > 0);
+
+        let status_body = json!({"op":"status"}).to_string();
+        let (_, _, body) =
+            server.send("POST", CONTROL_LEASE_PATH, Some(&token), Some(&status_body));
+        let status_envelope = decode(&body);
+        assert!(status_envelope.ok);
+        assert_eq!(status_envelope.data["active"], true);
+        assert_eq!(status_envelope.data["lease_id"], lease_id.as_str());
+
+        let second_acquire = json!({"op":"acquire"}).to_string();
+        let (_, _, body) = server.send(
+            "POST",
+            CONTROL_LEASE_PATH,
+            Some(&token),
+            Some(&second_acquire),
+        );
+        let busy = decode(&body);
+        assert!(!busy.ok);
+        assert_eq!(busy.error.expect("error").kind, error_kind::CONTROL_BUSY);
+
+        let renew_body = json!({"op":"renew","lease_id":lease_id,"ttl_ms":6000}).to_string();
+        let (_, _, body) = server.send("POST", CONTROL_LEASE_PATH, Some(&token), Some(&renew_body));
+        let renewed = decode(&body);
+        assert!(renewed.ok);
+        assert_eq!(renewed.data["active"], true);
+        assert!(renewed.data["expires_in_ms"].as_u64().unwrap() > 5_000);
+
+        let actions = vec![
+            json!({"action":"click","point":{"x":10,"y":20},"lease_id":lease_id}),
+            json!({
+                "action":"drag",
+                "point":{"x":1,"y":2},
+                "to_point":{"x":3,"y":4},
+                "lease_id":lease_id
+            }),
+            json!({
+                "action":"scroll",
+                "direction":"up",
+                "amount":5,
+                "point":{"x":7,"y":8},
+                "lease_id":lease_id
+            }),
+            json!({"action":"keys","chord":"Ctrl+S","lease_id":lease_id}),
+            json!({"action":"type_text","text":"hello","lease_id":lease_id}),
+        ];
+        for action in actions {
+            let payload = action.to_string();
+            let (status, _, body) =
+                server.send("POST", SCREEN_ACTION_PATH, Some(&token), Some(&payload));
+            assert_eq!(status, 200);
+            let envelope = decode(&body);
+            assert!(envelope.ok, "screen action failed: {:?}", envelope.error);
+            assert_eq!(envelope.action, "screen_action");
+            assert_eq!(envelope.data["delivered"], true);
+            assert_eq!(envelope.data["verified"], false);
+        }
+
+        {
+            let state = backend.state();
+            assert_eq!(
+                state.screen_actions,
+                vec!["click", "drag", "scroll", "keys", "type_text"]
+            );
+            assert_eq!(
+                state.screen_point.map(|point| (point.x, point.y)),
+                Some((7, 8))
+            );
+            assert_eq!(state.screen_drags.len(), 1);
+            assert_eq!(
+                (
+                    state.screen_drags[0].0.x,
+                    state.screen_drags[0].0.y,
+                    state.screen_drags[0].1.x,
+                    state.screen_drags[0].1.y
+                ),
+                (1, 2, 3, 4)
+            );
+            assert_eq!(
+                state
+                    .scrolls
+                    .last()
+                    .map(|(direction, amount)| (direction.as_str(), *amount)),
+                Some(("up", 5))
+            );
+            assert_eq!(state.last_keys.as_deref(), Some("^s"));
+            assert_eq!(state.screen_text.as_deref(), Some("hello"));
+        }
+
+        let release_body = json!({"op":"release","lease_id":lease_id}).to_string();
+        let (_, _, body) = server.send(
+            "POST",
+            CONTROL_LEASE_PATH,
+            Some(&token),
+            Some(&release_body),
+        );
+        let released = decode(&body);
+        assert!(released.ok);
+        assert_eq!(released.data["active"], false);
+        assert!(released.data.get("lease_id").is_none());
+
+        let after_release = json!({
+            "action":"click",
+            "point":{"x":10,"y":20},
+            "lease_id":lease_id
+        })
+        .to_string();
+        let (_, _, body) = server.send(
+            "POST",
+            SCREEN_ACTION_PATH,
+            Some(&token),
+            Some(&after_release),
+        );
+        let rejected = decode(&body);
+        assert!(!rejected.ok);
+        assert_eq!(
+            rejected.error.expect("error").kind,
+            error_kind::CONTROL_LEASE_REQUIRED
+        );
+
+        let (_, _, body) =
+            server.send("POST", CONTROL_LEASE_PATH, Some(&token), Some(&status_body));
+        assert!(!decode(&body).data["active"].as_bool().unwrap());
     }
 
     fn png_size(bytes: &[u8]) -> (u32, u32) {

@@ -671,6 +671,184 @@ def parse_concatenated_json(s: str) -> list:
     return objs
 
 
+class IncrementalJsonExtractor:
+    """Incrementally extract complete JSON objects from streamed text using raw_decode."""
+
+    def __init__(self, normalizer=None) -> None:
+        self._decoder = json.JSONDecoder()
+        self._normalizer = normalizer
+        self._buffer = ""
+        self.raw_text = ""
+        self.last_object_end = 0
+
+    @property
+    def committed_text(self) -> str:
+        """Return raw text up through the end of the last emitted JSON object."""
+
+        if self.last_object_end <= 0:
+            return ""
+
+        return self.raw_text[: self.last_object_end].strip()
+
+    def reset(self) -> None:
+        """Clear accumulated raw text and partial JSON buffer."""
+
+        self._buffer = ""
+        self.raw_text = ""
+        self.last_object_end = 0
+
+    def feed(self, chunk: str) -> list:
+        """Consume a text chunk and return any newly completed JSON objects."""
+
+        if not chunk:
+            return []
+
+        self.raw_text += chunk
+        self._buffer += chunk
+        emitted = []
+
+        return self._drain(allow_unclosed_array=True)
+
+    def flush(self) -> list:
+        """Drop any unclosed leading ``[`` and recover complete inner objects."""
+
+        if not self._buffer:
+            return []
+
+        return self._drain(allow_unclosed_array=False)
+
+    def _drain(self, *, allow_unclosed_array: bool) -> list:
+        emitted = []
+
+        while True:
+            obj_start = self._buffer.find("{")
+            arr_start = self._buffer.find("[")
+
+            if arr_start >= 0 and (obj_start < 0 or arr_start < obj_start):
+                if arr_start > 0:
+                    self._buffer = self._buffer[arr_start:]
+
+                after_bracket = self._buffer[1:].lstrip()
+
+                if not after_bracket:
+                    if allow_unclosed_array:
+                        break
+
+                    self._buffer = ""
+                    break
+
+                if not after_bracket.startswith("{"):
+                    self._buffer = self._buffer[1:]
+                    continue
+
+                end = _find_balanced_json_end(self._buffer, "[", "]")
+
+                if end < 0:
+                    if allow_unclosed_array:
+                        break
+
+                    self._buffer = self._buffer[1:]
+                    continue
+
+                candidate = self._buffer[: end + 1]
+                rest = self._buffer[end + 1 :]
+
+                try:
+                    parsed, _decoded_end = self._decoder.raw_decode(candidate, 0)
+                except json.JSONDecodeError:
+                    self._buffer = candidate[1:] + rest
+                    continue
+
+                if not isinstance(parsed, list) or not parsed:
+                    self._buffer = candidate[1:] + rest
+                    continue
+
+                if self._normalizer is not None:
+                    raw_target = parsed[0] if len(parsed) == 1 else {"actions": parsed}
+                    normalized = self._normalizer(raw_target)
+
+                    if normalized is None:
+                        self._buffer = candidate[1:] + rest
+                        continue
+
+                    parsed = normalized
+
+                self._buffer = rest
+                self.last_object_end = len(self.raw_text) - len(self._buffer)
+                emitted.append(parsed)
+                continue
+
+            if obj_start < 0:
+                self._buffer = ""
+                break
+
+            if obj_start > 0:
+                self._buffer = self._buffer[obj_start:]
+
+            end = _find_json_object_end(self._buffer)
+
+            if end < 0:
+                break
+
+            candidate = self._buffer[: end + 1]
+            self._buffer = self._buffer[end + 1 :]
+
+            try:
+                parsed, _decoded_end = self._decoder.raw_decode(candidate, 0)
+            except json.JSONDecodeError:
+                # Discard only the opening brace so a later valid object survives.
+                self._buffer = candidate[1:] + self._buffer
+                continue
+
+            if self._normalizer is not None:
+                parsed = self._normalizer(parsed)
+
+                if parsed is None:
+                    continue
+
+            self.last_object_end = len(self.raw_text) - len(self._buffer)
+            emitted.append(parsed)
+
+        return emitted
+
+
+def _find_json_object_end(text: str) -> int:
+    """Return index of the matching closing brace for ``text[0] == '{'``, or -1."""
+
+    return _find_balanced_json_end(text, "{", "}")
+
+
+def _find_balanced_json_end(text: str, open_ch: str, close_ch: str) -> int:
+    """Return index of the matching ``close_ch`` for ``text[0] == open_ch``, or -1."""
+
+    depth = 0
+    in_string = False
+    escape = False
+
+    for index, ch in enumerate(text):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+
+            continue
+
+        if ch == '"':
+            in_string = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+
+            if depth == 0:
+                return index
+
+    return -1
+
+
 def copy_tool_call(tool_call):
     """
     Copies a tool call whether it's a Pydantic model, SimpleNamespace, or dict.

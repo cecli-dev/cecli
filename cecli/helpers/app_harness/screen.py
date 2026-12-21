@@ -1,0 +1,343 @@
+"""Whole-screen, windowless computer-control helper over the app-harness bridge.
+
+``Screen`` drives the desktop in physical screen pixels through the bridge's
+serialized control lease and screen action endpoints.  It never needs a window
+ID or window activation; callers observe the full screen and act on coordinates.
+"""
+
+from __future__ import annotations
+
+import struct
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, Callable
+
+from cecli.helpers.computer_use.types import Point, ScreenFrame
+
+from . import clipboard
+from .client import AppHarnessError
+from .models import ActionResult
+
+
+class Screen:
+    """Windowless whole-screen control backed by an :class:`AppClient`."""
+
+    def __init__(
+        self,
+        client: Any,
+        record: Callable[[ActionResult], Any] | None = None,
+    ) -> None:
+        """Store the client and optional action-result recorder."""
+
+        self.client = client
+        self._record = record
+        self.lease_id: str | None = None
+        self.lease: dict[str, Any] = {}
+
+    def acquire(
+        self,
+        owner: str = "agent",
+        task_id: str | None = None,
+        ttl_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Acquire the exclusive desktop control lease and remember its id."""
+
+        data = self.client.control_lease(
+            "acquire",
+            owner=owner,
+            task_id=task_id,
+            ttl_ms=ttl_ms,
+        )
+
+        if not isinstance(data, dict) or not data.get("active") or not data.get("lease_id"):
+            raise AppHarnessError("lease_denied", "the bridge did not grant a control lease")
+
+        self.lease = data
+        self.lease_id = str(data["lease_id"])
+        return data
+
+    def renew(self, lease_id: str | None = None) -> dict[str, Any]:
+        """Renew an active control lease and update the stored metadata."""
+
+        resolved = lease_id or self._require_lease_id()
+        data = self.client.control_lease("renew", lease_id=resolved)
+
+        if not isinstance(data, dict):
+            data = {}
+
+        self.lease = data
+        self.lease_id = str(data.get("lease_id") or resolved)
+        return data
+
+    def release(self, lease_id: str | None = None) -> dict[str, Any]:
+        """Release the current control lease so another agent can drive the desktop."""
+
+        resolved = lease_id or self.lease_id
+
+        if not resolved:
+            raise AppHarnessError("lease_required", "no control lease is active to release")
+
+        data = self.client.control_lease("release", lease_id=resolved)
+
+        if resolved == self.lease_id:
+            self.lease_id = None
+            self.lease = {}
+
+        return data if isinstance(data, dict) else {}
+
+    @contextmanager
+    def session(
+        self,
+        owner: str = "agent",
+        task_id: str | None = None,
+        ttl_ms: int | None = None,
+    ) -> Iterator[Screen]:
+        """Acquire a lease for the block and release it when the block exits."""
+
+        self.acquire(owner=owner, task_id=task_id, ttl_ms=ttl_ms)
+
+        try:
+            yield self
+        finally:
+            if self.lease_id:
+                self.release()
+
+    def observe(self) -> ScreenFrame:
+        """Capture the whole screen and return a frame carrying its PNG and size."""
+
+        capture = getattr(self.client, "capture_screen", None)
+
+        if callable(capture):
+            png, metadata = capture()
+        else:
+            png = self.client.screenshot(full_screen=True)
+            metadata = {}
+
+        width, height = _png_dimensions(png)
+        origin_x = int(metadata.get("origin_x") or 0)
+        origin_y = int(metadata.get("origin_y") or 0)
+        scale = float(metadata.get("scale") or 1.0)
+
+        if scale <= 0:
+            scale = 1.0
+
+        meta_width = int(metadata.get("width") or 0)
+
+        if meta_width > 0 and width > 0 and meta_width != width:
+            scale = scale * (width / meta_width)
+
+        return ScreenFrame(
+            frame_id=f"screen-{uuid.uuid4().hex}",
+            png=png,
+            width=width,
+            height=height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            scale=scale,
+            captured_at=time.time(),
+        )
+
+    def observe_crop(
+        self, left: int, top: int, right: int, bottom: int
+    ) -> ScreenFrame:
+        """Capture a native-resolution crop in physical screen pixels."""
+
+        capture = getattr(self.client, "capture_screen", None)
+        crop_box = (int(left), int(top), int(right), int(bottom))
+
+        if callable(capture):
+            data, metadata = capture(fmt="jpeg", max_side=None, crop=crop_box)
+        else:
+            data = self.client.screenshot(full_screen=True)
+            metadata = {}
+
+        width, height = _png_dimensions(data)
+        origin_x = int(metadata.get("origin_x", crop_box[0]))
+        origin_y = int(metadata.get("origin_y", crop_box[1]))
+        scale = float(metadata.get("scale") or 1.0)
+
+        if scale <= 0:
+            scale = 1.0
+
+        return ScreenFrame(
+            frame_id=f"screen-crop-{uuid.uuid4().hex}",
+            png=data,
+            width=width,
+            height=height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            scale=scale,
+            captured_at=time.time(),
+        )
+    def move(self, x: Any, y: int | None = None) -> ActionResult:
+        """Move the pointer to a screen point using the bridge hover action."""
+
+        return self._act("hover", point=_coerce_xy(x, y))
+
+    def click(
+        self,
+        x: Any,
+        y: int | None = None,
+        button: str = "left",
+        count: int = 1,
+    ) -> ActionResult:
+        """Click a screen point with the requested mouse button and count."""
+
+        return self._act("click", point=_coerce_xy(x, y), button=button, count=count)
+
+    def drag(self, from_xy: Any, to_xy: Any, duration_ms: int = 250) -> ActionResult:
+        """Drag from one screen point to another over ``duration_ms``."""
+
+        return self._act(
+            "drag",
+            point=_to_point(from_xy, "from_xy"),
+            to_point=_to_point(to_xy, "to_xy"),
+            duration_ms=duration_ms,
+        )
+
+    def scroll(
+        self,
+        direction: str = "down",
+        amount: int = 3,
+        x: Any = None,
+        y: int | None = None,
+    ) -> ActionResult:
+        """Scroll by ``amount`` in ``direction``, optionally anchored at ``(x, y)``."""
+
+        kwargs: dict[str, Any] = {"direction": direction, "amount": amount}
+
+        if x is not None or y is not None:
+            kwargs["point"] = _coerce_xy(x, y)
+
+        return self._act("scroll", **kwargs)
+
+    def type_text(self, text: str) -> ActionResult:
+        """Type literal text into the focused control."""
+
+        return self._act("type_text", text=text)
+
+    def key(self, keys: Any) -> ActionResult:
+        """Send one key or key chord to the focused control."""
+
+        if isinstance(keys, (list, tuple)):
+            keys = "+".join(str(key) for key in keys)
+
+        return self._act("keys", keys=str(keys))
+
+    def windows(self) -> list[Any]:
+        """Return visible top-level windows from the underlying client."""
+
+        list_windows = getattr(self.client, "windows", None)
+
+        if not callable(list_windows):
+            return []
+
+        return list(list_windows())
+
+    def activate(self, window: str) -> ActionResult:
+        """Raise and focus ``window`` by handle, title, or bridge selector."""
+
+        result = self.client.activate(window)
+        return self._record_result(result)
+
+    def clipboard_text(self) -> str | None:
+        """Return the system clipboard text, or ``None`` when unavailable."""
+
+        try:
+            return clipboard.get_text(timeout=2.0)
+        except clipboard.ClipboardError:
+            return None
+
+    def wait(self, ms: int) -> ActionResult:
+        """Pause for ``ms`` milliseconds between actions."""
+
+        duration_ms = int(ms)
+
+        if duration_ms < 0:
+            raise AppHarnessError("invalid_request", "wait duration must be non-negative")
+
+        time.sleep(duration_ms / 1000.0)
+        result = ActionResult(action="wait", delivered=True, verified=True)
+        return self._record_result(result)
+
+    def _act(self, action: str, *, require_lease: bool = True, **kwargs: Any) -> ActionResult:
+        """Send a screen action and record its result."""
+
+        lease_id = self._require_lease_id() if require_lease else (self.lease_id or "")
+        result = self.client.screen_action(action, lease_id, **kwargs)
+        return self._record_result(result)
+
+    def _record_result(self, result: ActionResult) -> ActionResult:
+        """Forward an action result to the script recorder when configured."""
+
+        if self._record is not None:
+            self._record(result)
+
+        return result
+
+    def _require_lease_id(self) -> str:
+        """Return the active lease id or raise a clear lease error."""
+
+        if not self.lease_id:
+            raise AppHarnessError(
+                "lease_required",
+                "screen control needs an active lease; call screen.acquire() or use "
+                "'with screen.session():'",
+            )
+
+        return self.lease_id
+
+
+def _coerce_xy(x: Any, y: int | None) -> dict[str, int]:
+    """Normalize either a point-like value or an explicit pair into ``{x, y}``."""
+
+    if y is None:
+        return _to_point(x, "point")
+
+    if x is None:
+        raise AppHarnessError("invalid_request", "a point needs both x and y")
+
+    return {"x": int(x), "y": int(y)}
+
+
+def _to_point(value: Any, name: str = "point") -> dict[str, int]:
+    """Normalize ``Point``, ``(x, y)`` or ``{x, y}`` into a bridge point mapping."""
+
+    if isinstance(value, Point):
+        return {"x": int(value.x), "y": int(value.y)}
+
+    if isinstance(value, dict) and "x" in value and "y" in value:
+        return {"x": int(value["x"]), "y": int(value["y"])}
+
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        return {"x": int(value[0]), "y": int(value[1])}
+
+    if hasattr(value, "x") and hasattr(value, "y"):
+        return {"x": int(value.x), "y": int(value.y)}
+
+    raise AppHarnessError(
+        "invalid_request",
+        f"unsupported {name} {value!r}; use Point, (x, y) or {{x, y}}",
+    )
+
+
+def _png_dimensions(png: bytes) -> tuple[int, int]:
+    """Read image dimensions from a PNG header, falling back to Pillow."""
+
+    if len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR":
+        width, height = struct.unpack(">II", png[16:24])
+
+        if width and height:
+            return int(width), int(height)
+
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(png)) as image:
+            return int(image.width), int(image.height)
+    except Exception as exc:
+        raise AppHarnessError("invalid_request", f"could not read PNG dimensions: {exc}") from exc

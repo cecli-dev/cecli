@@ -9,6 +9,7 @@ import './permission-region.js';
 import './session-sidebar.js';
 import './toast-stack.js';
 import './transcript-view.js';
+import './voice-overlay-bar.js';
 import './workbench-panel.js';
 import './workspace-dialog.js';
 import './workspace-settings-dialog.js';
@@ -16,6 +17,13 @@ import './workspace-settings-dialog.js';
 import { matches_key_binding } from '../core/key-bindings.js';
 import { session } from '../core/session.js';
 import { StoreController, store } from '../core/store.js';
+import {
+  OVERLAY_BAR_HEIGHT,
+  OVERLAY_BAR_WIDTH,
+  is_overlay_window,
+  is_tauri_desktop,
+  set_native_overlay,
+} from '../core/window-overlay.js';
 
 export class CecliApp extends LitElement {
   constructor() {
@@ -27,6 +35,8 @@ export class CecliApp extends LitElement {
     this._sidebar_collapsed = false;
     this._workbench_collapsed = false;
     this._fullscreen_pane = null;
+    this._overlay_mode = false;
+    this._is_overlay_window = is_overlay_window();
   }
 
   createRenderRoot() {
@@ -44,18 +54,29 @@ export class CecliApp extends LitElement {
   disconnectedCallback() {
     document.removeEventListener('keydown', this._on_global_keydown);
     document.removeEventListener('cecli:pane-fullscreen', this._on_pane_fullscreen);
+    if (this._overlay_mode) {
+      delete document.documentElement.dataset.overlay;
+      delete document.documentElement.dataset.overlayNative;
+    }
     super.disconnectedCallback();
   }
 
   render() {
+    if (this._is_overlay_window) {
+      return html`<voice-overlay-bar .standalone=${true}></voice-overlay-bar>`;
+    }
     return html`
       <app-backdrop></app-backdrop>
-      <div class="app-shell">
+      <div class="app-shell" data-overlay=${String(this._overlay_mode)}>
+        ${this._overlay_mode
+          ? html`<voice-overlay-bar @exit-overlay=${this._on_exit_overlay}></voice-overlay-bar>`
+          : ''}
         <app-header
           .chatCollapsed=${this._chat_collapsed}
           .sidebarCollapsed=${this._sidebar_collapsed}
           .workbenchCollapsed=${this._workbench_collapsed}
           @toggle-pane=${this._on_toggle_pane}
+          @enter-overlay=${this._on_enter_overlay}
         ></app-header>
         <div
           class="workspace-shell"
@@ -189,6 +210,37 @@ export class CecliApp extends LitElement {
     this._editing_workspace = null;
     this.requestUpdate();
   }
+
+  async _on_enter_overlay() {
+    if (is_tauri_desktop()) {
+      const opened = await set_native_overlay(true, {
+        width: OVERLAY_BAR_WIDTH,
+        height: OVERLAY_BAR_HEIGHT,
+      });
+      if (opened) return;
+    }
+
+    if (this._overlay_mode) return;
+
+    this._overlay_mode = true;
+    document.documentElement.dataset.overlay = 'true';
+    document.documentElement.dataset.overlayNative = 'false';
+    this.requestUpdate();
+  }
+
+  async _on_exit_overlay() {
+    if (!this._overlay_mode) return;
+
+    this._overlay_mode = false;
+    delete document.documentElement.dataset.overlay;
+    delete document.documentElement.dataset.overlayNative;
+    this.requestUpdate();
+
+    if (is_tauri_desktop()) {
+      await set_native_overlay(false);
+    }
+  }
+
 
   _open_onboarding() {
     session.open_onboarding();

@@ -7,7 +7,12 @@ import sys
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Callable, Optional, Union
+
+from cecli.helpers.streaming import (
+    extract_stream_delta_content,
+    extract_stream_delta_reasoning,
+)
 from uuid import uuid4 as generate_unique_id
 
 import yaml
@@ -1672,6 +1677,162 @@ class Model(ModelSettings):
                 # We'll just pass to allow the thread to exit gracefully.
                 pass
 
+    async def simple_send_stream_with_retries(
+        self,
+        messages,
+        max_tokens=None,
+        override_kwargs=None,
+        coder=None,
+        on_chunk: Optional[Callable[[str, str, Any], Any]] = None,
+    ):
+        """Stream completion chunks with retry handling matching simple_send_with_retries.
+
+        Yields ``(delta_text, chunk)`` tuples as chunks arrive from the provider.
+        """
+        from cecli.exceptions import LiteLLMExceptions
+
+        litellm_ex = LiteLLMExceptions()
+        retry_delay = 0.125
+        temperature = None
+        tools = None
+        effective_kwargs = dict(override_kwargs or {})
+
+        retry_config = parse_retry_config(self.retries)
+        retry_backoff_factor = retry_config["retry_backoff_factor"]
+        retry_timeout = retry_config["retry_timeout"]
+
+        if self.verbose:
+            dump(messages)
+
+        if coder:
+            temperature = coder.temperature
+            tools = coder.get_tool_list()
+            merged_kwargs = coder.model_kwargs.copy()
+            merged_kwargs.update(effective_kwargs)
+            effective_kwargs = merged_kwargs
+
+        while True:
+            yielded_any = False
+
+            try:
+                if coder:
+                    rate_limit_sleep = getattr(coder, "_rate_limit_sleep", None)
+
+                    if callable(rate_limit_sleep):
+                        result = rate_limit_sleep(self)
+
+                        if asyncio.iscoroutine(result):
+                            await result
+
+                _hash, response_stream = await self.send_completion(
+                    messages=messages,
+                    functions=None,
+                    stream=True,
+                    temperature=temperature,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    override_kwargs=effective_kwargs,
+                    uuid=nested.getter(coder, "uuid"),
+                )
+
+                if response_stream is None:
+                    return
+
+                error_marker = nested.getter(
+                    self.model_error_response(), "choices.0.message.content"
+                )
+                last_usage_chunk = None
+
+                if hasattr(response_stream, "__aiter__"):
+                    async for chunk in response_stream:
+                        if (
+                            nested.getter(chunk, "choices.0.message.content")
+                            == error_marker
+                        ):
+                            return
+
+                        if nested.getter(chunk, "usage") is not None:
+                            last_usage_chunk = chunk
+
+                        delta_text = extract_stream_delta_content(chunk)
+                        reasoning_delta = extract_stream_delta_reasoning(chunk)
+
+                        if on_chunk is not None:
+                            cb_result = on_chunk(delta_text, reasoning_delta, chunk)
+
+                            if asyncio.iscoroutine(cb_result):
+                                await cb_result
+
+                        yielded_any = True
+                        yield (delta_text, chunk)
+                else:
+                    for chunk in response_stream:
+                        if (
+                            nested.getter(chunk, "choices.0.message.content")
+                            == error_marker
+                        ):
+                            return
+
+                        if nested.getter(chunk, "usage") is not None:
+                            last_usage_chunk = chunk
+
+                        delta_text = extract_stream_delta_content(chunk)
+                        reasoning_delta = extract_stream_delta_reasoning(chunk)
+
+                        if on_chunk is not None:
+                            cb_result = on_chunk(delta_text, reasoning_delta, chunk)
+
+                            if asyncio.iscoroutine(cb_result):
+                                await cb_result
+
+                        yielded_any = True
+                        yield (delta_text, chunk)
+
+                if coder and last_usage_chunk is not None:
+                    try:
+                        coder.record_background_usage_and_cost(
+                            messages, last_usage_chunk, model=self
+                        )
+                    except Exception:
+                        pass
+
+                return
+            except litellm_ex.exceptions_tuple() as err:
+                if yielded_any:
+                    raise
+
+                should_retry, ex_info = parse_model_error(retry_config, err)
+                print(str(err))
+
+                if ex_info.description:
+                    print(ex_info.description)
+
+                custom_retry_delay = self._extract_retry_delay(err)
+
+                if custom_retry_delay is not None:
+                    retry_delay = custom_retry_delay
+                    should_retry = True
+                elif should_retry:
+                    retry_delay *= retry_backoff_factor
+
+                if retry_delay > retry_timeout:
+                    should_retry = False
+
+                if not should_retry:
+                    return
+
+                print(f"Retrying in {retry_delay:.1f} seconds...")
+                await asyncio.sleep(retry_delay)
+                continue
+            except AttributeError:
+                if yielded_any:
+                    raise
+
+                return
+            except KeyboardInterrupt:
+                pass
+                return
+
     def model_error_response(self):
         return litellm.ModelResponse(
             choices=[
@@ -2469,6 +2630,7 @@ def get_model_settings_as_yaml():
         sort_keys=False,
     )
     return yaml_str.replace("\n- ", "\n\n- ")
+
 
 
 def main():

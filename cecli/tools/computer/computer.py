@@ -1,0 +1,174 @@
+"""Computer tool - dispatches and steers asynchronous computer-use goal loops."""
+
+from __future__ import annotations
+
+import json
+
+from cecli.helpers.computer_use.config import (
+    ComputerUseConfigError,
+    parse_computer_use_config,
+    resolve_computer_use_settings,
+)
+from cecli.helpers.computer_use.manager import (
+    GoalAlreadyRunning,
+    get_goal_manager,
+)
+from cecli.tools.utils.base_tool import BaseTool
+from cecli.tools.utils.responses import ToolResponse
+
+ACTIONS = ("dispatch", "status", "cancel", "replace")
+
+
+class Tool(BaseTool):
+    NORM_NAME = "computer"
+    AGENT_CONFIG_FLAG = "computer_use"
+    TRACK_INVOCATIONS = False
+    SCHEMA = {
+        "type": "function",
+        "function": {
+            "name": "Computer",
+            "description": (
+                "Dispatch and steer an asynchronous whole-screen computer-use goal loop. "
+                "action='dispatch' starts a natural-language goal and returns immediately; "
+                "'status' inspects active and queued goals; 'cancel' stops a goal; "
+                "'replace' cancels the current goal and queues a new one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": list(ACTIONS),
+                        "description": (
+                            "Operation to perform: dispatch starts a new goal, status "
+                            "inspects progress, cancel stops a goal, replace swaps the "
+                            "active goal for a new one."
+                        ),
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": (
+                            "Concise, concrete natural-language computer-use goal (1-2 sentences). "
+                            "State only the requested outcome; avoid speculative 'if X happens' "
+                            "branches, low-level UI instructions, or unrequested formatting/save steps. "
+                            "Required for action='dispatch' and 'replace'."
+                        ),
+                    },
+                    "goal_id": {
+                        "type": "string",
+                        "description": (
+                            "Optional goal id for targeted cancellation. Only used with "
+                            "action='cancel'."
+                        ),
+                    },
+                    "success_criteria": {
+                        "type": "string",
+                        "description": (
+                            "Short, observable completion check (no unrequested polish, "
+                            "file saves, or extra verification). Used with action='dispatch' "
+                            "and 'replace'."
+                        ),
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    }
+
+    @classmethod
+    async def execute(
+        cls,
+        coder,
+        action=None,
+        goal=None,
+        goal_id=None,
+        success_criteria=None,
+        **kwargs,
+    ):
+        """Validate config, dispatch a goal, or inspect/cancel/replace active loops."""
+
+        response = ToolResponse(cls.NORM_NAME)
+        parsed = parse_computer_use_config(getattr(coder, "agent_config", None) or {})
+
+        if not parsed["enabled"]:
+            response.append_error(
+                "Computer use is disabled; set computer_use: true in agent config to use "
+                "the Computer tool."
+            )
+            return response
+
+        action_name = str(action or ("dispatch" if goal else "status")).strip().lower()
+        manager = getattr(coder, "_computer_goal_manager", None)
+
+        try:
+            if action_name == "dispatch":
+                if not str(goal or "").strip():
+                    response.append_error("action='dispatch' requires a non-empty goal.")
+                    return response
+
+                result = cls._start_goal(
+                    coder,
+                    goal,
+                    replace=False,
+                    success_criteria=success_criteria,
+                )
+            elif action_name == "status":
+                result = (
+                    manager.status()
+                    if manager is not None
+                    else {"active": None, "pending": []}
+                )
+            elif action_name == "cancel":
+                result = (
+                    manager.cancel(goal_id=goal_id)
+                    if manager is not None
+                    else {"active": None, "pending": []}
+                )
+            elif action_name == "replace":
+                if not str(goal or "").strip():
+                    response.append_error("action='replace' requires a non-empty goal.")
+                    return response
+
+                result = cls._start_goal(
+                    coder,
+                    goal,
+                    replace=True,
+                    success_criteria=success_criteria,
+                )
+            else:
+                response.append_error(
+                    f"Unknown action '{action_name}'. Use one of: {', '.join(ACTIONS)}."
+                )
+                return response
+        except GoalAlreadyRunning as exc:
+            status = manager.status() if manager is not None else {}
+            response.append_error(str(exc))
+            response.append_detail(json.dumps(status, ensure_ascii=False))
+            return response
+        except ComputerUseConfigError as exc:
+            response.append_error(str(exc))
+            return response
+        except Exception as exc:
+            response.append_error(f"{type(exc).__name__}: {exc}")
+            return response
+
+        response.append_result(json.dumps(result, ensure_ascii=False))
+        return response
+
+    @classmethod
+    def _start_goal(
+        cls,
+        coder,
+        goal,
+        *,
+        replace,
+        success_criteria=None,
+    ):
+        settings = resolve_computer_use_settings(coder)
+        manager = get_goal_manager(coder, settings)
+
+        return manager.start_goal(
+            goal,
+            success_criteria=success_criteria or "",
+            replace=replace,
+        )

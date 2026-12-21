@@ -21,6 +21,7 @@ from . import (
     update_todo_list,
     write_file,
 )
+from .computer import computer
 
 # List of all available tool modules for dynamic discovery
 TOOL_MODULES = [
@@ -42,4 +43,5 @@ TOOL_MODULES = [
     search_facts,
     undo_change,
     update_todo_list,
+    computer,
 ]

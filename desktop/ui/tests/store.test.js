@@ -382,3 +382,24 @@ test('voice_span follows the live transcript through user edits', () => {
   // Edited inside: keep the old span so the next partial replaces it instead of duplicating.
   assert.deepEqual(voice_span('hexlo', { start: 0, end: 5 }, 'hello'), { start: 0, end: 5 });
 });
+
+test('voiceAutoSubmit updates from snapshots and details events', () => {
+  const store = create_store();
+
+  assert.equal(store.state.voice_auto_submit, false);
+
+  apply_snapshot(store, { bridgeId: 'b1', sessionId: 's1', voiceAutoSubmit: true });
+  assert.equal(store.state.voice_auto_submit, true);
+
+  handle_event(store, {
+    type: 'details',
+    details: { voiceAutoSubmit: false },
+  });
+  assert.equal(store.state.voice_auto_submit, false);
+
+  handle_event(store, {
+    type: 'details',
+    details: { voiceAutoSubmit: true },
+  });
+  assert.equal(store.state.voice_auto_submit, true);
+});

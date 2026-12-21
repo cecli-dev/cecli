@@ -5,7 +5,7 @@
 //! and falls back to `BitBlt` from the window DC. Pixel conversion and PNG
 //! encoding are platform-independent; only the Win32 module is gated.
 
-use crate::protocol::{error_kind, ErrorInfo, WindowInfo};
+use crate::protocol::{error_kind, ErrorInfo, ScreenshotMetadata, WindowInfo};
 
 /// Capture one visible window as PNG bytes.
 ///
@@ -30,6 +30,32 @@ pub fn capture(window: &WindowInfo) -> Result<Vec<u8>, ErrorInfo> {
 pub fn capture_full_screen() -> Result<Vec<u8>, ErrorInfo> {
     let (width, height, rgba) = win32::capture_full_rgba()?;
     encode_png(width, height, &rgba)
+}
+
+/// Capture the whole virtual desktop as raw RGBA pixels.
+#[cfg(windows)]
+pub fn capture_full_screen_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    win32::capture_full_rgba()
+}
+
+/// Capture one visible window as raw RGBA pixels.
+#[cfg(windows)]
+pub fn capture_window_rgba(window: &WindowInfo) -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    win32::capture_rgba(window)
+}
+
+/// Coordinate metadata for the current virtual desktop capture.
+#[cfg(windows)]
+pub fn capture_full_screen_metadata() -> Result<ScreenshotMetadata, ErrorInfo> {
+    let (origin_x, origin_y, width, height) = win32::full_screen_metrics()?;
+
+    Ok(ScreenshotMetadata {
+        origin_x,
+        origin_y,
+        width,
+        height,
+        scale: 1.0,
+    })
 }
 
 /// Encode tightly packed RGBA pixels as PNG bytes.
@@ -160,8 +186,8 @@ mod win32 {
         Ok((width as u32, height as u32, rgba))
     }
 
-    /// Capture the virtual desktop into tightly packed RGBA plus dimensions.
-    pub(super) fn capture_full_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    /// Virtual desktop origin and dimensions in physical pixels.
+    pub(super) fn full_screen_metrics() -> Result<(i32, i32, u32, u32), ErrorInfo> {
         let origin_x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let origin_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
         let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
@@ -173,6 +199,15 @@ mod win32 {
                 format!("the virtual screen has no area ({width}x{height})"),
             ));
         }
+
+        Ok((origin_x, origin_y, width as u32, height as u32))
+    }
+
+    /// Capture the virtual desktop into tightly packed RGBA plus dimensions.
+    pub(super) fn capture_full_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+        let (origin_x, origin_y, width, height) = full_screen_metrics()?;
+        let width = width as i32;
+        let height = height as i32;
 
         let dib = MemoryDib::create(width, height)?;
         let screen_dc = unsafe { GetDC(None) };
