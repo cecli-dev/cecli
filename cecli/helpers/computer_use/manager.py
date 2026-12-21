@@ -587,9 +587,11 @@ class ComputerGoalManager:
             return None
 
         try:
-            path = self._artifact_path(record, "final.png")
+            data = frame.png
+            ext = "jpg" if data.startswith(b"\xff\xd8\xff") else "png"
+            path = self._artifact_path(record, f"final.{ext}")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(frame.png)
+            path.write_bytes(data)
             return str(path)
         except Exception:
             return None

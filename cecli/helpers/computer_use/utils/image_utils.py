@@ -108,7 +108,9 @@ def encode_png_data_url(image: Image.Image) -> str:
 def png_bytes_data_url(png: bytes) -> str:
     """Encode PNG bytes as a PNG data URL."""
 
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    mime = "image/jpeg" if png.startswith(b"\xff\xd8\xff") else "image/png"
+
+    return f"data:{mime};base64," + base64.b64encode(png).decode("ascii")
 
 
 def image_state(image: Image.Image, text: str, image_name: str) -> List[Dict[str, Any]]:
