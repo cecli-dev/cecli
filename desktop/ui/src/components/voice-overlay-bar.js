@@ -15,6 +15,8 @@ import {
   start_native_overlay_drag,
 } from '../core/window-overlay.js';
 
+const DRAWER_BOTTOM_SLACK_PX = 24;
+
 const RECORD_ICON = html`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
   <circle cx="8" cy="8" r="5" fill="currentColor"></circle>
 </svg>`;
@@ -73,47 +75,11 @@ export class VoiceOverlayBar extends LitElement {
     const busy = Boolean(selectors.visible_busy(state));
     const voice_active = Boolean(state.voice?.active);
     const transcript = selectors.visible_transcript(state);
-    const user_turns = transcript.reduce((count, item) => count + (item.type === 'user' ? 1 : 0), 0);
+    const user_turns = this._count_user_turns(transcript);
 
-    const voice_auto_submitted = Boolean(state.voice?.auto_submitted);
-    const has_new_user_turn = user_turns > this._last_user_turns;
-    if (voice_auto_submitted || (this._was_voice_active && !voice_active) || has_new_user_turn) {
-      if (this._draft) {
-        this._draft = '';
-        const input = this.querySelector('.voice-overlay-input');
-        if (input) input.value = '';
-        this.requestUpdate();
-      }
-    }
-
-    if (has_new_user_turn || voice_auto_submitted) {
-      this._stick_drawer_bottom = true;
-    }
-
-    this._was_voice_active = voice_active;
-    this._last_user_turns = user_turns;
-
-    if (voice_active) {
-      const listening_text = this.querySelector('.voice-overlay-listening-text');
-      if (listening_text) listening_text.scrollLeft = listening_text.scrollWidth;
-    }
-
-    if (this.standalone) {
-      const target_height = this._transcript_open
-        ? OVERLAY_DRAWER_HEIGHT
-        : busy
-          ? OVERLAY_ACTIVITY_HEIGHT
-          : OVERLAY_BAR_HEIGHT;
-
-      if (target_height !== this._last_overlay_height) {
-        this._last_overlay_height = target_height;
-        set_native_overlay(true, {
-          width: OVERLAY_BAR_WIDTH,
-          height: target_height,
-        });
-      }
-    }
-
+    this._sync_turn_draft(state, voice_active, user_turns);
+    this._scroll_listening_text(voice_active);
+    this._sync_standalone_height(busy);
     this._sync_drawer_observer();
 
     if (this._transcript_open && this._stick_drawer_bottom) {
@@ -131,109 +97,193 @@ export class VoiceOverlayBar extends LitElement {
     const logo_url = `${import.meta.env.BASE_URL}cecli-temp-logo-favicon.svg`;
     const voice_label = this._voice_status_label(voice);
     const activity_pill = busy && !this._transcript_open ? this._latest_activity_pill(transcript) : null;
-    const placeholder = !ready
-      ? 'Connecting…'
-      : busy
-        ? 'Working… type to steer'
-        : 'What do you need?';
+    const placeholder = this._placeholder(ready, busy);
 
     return html`
       <div class="voice-overlay-shell">
         <div class="voice-overlay-bar" role="toolbar" aria-label="cecli voice overlay">
-          <button
-            class="voice-overlay-btn voice-overlay-logo"
-            type="button"
-            data-busy=${busy ? 'true' : 'false'}
-            aria-label="Drag cecli overlay (double-click to expand)"
-            title=${busy ? 'cecli is working… (drag to move, double-click to expand)' : 'Drag to move (double-click to expand)'}
-            @mousedown=${this._on_drag_mousedown}
-            @dblclick=${this._on_maximize}
-          >
-            <img class="voice-overlay-mark" src=${logo_url} alt="" aria-hidden="true" draggable="false" />
-          </button>
-
-          <div class="voice-overlay-center" data-recording=${voice_active ? 'true' : 'false'}>
-            ${voice_active
-              ? html`
-                  <div class="voice-overlay-listening" aria-live="polite" title=${voice_label}>
-                    <span class="voice-overlay-live-dot" aria-hidden="true"></span>
-                    <span class="voice-overlay-listening-text">${voice_label}</span>
-                  </div>
-                `
-              : html`
-                  <input
-                    class="voice-overlay-input"
-                    type="text"
-                    .value=${this._draft}
-                    placeholder=${placeholder}
-                    aria-label="Prompt cecli"
-                    autocomplete="off"
-                    spellcheck="true"
-                    ?disabled=${!ready || this._sending}
-                    @input=${this._on_input}
-                    @keydown=${this._on_keydown}
-                  />
-                `}
-          </div>
-
-          ${busy
-            ? html`
-                <button
-                  class="voice-overlay-btn voice-overlay-stop"
-                  type="button"
-                  aria-label="Stop current turn"
-                  title="Stop current turn"
-                  @click=${this._on_stop}
-                >${STOP_ICON}</button>
-              `
-            : nothing}
-
-          <button
-            class="voice-overlay-btn voice-overlay-mic"
-            type="button"
-            data-recording=${voice_active ? 'true' : 'false'}
-            aria-pressed=${voice_active}
-            aria-label=${voice_active ? 'Stop voice recording' : 'Start voice recording'}
-            title=${voice_active ? 'Stop voice recording' : 'Start voice recording'}
-            ?disabled=${this._voice_pending || !ready}
-            @click=${this._on_toggle_voice}
-          >${RECORD_ICON}</button>
-
-          <button
-            class="voice-overlay-btn voice-overlay-transcript-btn"
-            type="button"
-            data-active=${this._transcript_open ? 'true' : 'false'}
-            aria-pressed=${this._transcript_open}
-            aria-label=${this._transcript_open ? 'Hide transcript' : 'Show transcript'}
-            title=${this._transcript_open ? 'Hide transcript' : 'Show transcript'}
-            @click=${this._on_toggle_transcript}
-          >${THOUGHT_BUBBLE_ICON}</button>
-
-          <button
-            class="voice-overlay-btn voice-overlay-max"
-            type="button"
-            aria-label="Expand cecli window"
-            title="Expand cecli window"
-            @click=${this._on_maximize}
-          >${MAXIMIZE_ICON}</button>
+          ${this._render_drag_button(busy, logo_url)}
+          ${this._render_center(voice_active, ready, placeholder, voice_label)}
+          ${this._render_stop_button(busy)}
+          ${this._render_mic_button(voice_active, ready)}
+          ${this._render_transcript_button()}
+          ${this._render_max_button()}
         </div>
 
-        ${activity_pill
-          ? html`
-              <div class="voice-overlay-activity" role="status" aria-live="polite" title=${activity_pill.label}>
-                <span
-                  class="voice-overlay-activity-dot"
-                  data-status=${activity_pill.status || 'in_progress'}
-                  aria-hidden="true"
-                ></span>
-                <span class="voice-overlay-activity-text">${activity_pill.label}</span>
-              </div>
-            `
-          : nothing}
+        ${this._render_activity(activity_pill)}
 
         ${this._transcript_open ? this._render_slim_transcript(transcript, busy) : nothing}
       </div>
     `;
+  }
+
+  _placeholder(ready, busy) {
+    if (!ready) return 'Connecting…';
+    if (busy) return 'Working… type to steer';
+    return 'What do you need?';
+  }
+
+  _render_drag_button(busy, logo_url) {
+    return html`
+      <button
+        class="voice-overlay-btn voice-overlay-logo"
+        type="button"
+        data-busy=${busy ? 'true' : 'false'}
+        aria-label="Drag cecli overlay (double-click to expand)"
+        title=${busy ? 'cecli is working… (drag to move, double-click to expand)' : 'Drag to move (double-click to expand)'}
+        @mousedown=${this._on_drag_mousedown}
+        @dblclick=${this._on_maximize}
+      >
+        <img class="voice-overlay-mark" src=${logo_url} alt="" aria-hidden="true" draggable="false" />
+      </button>
+    `;
+  }
+
+  _render_center(voice_active, ready, placeholder, voice_label) {
+    return html`
+      <div class="voice-overlay-center" data-recording=${voice_active ? 'true' : 'false'}>
+        ${voice_active
+          ? html`
+              <div class="voice-overlay-listening" aria-live="polite" title=${voice_label}>
+                <span class="voice-overlay-live-dot" aria-hidden="true"></span>
+                <span class="voice-overlay-listening-text">${voice_label}</span>
+              </div>
+            `
+          : html`
+              <input
+                class="voice-overlay-input"
+                type="text"
+                .value=${this._draft}
+                placeholder=${placeholder}
+                aria-label="Prompt cecli"
+                autocomplete="off"
+                spellcheck="true"
+                ?disabled=${!ready || this._sending}
+                @input=${this._on_input}
+                @keydown=${this._on_keydown}
+              />
+            `}
+      </div>
+    `;
+  }
+
+  _render_stop_button(busy) {
+    if (!busy) return nothing;
+
+    return html`
+      <button
+        class="voice-overlay-btn voice-overlay-stop"
+        type="button"
+        aria-label="Stop current turn"
+        title="Stop current turn"
+        @click=${this._on_stop}
+      >${STOP_ICON}</button>
+    `;
+  }
+
+  _render_mic_button(voice_active, ready) {
+    return html`
+      <button
+        class="voice-overlay-btn voice-overlay-mic"
+        type="button"
+        data-recording=${voice_active ? 'true' : 'false'}
+        aria-pressed=${voice_active}
+        aria-label=${voice_active ? 'Stop voice recording' : 'Start voice recording'}
+        title=${voice_active ? 'Stop voice recording' : 'Start voice recording'}
+        ?disabled=${this._voice_pending || !ready}
+        @click=${this._on_toggle_voice}
+      >${RECORD_ICON}</button>
+    `;
+  }
+
+  _render_transcript_button() {
+    return html`
+      <button
+        class="voice-overlay-btn voice-overlay-transcript-btn"
+        type="button"
+        data-active=${this._transcript_open ? 'true' : 'false'}
+        aria-pressed=${this._transcript_open}
+        aria-label=${this._transcript_open ? 'Hide transcript' : 'Show transcript'}
+        title=${this._transcript_open ? 'Hide transcript' : 'Show transcript'}
+        @click=${this._on_toggle_transcript}
+      >${THOUGHT_BUBBLE_ICON}</button>
+    `;
+  }
+
+  _render_max_button() {
+    return html`
+      <button
+        class="voice-overlay-btn voice-overlay-max"
+        type="button"
+        aria-label="Expand cecli window"
+        title="Expand cecli window"
+        @click=${this._on_maximize}
+      >${MAXIMIZE_ICON}</button>
+    `;
+  }
+
+  _render_activity(activity_pill) {
+    if (!activity_pill) return nothing;
+
+    return html`
+      <div class="voice-overlay-activity" role="status" aria-live="polite" title=${activity_pill.label}>
+        <span
+          class="voice-overlay-activity-dot"
+          data-status=${activity_pill.status || 'in_progress'}
+          aria-hidden="true"
+        ></span>
+        <span class="voice-overlay-activity-text">${activity_pill.label}</span>
+      </div>
+    `;
+  }
+
+  _count_user_turns(transcript) {
+    return transcript.reduce((count, item) => count + (item.type === 'user' ? 1 : 0), 0);
+  }
+
+  _sync_turn_draft(state, voice_active, user_turns) {
+    const voice_auto_submitted = Boolean(state.voice?.auto_submitted);
+    const has_new_user_turn = user_turns > this._last_user_turns;
+    if (voice_auto_submitted || (this._was_voice_active && !voice_active) || has_new_user_turn) {
+      if (this._draft) {
+        this._draft = '';
+        const input = this.querySelector('.voice-overlay-input');
+        if (input) input.value = '';
+        this.requestUpdate();
+      }
+    }
+
+    if (has_new_user_turn || voice_auto_submitted) {
+      this._stick_drawer_bottom = true;
+    }
+
+    this._was_voice_active = voice_active;
+    this._last_user_turns = user_turns;
+  }
+
+  _scroll_listening_text(voice_active) {
+    if (!voice_active) return;
+
+    const listening_text = this.querySelector('.voice-overlay-listening-text');
+    if (listening_text) listening_text.scrollLeft = listening_text.scrollWidth;
+  }
+
+  _sync_standalone_height(busy) {
+    if (!this.standalone) return;
+
+    const target_height = this._transcript_open
+      ? OVERLAY_DRAWER_HEIGHT
+      : busy
+        ? OVERLAY_ACTIVITY_HEIGHT
+        : OVERLAY_BAR_HEIGHT;
+
+    if (target_height !== this._last_overlay_height) {
+      this._last_overlay_height = target_height;
+      set_native_overlay(true, {
+        width: OVERLAY_BAR_WIDTH,
+        height: target_height,
+      });
+    }
   }
 
   _latest_activity_pill(transcript) {
@@ -247,21 +297,29 @@ export class VoiceOverlayBar extends LitElement {
         if (!is_pill_part(part)) continue;
 
         if (part.type === 'thought') {
-          return { label: 'Thinking…', status: 'in_progress' };
+          return this._thinking_pill();
         }
 
         if (part.type === 'diff') {
           return { label: `Edited ${part.file}`, status: 'completed' };
         }
 
-        return {
-          label: part.title || 'Working…',
-          status: part.status || 'in_progress',
-        };
+        return this._activity_pill_for_part(part);
       }
     }
 
+    return this._thinking_pill();
+  }
+
+  _thinking_pill() {
     return { label: 'Thinking…', status: 'in_progress' };
+  }
+
+  _activity_pill_for_part(part) {
+    return {
+      label: part.title || 'Working…',
+      status: part.status || 'in_progress',
+    };
   }
 
   _render_slim_transcript(transcript, busy) {
@@ -299,30 +357,12 @@ export class VoiceOverlayBar extends LitElement {
 
     if (!latest_pill && text_parts.length === 0) return nothing;
 
-    const pill_label = latest_pill
-      ? latest_pill.type === 'thought'
-        ? 'Thinking'
-        : latest_pill.type === 'diff'
-          ? `Edited ${latest_pill.file}`
-          : latest_pill.title || 'Working…'
-      : '';
-    const pill_icon =
-      latest_pill && latest_pill.type === 'diff'
-        ? TOOL_ICONS.edit
-        : latest_pill && latest_pill.type !== 'thought'
-          ? TOOL_ICONS[latest_pill.kind] || TOOL_ICONS.other
-          : null;
+    const pill_label = this._slim_pill_label(latest_pill);
+    const pill_icon = this._slim_pill_icon(latest_pill);
 
     return html`
       <div class="voice-overlay-turn voice-overlay-turn--assistant">
-        ${latest_pill
-          ? html`
-              <div class="voice-overlay-slim-pill" title=${pill_label}>
-                ${pill_icon ? html`<span class="voice-overlay-slim-pill-icon" aria-hidden="true">${pill_icon}</span>` : nothing}
-                <span class="voice-overlay-slim-pill-text">${pill_label}</span>
-              </div>
-            `
-          : nothing}
+        ${this._render_slim_pill(latest_pill, pill_label, pill_icon)}
         ${text_parts.map(
           (part) => html`
             <div class="voice-overlay-slim-text">
@@ -330,6 +370,31 @@ export class VoiceOverlayBar extends LitElement {
             </div>
           `,
         )}
+      </div>
+    `;
+  }
+
+  _slim_pill_label(pill) {
+    if (!pill) return '';
+    if (pill.type === 'thought') return 'Thinking';
+    if (pill.type === 'diff') return `Edited ${pill.file}`;
+    return pill.title || 'Working…';
+  }
+
+  _slim_pill_icon(pill) {
+    if (!pill) return null;
+    if (pill.type === 'diff') return TOOL_ICONS.edit;
+    if (pill.type !== 'thought') return TOOL_ICONS[pill.kind] || TOOL_ICONS.other;
+    return null;
+  }
+
+  _render_slim_pill(latest_pill, pill_label, pill_icon) {
+    if (!latest_pill) return nothing;
+
+    return html`
+      <div class="voice-overlay-slim-pill" title=${pill_label}>
+        ${pill_icon ? html`<span class="voice-overlay-slim-pill-icon" aria-hidden="true">${pill_icon}</span>` : nothing}
+        <span class="voice-overlay-slim-pill-text">${pill_label}</span>
       </div>
     `;
   }
@@ -342,7 +407,7 @@ export class VoiceOverlayBar extends LitElement {
 
   _on_drawer_scroll(event) {
     const el = event.currentTarget;
-    this._stick_drawer_bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    this._stick_drawer_bottom = el.scrollHeight - el.scrollTop - el.clientHeight < DRAWER_BOTTOM_SLACK_PX;
   }
 
   _sync_drawer_observer() {

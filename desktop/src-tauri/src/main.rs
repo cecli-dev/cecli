@@ -33,6 +33,10 @@ struct BridgeState(Mutex<Option<Child>>);
 const OVERLAY_WINDOW_LABEL: &str = "voice-overlay";
 const DEFAULT_OVERLAY_WIDTH: f64 = 380.0;
 const DEFAULT_OVERLAY_HEIGHT: f64 = 68.0;
+const MIN_OVERLAY_WIDTH: f64 = 104.0;
+const MAX_OVERLAY_WIDTH: f64 = 560.0;
+const MIN_OVERLAY_HEIGHT: f64 = 28.0;
+const MAX_OVERLAY_HEIGHT: f64 = 520.0;
 
 #[derive(Default)]
 struct OverlayWindowState {
@@ -1437,116 +1441,17 @@ async fn set_overlay_mode(
     height: Option<f64>,
 ) -> Result<bool, String> {
     if enabled {
-        let target_width = width.unwrap_or(DEFAULT_OVERLAY_WIDTH).clamp(104.0, 560.0);
-        let target_height = height.unwrap_or(DEFAULT_OVERLAY_HEIGHT).clamp(28.0, 520.0);
-
-        let (port, saved_position, was_active) = {
-            let overlay = state.0.lock().map_err(|err| err.to_string())?;
-            (overlay.port, overlay.overlay_position, overlay.active)
-        };
-
-        let main_win = app.get_webview_window("main");
-        let default_logical_pos = main_win
-            .as_ref()
-            .and_then(|win| default_overlay_logical_position(win, target_width));
-
-        if let Some(existing) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-            let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-                target_width,
-                target_height,
-            )));
-            if !was_active {
-                if let Some(pos) = saved_position {
-                    let _ = existing.set_position(tauri::Position::Physical(pos));
-                } else if let Some((x, y)) = default_logical_pos {
-                    let _ = existing.set_position(tauri::Position::Logical(
-                        tauri::LogicalPosition::new(x, y),
-                    ));
-                }
-            }
-            if !was_active {
-                let _ = existing.set_always_on_top(true);
-                let _ = existing.show();
-                let _ = existing.set_focus();
-            }
-        } else {
-            let port = port.ok_or_else(|| "Bridge port is not initialized".to_string())?;
-            let url = format!("http://127.0.0.1:{port}/?overlay=1")
-                .parse()
-                .map_err(|err| format!("Invalid overlay URL: {err}"))?;
-
-            let mut builder = WebviewWindowBuilder::new(
-                &app,
-                OVERLAY_WINDOW_LABEL,
-                WebviewUrl::External(url),
-            )
-            .title("cecli")
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .shadow(false)
-            .inner_size(target_width, target_height);
-
-            if let Some((x, y)) = default_logical_pos {
-                builder = builder.position(x, y);
-            }
-
-            let overlay_win = builder.build().map_err(|err| err.to_string())?;
-
-            if let Some(pos) = saved_position {
-                let _ = overlay_win.set_position(tauri::Position::Physical(pos));
-            }
-
-            let restore_app = app.clone();
-            overlay_win.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if let Some(win) = restore_app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-                        if let Some(overlay_state) = restore_app.try_state::<OverlayState>() {
-                            if let Ok(mut guard) = overlay_state.0.lock() {
-                                guard.overlay_position = win.outer_position().ok();
-                                guard.active = false;
-                            }
-                        }
-                        let _ = win.hide();
-                    }
-                    if let Some(main_window) = restore_app.get_webview_window("main") {
-                        let _ = main_window.show();
-                        let _ = main_window.unminimize();
-                        let _ = main_window.set_focus();
-                    }
-                }
-            });
-        }
-
-        if let Some(win) = main_win {
-            let _ = win.hide();
-        }
-
-        if let Ok(mut overlay) = state.0.lock() {
-            overlay.active = true;
-        }
-
+        let target_width = width
+            .unwrap_or(DEFAULT_OVERLAY_WIDTH)
+            .clamp(MIN_OVERLAY_WIDTH, MAX_OVERLAY_WIDTH);
+        let target_height = height
+            .unwrap_or(DEFAULT_OVERLAY_HEIGHT)
+            .clamp(MIN_OVERLAY_HEIGHT, MAX_OVERLAY_HEIGHT);
+        show_overlay(&app, &state, target_width, target_height)?;
         return Ok(true);
     }
 
-    if let Some(overlay_win) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
-        if let Ok(mut overlay) = state.0.lock() {
-            overlay.overlay_position = overlay_win.outer_position().ok();
-            overlay.active = false;
-        }
-        let _ = overlay_win.hide();
-    } else if let Ok(mut overlay) = state.0.lock() {
-        overlay.active = false;
-    }
-
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        let _ = main_win.unminimize();
-        let _ = main_win.set_focus();
-    }
-
+    hide_overlay(&app, &state);
     Ok(false)
 }
 
@@ -1568,6 +1473,143 @@ fn default_overlay_logical_position<R: tauri::Runtime>(
     let x = area_x + ((area_w - logical_width) / 2.0).max(0.0);
     let y = area_y + 18.0;
     Some((x, y))
+}
+
+fn lock_overlay_state(
+    state: &Mutex<OverlayWindowState>,
+) -> Result<std::sync::MutexGuard<'_, OverlayWindowState>, String> {
+    state.lock().map_err(|err| err.to_string())
+}
+
+fn show_overlay(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, OverlayState>,
+    target_width: f64,
+    target_height: f64,
+) -> Result<(), String> {
+    let (port, saved_position, was_active) = {
+        let overlay = lock_overlay_state(&state.0)?;
+        (overlay.port, overlay.overlay_position, overlay.active)
+    };
+
+    let main_win = app.get_webview_window("main");
+    let default_logical_pos = main_win
+        .as_ref()
+        .and_then(|win| default_overlay_logical_position(win, target_width));
+
+    if let Some(existing) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            target_width,
+            target_height,
+        )));
+        if !was_active {
+            if let Some(pos) = saved_position {
+                let _ = existing.set_position(tauri::Position::Physical(pos));
+            } else if let Some((x, y)) = default_logical_pos {
+                let _ = existing
+                    .set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+            }
+        }
+        if !was_active {
+            let _ = existing.set_always_on_top(true);
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
+    } else {
+        create_overlay_window(
+            app,
+            port,
+            saved_position,
+            default_logical_pos,
+            target_width,
+            target_height,
+        )?;
+    }
+
+    if let Some(win) = main_win {
+        let _ = win.hide();
+    }
+
+    if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+        overlay.active = true;
+    }
+
+    Ok(())
+}
+
+fn create_overlay_window(
+    app: &tauri::AppHandle,
+    port: Option<u16>,
+    saved_position: Option<tauri::PhysicalPosition<i32>>,
+    default_logical_pos: Option<(f64, f64)>,
+    target_width: f64,
+    target_height: f64,
+) -> Result<(), String> {
+    let port = port.ok_or_else(|| "Bridge port is not initialized".to_string())?;
+    let url = format!("http://127.0.0.1:{port}/?overlay=1")
+        .parse()
+        .map_err(|err| format!("Invalid overlay URL: {err}"))?;
+
+    let mut builder =
+        WebviewWindowBuilder::new(app, OVERLAY_WINDOW_LABEL, WebviewUrl::External(url))
+            .title("cecli")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .inner_size(target_width, target_height);
+
+    if let Some((x, y)) = default_logical_pos {
+        builder = builder.position(x, y);
+    }
+
+    let overlay_win = builder.build().map_err(|err| err.to_string())?;
+
+    if let Some(pos) = saved_position {
+        let _ = overlay_win.set_position(tauri::Position::Physical(pos));
+    }
+
+    let restore_app = tauri::AppHandle::clone(app);
+    overlay_win.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Some(win) = restore_app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+                if let Some(overlay_state) = restore_app.try_state::<OverlayState>() {
+                    if let Ok(mut guard) = lock_overlay_state(&overlay_state.0) {
+                        guard.overlay_position = win.outer_position().ok();
+                        guard.active = false;
+                    }
+                }
+                let _ = win.hide();
+            }
+            restore_main_window(&restore_app);
+        }
+    });
+
+    Ok(())
+}
+
+fn hide_overlay(app: &tauri::AppHandle, state: &tauri::State<'_, OverlayState>) {
+    if let Some(overlay_win) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+            overlay.overlay_position = overlay_win.outer_position().ok();
+            overlay.active = false;
+        }
+        let _ = overlay_win.hide();
+    } else if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+        overlay.active = false;
+    }
+
+    restore_main_window(app);
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+    }
 }
 
 /// Ask the bridge to stop, then force it down after a short grace period.

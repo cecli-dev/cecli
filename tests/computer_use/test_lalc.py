@@ -7,7 +7,7 @@ import asyncio
 import pytest
 from PIL import Image
 
-from cecli.helpers.computer_use.lalc import LalcConfig, LookAndLookCloser
+from cecli.helpers.computer_use.grounding.lalc import LalcConfig, LookAndLookCloser
 
 
 @pytest.mark.asyncio

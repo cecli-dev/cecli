@@ -21,12 +21,12 @@ from cecli.helpers.computer_use import (
     ScreenFrame,
 )
 from cecli.helpers.computer_use.planner import _normalize_action_object
-from cecli.utils import IncrementalJsonExtractor
 from cecli.helpers.conversation.service import ConversationService
 from cecli.helpers.conversation.tags import MessageTag
 from cecli.hooks.helpers import HookHelpers
 from cecli.models import Model
 from cecli.prompts.utils.registry import PromptRegistry
+from cecli.utils import IncrementalJsonExtractor
 
 
 class _FakeCoder:
@@ -852,9 +852,16 @@ def test_prefetch_next_action_caps_consecutive_prospective_hits():
         assert a2 == {"type": "click", "target": "Prefetched1"}
         # Up to 4 consecutive prefetches are allowed; the 5th is blocked so the model sees a fresh frame.
         for step_num in range(2, 5):
-            assert planner.prefetch_next_action(_state(step_num, frame=_frame((10, 10, 10), f"f{step_num}"))) is True
+            assert (
+                planner.prefetch_next_action(
+                    _state(step_num, frame=_frame((10, 10, 10), f"f{step_num}"))
+                )
+                is True
+            )
             time.sleep(0.02)
-            planner.next_action(_state(step_num + 1, frame=_frame((10, 10, 10), f"f{step_num + 1}")))
+            planner.next_action(
+                _state(step_num + 1, frame=_frame((10, 10, 10), f"f{step_num + 1}"))
+            )
 
         assert planner.prefetch_next_action(_state(5, frame=_frame((10, 10, 10), "f5"))) is False
         a_fresh = planner.next_action(_state(6, frame=_frame((10, 10, 10), "f6")))
@@ -873,7 +880,9 @@ def test_screen_windows_and_activate_delegate_to_client():
     activated = []
     recorded = []
     fake_windows = [
-        Window(handle="h1", title="Untitled - Notepad", process_name="notepad.exe", foreground=False),
+        Window(
+            handle="h1", title="Untitled - Notepad", process_name="notepad.exe", foreground=False
+        ),
         Window(handle="h2", title="Google Chrome", process_name="chrome.exe", foreground=True),
     ]
 
@@ -947,7 +956,9 @@ def test_goal_loop_focus_window_resolves_title_and_activates():
         planner=planner,
         locator=LalcLocator(locate_fn=lambda _frame, _desc: Point(1, 1)),
     )
-    result = loop.run(GoalRequest(goal="switch to notepad", success_criteria="notepad focused", max_steps=4))
+    result = loop.run(
+        GoalRequest(goal="switch to notepad", success_criteria="notepad focused", max_steps=4)
+    )
     assert result.status == "completed"
     assert seen_states[0].active_window == "Reddit - Google Chrome"
     assert seen_states[0].windows == ["Reddit - Google Chrome", "Untitled - Notepad"]
@@ -1159,8 +1170,8 @@ def test_scroll_until_evaluates_three_predicates_without_clearly():
     class _FakeDecisionsClient:
         async def evaluate(self, _state, questions):
             seen_questions.append(questions)
-            ans = responses.pop(0)
-            return SimpleNamespace(answers=ans, usage={"input_tokens": 100, "output_tokens": 0})
+            answers = responses.pop(0)
+            return SimpleNamespace(answers=answers, usage={"input_tokens": 100, "output_tokens": 0})
 
     class _FakeLalc:
         def __init__(self):
@@ -1193,8 +1204,8 @@ def test_scroll_until_evaluates_three_predicates_without_clearly():
 
     async def fake_eval(_state, questions):
         seen_questions.append(questions)
-        ans = responses.pop(0)
-        return _FakeEvalResponse(ans, {"input_tokens": 100, "output_tokens": 0})
+        answers = responses.pop(0)
+        return _FakeEvalResponse(answers, {"input_tokens": 100, "output_tokens": 0})
 
     locator = _FakeLocator()
     locator._lalc.client.evaluate = fake_eval
@@ -1405,7 +1416,9 @@ def test_goal_loop_prefetches_mid_batch_before_trailing_wait():
     assert result.status == "completed"
     # Pre-batch prefetch uses f1 ("batch"); mid-batch prefetch refreshes before trailing "wait".
     assert prefetch_calls[0] == ("f1", "batch")
-    assert any(action_type == "wait" and frame_id != "f1" for frame_id, action_type in prefetch_calls)
+    assert any(
+        action_type == "wait" and frame_id != "f1" for frame_id, action_type in prefetch_calls
+    )
 
 
 def test_goal_loop_reuses_settled_wait_frame_without_extra_observe():

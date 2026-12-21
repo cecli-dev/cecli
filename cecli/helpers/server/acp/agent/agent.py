@@ -654,13 +654,9 @@ class AcpAgent:
                 )
                 text_str = str(text or "")
                 final_extra = (
-                    {"auto_submitted": auto_submitted}
-                    if (auto_submit or auto_submitted)
-                    else {}
+                    {"auto_submitted": auto_submitted} if (auto_submit or auto_submitted) else {}
                 )
-                self.send_update(
-                    voice_update(state="final", text=text_str, **final_extra)
-                )
+                self.send_update(voice_update(state="final", text=text_str, **final_extra))
 
                 if auto_submitted and not self._voice_stopping:
                     self.send_update(voice_update(state="recording", language=language))

@@ -705,7 +705,6 @@ class IncrementalJsonExtractor:
 
         self.raw_text += chunk
         self._buffer += chunk
-        emitted = []
 
         return self._drain(allow_unclosed_array=True)
 

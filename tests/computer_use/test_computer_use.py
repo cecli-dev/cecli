@@ -11,8 +11,8 @@ import pytest
 from PIL import Image
 
 from cecli.helpers.computer_use import (
-    ControlBusy,
     BackendResult,
+    ControlBusy,
     FakeScreenBackend,
     GoalLoop,
     GoalRequest,
@@ -22,7 +22,6 @@ from cecli.helpers.computer_use import (
     Point,
     ScreenFrame,
 )
-
 from cecli.helpers.computer_use.config import DEFAULT_POST_ACTION_DELAY_MS
 
 
@@ -186,7 +185,9 @@ def test_goal_loop_resolves_target_just_in_time_and_dispatches():
         ]
     )
     sleeps = []
-    locator = LalcLocator(locate_fn=lambda frame, description: {"x": 30, "y": 40, "confidence": 0.75})
+    locator = LalcLocator(
+        locate_fn=lambda frame, description: {"x": 30, "y": 40, "confidence": 0.75}
+    )
     loop = GoalLoop(
         backend=backend,
         planner=planner,
@@ -377,9 +378,7 @@ def test_goal_loop_max_steps_budget():
         planner=always_click,
         lease=lease,
         locator=LalcLocator(locate_fn=lambda frame, description: Point(1, 1)),
-    ).run(
-        GoalRequest(goal="g", success_criteria="c", max_steps=2)
-    )
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=2))
 
     assert result.status == "max_steps"
     assert "max_steps=2" in result.summary
@@ -466,9 +465,7 @@ def test_goal_loop_accepts_delivered_unverified_backend_result():
         backend=backend,
         planner=planner,
         locator=LalcLocator(locate_fn=lambda frame, description: Point(5, 6)),
-    ).run(
-        GoalRequest(goal="g", success_criteria="c")
-    )
+    ).run(GoalRequest(goal="g", success_criteria="c"))
 
     assert result.status == "completed"
     assert result.steps[0].status == "ok"
@@ -488,9 +485,7 @@ def test_goal_loop_marks_uncertain_backend_result_as_error():
         backend=backend,
         planner=planner,
         locator=LalcLocator(locate_fn=lambda frame, description: Point(5, 6)),
-    ).run(
-        GoalRequest(goal="g", success_criteria="c")
-    )
+    ).run(GoalRequest(goal="g", success_criteria="c"))
 
     assert result.status == "completed"
     assert result.steps[0].status == "error"
@@ -931,9 +926,9 @@ def test_goal_loop_reports_clipboard_feedback_after_copy():
     backend = ClipboardBackend("That's actually a good point.\nSecond line")
     planner = SequencePlanner([{"type": "key", "keys": "^c"}, {"type": "done"}])
     sleeps = []
-    result = GoalLoop(
-        backend=backend, planner=planner, sleep=sleeps.append
-    ).run(GoalRequest(goal="g", success_criteria="c"))
+    result = GoalLoop(backend=backend, planner=planner, sleep=sleeps.append).run(
+        GoalRequest(goal="g", success_criteria="c")
+    )
 
     assert result.status == "completed"
     assert backend.clipboard_reads == 1
@@ -1151,7 +1146,12 @@ def test_goal_loop_executes_micro_batch_and_reports_unchanged_clipboard():
     assert result.steps[0].action == "batch"
     assert "clipboard: 13 chars (Comment Image)" in (result.steps[0].message or "")
     assert "clipboard: UNCHANGED (still 13 chars: Comment Image)" in (result.steps[1].message or "")
-    assert backend.actions[0] == {"type": "click", "point": {"x": 20, "y": 30}, "button": "left", "count": 3}
+    assert backend.actions[0] == {
+        "type": "click",
+        "point": {"x": 20, "y": 30},
+        "button": "left",
+        "count": 3,
+    }
     assert backend.actions[1] == {"type": "key", "keys": "^c"}
 
 
@@ -1692,7 +1692,7 @@ def test_goal_loop_drag_grounds_descriptions_concurrently():
 
 
 def test_lalc_locator_saves_probe_cache_after_fresh_probe(monkeypatch, tmp_path):
-    import cecli.helpers.computer_use.probe_cache as probe_cache
+    import cecli.helpers.computer_use.grounding.probe_cache as probe_cache
 
     saved = []
 

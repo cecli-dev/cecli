@@ -17,7 +17,9 @@ def _context(monkeypatch, agent_config=None):
     monkeypatch.setattr(app_harness, "is_app_harness_available", lambda: True)
     monkeypatch.setattr("cecli.coders.agent_coder.platform.system", lambda: "Linux")
     monkeypatch.setattr("cecli.helpers.app_harness.interop.is_wsl", lambda: False)
-    coder = SimpleNamespace() if agent_config is None else SimpleNamespace(agent_config=agent_config)
+    coder = (
+        SimpleNamespace() if agent_config is None else SimpleNamespace(agent_config=agent_config)
+    )
     return AgentCoder.get_app_automation_context(coder)
 
 

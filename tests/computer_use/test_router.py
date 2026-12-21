@@ -48,9 +48,13 @@ def test_goal_loop_routes_plan_with_single_planner_call():
         }
 
     decisions = [
-        RouteDecision(route="click", target="File menu", confidence=0.9, input_tokens=10, output_tokens=2),
+        RouteDecision(
+            route="click", target="File menu", confidence=0.9, input_tokens=10, output_tokens=2
+        ),
         RouteDecision(route="next_step", confidence=0.95, input_tokens=10, output_tokens=2),
-        RouteDecision(route="click", target="Save button", confidence=0.92, input_tokens=10, output_tokens=2),
+        RouteDecision(
+            route="click", target="Save button", confidence=0.92, input_tokens=10, output_tokens=2
+        ),
         RouteDecision(route="done", confidence=0.99, input_tokens=10, output_tokens=2),
     ]
     seen_steps = []
@@ -62,7 +66,9 @@ def test_goal_loop_routes_plan_with_single_planner_call():
     loop = GoalLoop(
         backend=backend,
         planner=planner,
-        locator=LalcLocator(locate_fn=lambda frame, desc: Point(8, 9) if "File" in desc else Point(20, 22)),
+        locator=LalcLocator(
+            locate_fn=lambda frame, desc: Point(8, 9) if "File" in desc else Point(20, 22)
+        ),
         router=PlanRouter(route_fn=route_fn),
     )
     result = loop.run(GoalRequest(goal="save file", success_criteria="saved", max_steps=10))
@@ -87,7 +93,9 @@ def test_goal_loop_escalates_back_to_planner_on_replan_and_step_cap():
         return replies.pop(0)
 
     router = PlanRouter(
-        route_fn=lambda _state, _plan: RouteDecision(route="click", target="Button", confidence=0.9),
+        route_fn=lambda _state, _plan: RouteDecision(
+            route="click", target="Button", confidence=0.9
+        ),
         max_actions_per_step=2,
     )
     loop = GoalLoop(
@@ -175,7 +183,9 @@ def test_goal_loop_rejects_premature_done_and_flushes_stream():
         locator=LalcLocator(locate_fn=lambda frame, desc: Point(5, 5)),
         verify_done_fn=lambda _frame, _req: (checks.pop(0), 12, 3),
     )
-    result = loop.run(GoalRequest(goal="copy 2 posts to notepad", success_criteria="both pasted", max_steps=6))
+    result = loop.run(
+        GoalRequest(goal="copy 2 posts to notepad", success_criteria="both pasted", max_steps=6)
+    )
     assert result.status == "completed"
     assert result.summary == "all done now"
     assert len(result.steps) == 2
@@ -228,8 +238,12 @@ def test_streaming_last_usage_resets_every_step_no_triangular_accumulation():
 
     try:
         frame = ScreenFrame(frame_id="f1", png=b"", width=10, height=10)
-        s1 = GoalState(goal="g", success_criteria="c", app=None, inputs=None, step=1, max_steps=5, frame=frame)
-        s2 = GoalState(goal="g", success_criteria="c", app=None, inputs=None, step=2, max_steps=5, frame=frame)
+        s1 = GoalState(
+            goal="g", success_criteria="c", app=None, inputs=None, step=1, max_steps=5, frame=frame
+        )
+        s2 = GoalState(
+            goal="g", success_criteria="c", app=None, inputs=None, step=2, max_steps=5, frame=frame
+        )
         planner.next_action(s1)
         assert planner.last_usage == {"input_tokens": 100, "output_tokens": 10}
         planner.next_action(s2)
@@ -269,7 +283,9 @@ def test_goal_loop_redispatches_non_json_planner_errors_with_example():
         calls += 1
 
         if calls == 1:
-            raise ValueError("Planner stream ended without a valid JSON action (finish_reason=stop)")
+            raise ValueError(
+                "Planner stream ended without a valid JSON action (finish_reason=stop)"
+            )
 
         assert state.last_action is not None
         assert "add some JSON actions inline" in state.last_action["message"]

@@ -6,15 +6,15 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from cecli.helpers.computer_use import probe_cache
 from cecli.helpers.computer_use.config import ComputerUseSettings
-from cecli.helpers.computer_use.manager import ComputerGoalManager, ManagedGoal
-from cecli.helpers.computer_use.probe_cache import (
+from cecli.helpers.computer_use.grounding import probe_cache
+from cecli.helpers.computer_use.grounding.probe_cache import (
     DEFAULT_CACHE_PATH,
     DEFAULT_TTL_S,
     load_cached_mode_family,
     save_cached_mode_family,
 )
+from cecli.helpers.computer_use.manager import ComputerGoalManager, ManagedGoal
 from cecli.helpers.computer_use.types import GoalRequest
 
 
@@ -66,7 +66,9 @@ def test_entries_are_keyed_by_api_and_model_name(tmp_path):
     save_cached_mode_family("openai", "other-model", "distribution", cache_path=cache_path)
 
     assert load_cached_mode_family("openai", "shared-model", cache_path=cache_path) == "choice"
-    assert load_cached_mode_family("gemini", "shared-model", cache_path=cache_path) == "distribution"
+    assert (
+        load_cached_mode_family("gemini", "shared-model", cache_path=cache_path) == "distribution"
+    )
     assert load_cached_mode_family("openai", "other-model", cache_path=cache_path) == "distribution"
     assert load_cached_mode_family("gemini", "other-model", cache_path=cache_path) is None
 
@@ -183,7 +185,7 @@ def test_build_loop_forwards_cached_mode_family_and_probe_cache_key(monkeypatch)
 
     monkeypatch.setattr(probe_cache, "load_cached_mode_family", fake_load)
     monkeypatch.setattr(
-        "cecli.helpers.computer_use.lalc.LookAndLookCloser",
+        "cecli.helpers.computer_use.grounding.lalc.LookAndLookCloser",
         FakeLookAndLookCloser,
     )
     monkeypatch.setattr(
@@ -235,7 +237,7 @@ def test_build_loop_omits_mode_family_when_cache_is_empty(monkeypatch):
         lambda api, model_name, **kwargs: None,
     )
     monkeypatch.setattr(
-        "cecli.helpers.computer_use.lalc.LookAndLookCloser",
+        "cecli.helpers.computer_use.grounding.lalc.LookAndLookCloser",
         FakeLookAndLookCloser,
     )
     monkeypatch.setattr(
@@ -276,7 +278,7 @@ def test_build_loop_falls_back_when_locator_lacks_probe_cache_key(monkeypatch):
         lambda api, model_name, **kwargs: None,
     )
     monkeypatch.setattr(
-        "cecli.helpers.computer_use.lalc.LookAndLookCloser",
+        "cecli.helpers.computer_use.grounding.lalc.LookAndLookCloser",
         lambda **kwargs: SimpleNamespace(**kwargs),
     )
     monkeypatch.setattr(

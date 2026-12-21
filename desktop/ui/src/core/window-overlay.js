@@ -35,29 +35,29 @@ export async function set_native_overlay(
 ) {
   if (!is_tauri_desktop()) return false;
 
-  try {
-    return Boolean(
-      await invoke('set_overlay_mode', {
-        enabled: Boolean(enabled),
-        width,
-        height,
-      }),
-    );
-  } catch (error) {
-    console.warn('set_overlay_mode failed:', error);
-    return false;
-  }
+  const { ok, value } = await _invoke_overlay_command('set_overlay_mode', {
+    enabled: Boolean(enabled),
+    width,
+    height,
+  });
+  return ok ? Boolean(value) : false;
 }
 
 /** Begin dragging the native overlay window when running inside Tauri. */
 export async function start_native_overlay_drag() {
   if (!is_tauri_desktop()) return false;
 
+  const { ok } = await _invoke_overlay_command('start_overlay_drag');
+  return ok;
+}
+
+/** Invoke an overlay Tauri command, logging failures and reporting success. */
+async function _invoke_overlay_command(command, args) {
   try {
-    await invoke('start_overlay_drag');
-    return true;
+    const value = args === undefined ? await invoke(command) : await invoke(command, args);
+    return { ok: true, value };
   } catch (error) {
-    console.warn('start_overlay_drag failed:', error);
-    return false;
+    console.warn(`${command} failed:`, error);
+    return { ok: false, value: undefined };
   }
 }

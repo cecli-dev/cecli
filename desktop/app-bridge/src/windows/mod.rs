@@ -6,6 +6,8 @@
 #[cfg(windows)]
 pub mod actions;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 pub mod element;
 #[cfg(windows)]
 pub mod enumerate;

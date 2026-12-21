@@ -114,12 +114,11 @@ class StreamResponseAccumulator:
         message = _field(choice, "message") if choice is not None else None
 
         if message is not None and self.provider_specific_fields:
-            message_psf = _field(message, "provider_specific_fields")
-
-            if not isinstance(message_psf, dict):
-                message_psf = {}
-
-            message_psf.update(self.provider_specific_fields)
+            message_psf = _merge_provider_fields(
+                _field(message, "provider_specific_fields"),
+                self.provider_specific_fields,
+                copy_existing=False,
+            )
 
             try:
                 message.provider_specific_fields = message_psf
@@ -172,14 +171,11 @@ class StreamResponseAccumulator:
             message["reasoning_content"] = reasoning
 
         if self.provider_specific_fields:
-            existing_psf = message.get("provider_specific_fields")
-
-            if not isinstance(existing_psf, dict):
-                existing_psf = {}
-
-            merged_psf = dict(existing_psf)
-            merged_psf.update(self.provider_specific_fields)
-            message["provider_specific_fields"] = merged_psf
+            message["provider_specific_fields"] = _merge_provider_fields(
+                message.get("provider_specific_fields"),
+                self.provider_specific_fields,
+                copy_existing=True,
+            )
 
         return message
 
@@ -220,9 +216,7 @@ def extract_provider_specific_fields(chunks: Any) -> Dict[str, Any]:
             delta = _field(choice, "delta") if choice is not None else None
 
             if delta is not None:
-                merge_provider_specific_fields(
-                    merged, _field(delta, "provider_specific_fields")
-                )
+                merge_provider_specific_fields(merged, _field(delta, "provider_specific_fields"))
         except (AttributeError, IndexError):
             continue
 
@@ -314,3 +308,19 @@ def _field(obj: Any, name: str) -> Any:
         return obj.get(name)
 
     return getattr(obj, name, None)
+
+
+def _merge_provider_fields(
+    existing: Any,
+    source: Dict[str, Any],
+    *,
+    copy_existing: bool,
+) -> Dict[str, Any]:
+    if isinstance(existing, dict):
+        target = dict(existing) if copy_existing else existing
+    else:
+        target = {}
+
+    target.update(source)
+
+    return target

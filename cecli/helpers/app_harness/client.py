@@ -6,24 +6,17 @@ validates versions, and sends requests with the token attached.
 """
 
 from __future__ import annotations
-import base64
 
-import ipaddress
+import base64
 import json
-import os
-import shutil
-import socket
 import subprocess
-import sys
+import sys  # noqa: F401
 import threading
 import time
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import clipboard
+from . import clipboard, transport
 from .constants import DEFAULT_LOCATOR_LIMIT
 from .keys import chord_to_sendkeys, chords_to_sendkeys, normalize_keys_spec
 from .locator import CompoundSelector, Locator, MatchPlan, compile_match, parse, select
@@ -36,13 +29,26 @@ from .models import (
     Snapshot,
     StateInfo,
     Window,
-    error_details,
+)
+from .transport import (  # noqa: F401
+    EXPECTED_BRIDGE_VERSION,
+    AppHarnessError,
+    BridgeFile,
+    BridgeUnavailable,
+    VersionMismatch,
+    _as_int,
+    _bridge_file_candidates,
+    _bridge_file_reachable,
+    _check_connection,
+    _envelope_notes,
+    _find_binary,
+    _is_windows_bridge,
+    _resolve_timeout_ms,
+    _resolve_transport_mode,
+    _unwrap_envelope,
+    _url_opener,
 )
 
-EXPECTED_BRIDGE_VERSION = "0.1.0"
-CONNECT_TIMEOUT_SECONDS = 2.0
-BRIDGE_PROBE_TIMEOUT_SECONDS = 0.5
-DEFAULT_READ_TIMEOUT_MS = 30_000
 _ROUTE_FALLBACK_KINDS = ("unsupported", "not_found", "unknown_route", "route_not_found")
 _TEXT_FALLBACK_KINDS = (
     "unsupported",
@@ -61,104 +67,14 @@ _DIALOG_DISMISS_LIMIT = 10
 _DIALOG_CLASS_NAMES = ("#32770", "NUIDialog", "MsoDlg")
 
 
-class AppHarnessError(Exception):
-    """An error reported by the bridge or the local client."""
-
-    def __init__(self, kind: str, message: str, details: dict[str, Any] | None = None) -> None:
-        """Record the kind and message; ``details`` holds bridge recovery hints."""
-
-        super().__init__(message)
-        self.kind = kind
-        self.message = message
-        parsed = error_details(details) or {}
-
-        for key, value in (details or {}).items():
-            parsed.setdefault(key, value)
-
-        self.details = parsed or None
-
-    def __str__(self) -> str:
-        return self.message
-
-
-class BridgeUnavailable(AppHarnessError):
-    """The bridge is missing, stale, or refusing connections."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__("bridge_unavailable", message)
-
-
-class VersionMismatch(AppHarnessError):
-    """``bridge.json`` was written by an incompatible bridge."""
-
-    def __init__(self, found: str, expected: str = EXPECTED_BRIDGE_VERSION) -> None:
-        super().__init__(
-            "version_mismatch",
-            f"bridge version {found or '<missing>'} does not match client version {expected}",
-        )
-        self.found = found
-        self.expected = expected
-
-
-@dataclass
-class BridgeFile:
-    """Contents of ``bridge.json``."""
-
-    version: str = ""
-    platform: str = ""
-    host: str = "127.0.0.1"
-    port: int = 0
-    token: str = ""
-    pid: int = 0
-    mode: str = ""
-    started_at: str = ""
-    path: Path | None = None
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any], path: Path | None = None) -> BridgeFile:
-        """Build a bridge description from decoded JSON."""
-
-        return cls(
-            version=_as_str(data.get("version")),
-            platform=_as_str(data.get("platform")),
-            host=_as_str(data.get("host"), default="127.0.0.1"),
-            port=_as_int(data.get("port")),
-            token=_as_str(data.get("token")),
-            pid=_as_int(data.get("pid")),
-            mode=_as_str(data.get("mode")),
-            started_at=_as_str(data.get("started_at")),
-            path=path,
-        )
-
-    @property
-    def base_url(self) -> str:
-        """Loopback base URL for requests."""
-
-        return f"http://{self.host}:{self.port}"
-
-
 def discover_bridge_file(*, prefer_windows: bool = False) -> Path | None:
     """Return the ``bridge.json`` path for this user, or ``None`` when absent."""
 
-    override = os.environ.get("CECLI_BRIDGE_FILE")
-
-    if override:
-        return Path(override).expanduser()
-
-    candidates = [candidate for candidate in _bridge_file_candidates() if candidate.exists()]
-
-    if not candidates:
-        return None
-
-    if len(candidates) == 1:
-        return candidates[0]
-
-    from . import interop
-
-    if not interop.is_wsl():
-        return candidates[0]
-
-    return _select_wsl_bridge_file(candidates, prefer_windows=prefer_windows)
+    return transport.discover_bridge_file(
+        prefer_windows=prefer_windows,
+        _candidates=_bridge_file_candidates,
+        _reachable=_bridge_file_reachable,
+    )
 
 
 def load_bridge_file(path: Path | None = None) -> BridgeFile:
@@ -169,40 +85,7 @@ def load_bridge_file(path: Path | None = None) -> BridgeFile:
     Set ``CECLI_BRIDGE_VERSION_SKIP=1`` to bypass the version check in tests.
     """
 
-    bridge_path = Path(path).expanduser() if path is not None else discover_bridge_file()
-
-    if bridge_path is None:
-        raise BridgeUnavailable(
-            "bridge.json was not found; install and run ce-underscore or pass --ensure-bridge"
-        )
-
-    try:
-        data = json.loads(bridge_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise BridgeUnavailable(f"bridge.json was not found at {bridge_path}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BridgeUnavailable(f"bridge.json at {bridge_path} is unreadable: {exc}") from exc
-
-    if not isinstance(data, dict):
-        raise BridgeUnavailable(f"bridge.json at {bridge_path} is not a JSON object")
-
-    bridge = BridgeFile.from_dict(data, path=bridge_path)
-
-    if bridge.port <= 0 or not bridge.token:
-        raise BridgeUnavailable(
-            f"bridge.json at {bridge_path} is incomplete; restart ce-underscore"
-        )
-
-    if not _is_loopback_host(bridge.host):
-        raise BridgeUnavailable(
-            f"bridge.json at {bridge_path} names a non-loopback host; refusing to send the token"
-        )
-
-    if os.environ.get("CECLI_BRIDGE_VERSION_SKIP") != "1":
-        if bridge.version != EXPECTED_BRIDGE_VERSION:
-            raise VersionMismatch(bridge.version, EXPECTED_BRIDGE_VERSION)
-
-    return bridge
+    return transport.load_bridge_file(path, _discover=discover_bridge_file)
 
 
 class AppClient:
@@ -448,55 +331,11 @@ class AppClient:
         back to :meth:`find` in that case.
         """
 
-        match: dict[str, Any] = {}
-
-        if roles:
-            match["roles"] = list(roles)
-
-        for key, operand in (("name", name), ("value", value)):
-            compiled = _match_operand(operand)
-
-            if compiled is not None:
-                match[key] = compiled
-
-        if enabled is not None:
-            match["enabled"] = bool(enabled)
-
-        if sensitive is not None:
-            match["sensitive"] = bool(sensitive)
-
-        payload: dict[str, Any] = {"window": window, "match": match}
-
-        if limit is not None and limit >= 0:
-            payload["limit"] = limit
-
-        if max_depth is not None:
-            payload["max_depth"] = max_depth
-
-        if max_elements is not None:
-            payload["max_elements"] = max_elements
-
-        if exclude_roles:
-            payload["exclude_roles"] = list(exclude_roles)
-
+        match = _find_match_spec(roles, name, value, enabled, sensitive)
+        payload = _find_payload(window, match, limit, max_depth, max_elements, exclude_roles)
         data = self._request("POST", "/api/app/find", payload)
 
-        if not isinstance(data, dict):
-            raise AppHarnessError("backend_error", "the bridge returned a non-object find result")
-
-        raw_matches = data.get("matches")
-        matches = (
-            [
-                Element.from_dict(item).bind(self, window)
-                for item in raw_matches
-                if isinstance(item, dict)
-            ]
-            if isinstance(raw_matches, list)
-            else []
-        )
-        count = _as_int(data.get("match_count"), default=len(matches))
-
-        return matches, count, bool(data.get("truncated"))
+        return _parse_find_response(data, self, window)
 
     def find_elements(
         self,
@@ -619,31 +458,25 @@ class AppClient:
         foreground window) or ``"foreground"`` (leave the target in front).
         """
 
-        args: dict[str, Any] = {
-            "value": value,
-            "keys": keys,
-            "point": point,
-            "direction": direction,
-            "amount": amount,
-            "extra": {},
-        }
-
-        for key, extra in (
-            ("row", row),
-            ("column", column),
-            ("button", button),
-            ("count", count),
-            ("text", text),
-            ("to_point", to_point),
-            ("duration_ms", duration_ms),
-            ("horizontal_percent", horizontal_percent),
-            ("vertical_percent", vertical_percent),
-        ):
-            if extra is not None:
-                args[key] = extra
-
-        if delivery_mode is not None:
-            args["delivery_mode"] = delivery_mode
+        args = _action_args(
+            value=value,
+            keys=keys,
+            point=point,
+            direction=direction,
+            amount=amount,
+            extra_fields=(
+                ("row", row),
+                ("column", column),
+                ("button", button),
+                ("count", count),
+                ("text", text),
+                ("to_point", to_point),
+                ("duration_ms", duration_ms),
+                ("horizontal_percent", horizontal_percent),
+                ("vertical_percent", vertical_percent),
+            ),
+            delivery_mode=delivery_mode,
+        )
         payload = {
             "window": window,
             "action": action,
@@ -651,18 +484,7 @@ class AppClient:
             "args": args,
         }
 
-        try:
-            result = ActionResult.from_dict(self._request("POST", "/api/app/action", payload))
-        except AppHarnessError as exc:
-            if exc.kind == "input_blocked":
-                raise self._enrich_blocked(exc) from exc
-
-            raise
-
-        if self._snapshot_cache is not None:
-            self._snapshot_cache.clear()
-
-        return result
+        return self._post_action(payload)
 
     def batch(self, operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Run several operations in order over one request.
@@ -1147,53 +969,16 @@ class AppClient:
     ) -> tuple[bytes, dict[str, Any]]:
         """Capture the whole screen plus physical-pixel coordinate metadata."""
 
-        payload: dict[str, Any] = {
-            "window": "",
-            "full_screen": True,
-            "include_metadata": True,
-            "format": fmt,
-            "quality": int(quality),
-        }
-
-        if max_side is not None:
-            payload["max_side"] = int(max_side)
-
-        if crop is not None:
-            payload["crop"] = [int(value) for value in crop]
-
+        payload = _screen_capture_payload(fmt, max_side, quality, crop)
         self._last_response_headers = {}
         raw = self._request_raw("POST", "/api/app/screenshot", payload)
 
         if raw.startswith(b"\xff\xd8\xff"):
             headers = getattr(self, "_last_response_headers", {}) or {}
-            metadata: dict[str, Any] = {}
-
-            for key, header_name, cast in (
-                ("width", "x-screen-width", int),
-                ("height", "x-screen-height", int),
-                ("origin_x", "x-screen-origin-x", int),
-                ("origin_y", "x-screen-origin-y", int),
-                ("scale", "x-screen-scale", float),
-            ):
-                value = headers.get(header_name)
-
-                if value is not None:
-                    try:
-                        metadata[key] = cast(value)
-                    except ValueError:
-                        pass
+            metadata = _screen_metadata_from_headers(headers)
 
             if not metadata and max_side is not None and crop is None:
-                cached = getattr(self, "_screen_metadata", None)
-
-                if cached is None:
-                    _png, cached = self.capture_screen(fmt="png", max_side=None, quality=quality)
-
-                    if cached:
-                        self._screen_metadata = dict(cached)
-
-                if cached:
-                    metadata = dict(cached)
+                metadata = self._fallback_screen_metadata(quality)
 
             if metadata and crop is None:
                 self._screen_metadata = dict(metadata)
@@ -1203,24 +988,7 @@ class AppClient:
         if raw.startswith(b"\x89PNG\r\n\x1a\n"):
             return raw, {}
 
-        try:
-            envelope = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise AppHarnessError(
-                "backend_error", "the bridge returned neither a PNG nor a JSON envelope"
-            ) from exc
-
-        self.last_notes = _envelope_notes(envelope)
-        data = _unwrap_envelope(envelope)
-
-        if not isinstance(data, dict) or not isinstance(data.get("png_base64"), str):
-            raise AppHarnessError("backend_error", "the screenshot response is missing image data")
-
-        png = base64.b64decode(data["png_base64"])
-        metadata = data.get("metadata")
-        metadata = dict(metadata) if isinstance(metadata, dict) else {}
-
-        return png, metadata
+        return self._decode_screen_capture_envelope(raw)
 
     def launch(
         self,
@@ -1269,21 +1037,7 @@ class AppClient:
     def close_transport(self) -> None:
         """Stop any Windows relay helper owned by this client."""
 
-        lock = getattr(self, "_relay_lock", None)
-
-        if lock is None:
-            relay = getattr(self, "_relay", None)
-            self._relay = None
-        else:
-            with lock:
-                relay = getattr(self, "_relay", None)
-                self._relay = None
-
-        if relay is not None:
-            try:
-                relay.close()
-            except Exception:
-                pass
+        transport.close_transport(self)
 
     def __enter__(self) -> AppClient:
         """Return this client for context-manager use."""
@@ -1322,6 +1076,44 @@ class AppClient:
         if isinstance(envelope, dict):
             _unwrap_envelope(envelope)
             raise AppHarnessError("backend_error", "the bridge returned JSON instead of a PNG")
+
+    def _fallback_screen_metadata(self, quality: int) -> dict[str, Any]:
+        """Capture PNG metadata when a JPEG response carried none."""
+
+        cached = getattr(self, "_screen_metadata", None)
+
+        if cached is None:
+            _png, cached = self.capture_screen(fmt="png", max_side=None, quality=quality)
+
+            if cached:
+                self._screen_metadata = dict(cached)
+
+        if cached:
+            return dict(cached)
+
+        return {}
+
+    def _decode_screen_capture_envelope(self, raw: bytes) -> tuple[bytes, dict[str, Any]]:
+        """Decode a JSON-envelope screenshot response."""
+
+        try:
+            envelope = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppHarnessError(
+                "backend_error", "the bridge returned neither a PNG nor a JSON envelope"
+            ) from exc
+
+        self.last_notes = _envelope_notes(envelope)
+        data = _unwrap_envelope(envelope)
+
+        if not isinstance(data, dict) or not isinstance(data.get("png_base64"), str):
+            raise AppHarnessError("backend_error", "the screenshot response is missing image data")
+
+        png = base64.b64decode(data["png_base64"])
+        metadata = data.get("metadata")
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+
+        return png, metadata
 
     def _resolve_bridge(self, ensure_bridge: bool) -> BridgeFile:
         try:
@@ -1402,27 +1194,9 @@ class AppClient:
     def _request_bytes(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> bytes:
-        mode = self.transport
-
-        if mode == "relay":
-            return self._relay_request_bytes(method, path, payload)
-
-        can_relay = mode == "auto" and self._relay_eligible()
-
-        if can_relay:
-            if self._direct_unreachable:
-                return self._relay_request_bytes(method, path, payload)
-
-            try:
-                _check_connection(self.bridge.host, self.bridge.port)
-            except BridgeUnavailable:
-                self._direct_unreachable = True
-
-                return self._relay_request_bytes(method, path, payload)
-
-            return self._direct_request_bytes(method, path, payload, check=False)
-
-        return self._direct_request_bytes(method, path, payload)
+        return transport.request_bytes(
+            self, method, path, payload, check_connection=_check_connection
+        )
 
     def _direct_request_bytes(
         self,
@@ -1432,80 +1206,23 @@ class AppClient:
         *,
         check: bool = True,
     ) -> bytes:
-        if check:
-            _check_connection(self.bridge.host, self.bridge.port)
-
-        data = None
-
-        if payload is not None:
-            data = json.dumps(payload).encode("utf-8")
-
-        request = urllib.request.Request(
-            f"{self.bridge.base_url}{path}",
-            data=data,
-            method=method,
-            headers={
-                "X-Cecli-Token": self.bridge.token,
-                "Content-Type": "application/json",
-                "Accept": "application/json, image/png, image/jpeg",
-            },
+        return transport.direct_request_bytes(
+            self,
+            method,
+            path,
+            payload,
+            check=check,
+            check_connection=_check_connection,
+            opener=_url_opener,
         )
 
-        stalled = f"the bridge did not answer in time: {method} {path}"
-
-        try:
-            with _url_opener().open(request, timeout=self.timeout_ms / 1000.0) as response:
-                self._last_response_headers = {
-                    str(key).lower(): str(value)
-                    for key, value in response.headers.items()
-                }
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            raise _http_error(exc) from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                raise AppHarnessError("uncertain", stalled) from exc
-
-            raise BridgeUnavailable(f"cannot reach the bridge: {exc.reason}") from exc
-        except (TimeoutError, socket.timeout) as exc:
-            raise AppHarnessError("uncertain", stalled) from exc
-        except OSError as exc:
-            raise BridgeUnavailable(f"cannot reach the bridge: {exc}") from exc
-
     def _relay_eligible(self) -> bool:
-        from . import interop
-
-        return interop.is_wsl() and _is_windows_bridge(self.bridge)
+        return transport.relay_eligible(self)
 
     def _relay_request_bytes(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> bytes:
-        from .relay import RelayError, WindowsBridgeRelay
-
-        relay = self._relay
-
-        if relay is None:
-            with self._relay_lock:
-                relay = self._relay
-
-                if relay is None:
-                    relay = WindowsBridgeRelay(self.bridge, timeout_ms=self.timeout_ms)
-                    self._relay = relay
-
-        stalled = f"the bridge did not answer in time: {method} {path}"
-
-        try:
-            result = relay.request(method, path, payload, timeout_ms=self.timeout_ms)
-        except RelayError as exc:
-            if exc.kind == "http":
-                raise _http_response_error(exc.status or 500, exc.reason, exc.body or b"") from exc
-
-            if exc.kind in ("timeout", "uncertain"):
-                raise AppHarnessError("uncertain", stalled) from exc
-
-            raise BridgeUnavailable(f"cannot reach the bridge: {exc.message}") from exc
-
-        return result.body
+        return transport.relay_request_bytes(self, method, path, payload)
 
     def _resolve_point(
         self, window: str, target: dict[str, Any] | None, point: Any
@@ -1715,284 +1432,21 @@ class AppClient:
             details,
         )
 
+    def _post_action(self, payload: dict[str, Any]) -> ActionResult:
+        """Send an action payload, enriching blocked-input errors."""
 
-def _bridge_file_candidates() -> list[Path]:
-    if sys.platform == "win32":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        return [Path(local_app_data) / "cecli" / "bridge.json"] if local_app_data else []
-
-    if sys.platform == "darwin":
-        return [Path.home() / "Library" / "Application Support" / "cecli" / "bridge.json"]
-
-    candidates: list[Path] = []
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-
-    if runtime_dir:
-        candidates.append(Path(runtime_dir) / "cecli" / "bridge.json")
-
-    candidates.append(Path.home() / ".cache" / "cecli" / "bridge.json")
-
-    for root in _wsl_windows_user_roots():
-        candidates.append(root / "AppData" / "Local" / "cecli" / "bridge.json")
-
-    return candidates
-
-
-def _select_wsl_bridge_file(
-    candidates: list[Path], *, prefer_windows: bool = False
-) -> Path:
-    """Select the best bridge candidate on WSL.
-
-    By default prefers a reachable local bridge, then a Windows bridge candidate.
-    When *prefer_windows* is True (e.g. whole-screen computer use where WSLg X11
-    capture fails), prefers a Windows bridge candidate first.
-    """
-
-    windows: list[Path] = []
-    local: list[Path] = []
-
-    for candidate in candidates:
-        if _candidate_is_windows(candidate):
-            windows.append(candidate)
-        else:
-            local.append(candidate)
-
-    if prefer_windows and windows:
-        return windows[0]
-
-    for candidate in local:
-        if _bridge_file_reachable(candidate):
-            return candidate
-
-    if windows:
-        return windows[0]
-
-    return local[0] if local else candidates[0]
-
-
-def _candidate_is_windows(path: Path) -> bool:
-    """Return whether a bridge candidate describes a Windows bridge."""
-
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        data = None
-
-    if isinstance(data, dict):
-        platform = _as_str(data.get("platform")).strip().casefold()
-
-        if platform == "windows":
-            return True
-
-        if platform:
-            return False
-
-    text = str(path).replace("\\", "/").casefold()
-
-    return text.startswith("/mnt/") or "/appdata/local/cecli/bridge.json" in text
-
-
-def _bridge_file_reachable(path: Path) -> bool:
-    """Return whether a bridge.json candidate accepts loopback connections."""
-
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-
-    if not isinstance(data, dict):
-        return False
-
-    host = _as_str(data.get("host"), default="127.0.0.1") or "127.0.0.1"
-    port = _as_int(data.get("port"))
-
-    if port <= 0:
-        return False
-
-    try:
-        with socket.create_connection((host, port), timeout=BRIDGE_PROBE_TIMEOUT_SECONDS):
-            return True
-    except OSError:
-        return False
-
-
-def _is_windows_bridge(bridge: BridgeFile) -> bool:
-    """Return whether ``bridge`` belongs to a Windows bridge process."""
-
-    platform = (bridge.platform or "").strip().casefold()
-
-    if platform == "windows":
-        return True
-
-    if platform:
-        return False
-
-    return _candidate_is_windows(bridge.path) if bridge.path is not None else False
-
-
-def _resolve_transport_mode(explicit: str | None) -> str:
-    """Return the app-harness transport mode: ``auto``, ``direct``, or ``relay``."""
-
-    raw = explicit if explicit is not None else os.environ.get("CECLI_APP_TRANSPORT")
-
-    if not raw:
-        return "auto"
-
-    mode = str(raw).strip().casefold()
-
-    return mode if mode in ("auto", "direct", "relay") else "auto"
-
-
-def _resolve_timeout_ms(timeout_ms: int | None) -> int:
-    if timeout_ms is not None:
-        return max(1, timeout_ms)
-
-    override = os.environ.get("CECLI_APP_TIMEOUT_MS")
-
-    if override:
         try:
-            return max(1, int(override))
-        except ValueError:
-            pass
+            result = ActionResult.from_dict(self._request("POST", "/api/app/action", payload))
+        except AppHarnessError as exc:
+            if exc.kind == "input_blocked":
+                raise self._enrich_blocked(exc) from exc
 
-    return DEFAULT_READ_TIMEOUT_MS
+            raise
 
+        if self._snapshot_cache is not None:
+            self._snapshot_cache.clear()
 
-def _find_binary() -> Path | None:
-    override = os.environ.get("CECLI_CE_UNDERSCORE")
-
-    if override:
-        return Path(override).expanduser()
-
-    candidates: list[Path] = []
-
-    if sys.platform == "win32":
-        local_app_data = os.environ.get("LOCALAPPDATA")
-
-        if local_app_data:
-            base = Path(local_app_data)
-            # Tauri's currentUser installer puts the app in
-            # ``%LOCALAPPDATA%\<productName>``; older per-user layouts used
-            # ``Programs\<productName>``.  The bundle's product name is not
-            # guaranteed to match the binary, which is ``mainBinaryName``.
-            for folder in ("cecli", "ce-underscore"):
-                candidates.append(base / folder / "ce-underscore.exe")
-                candidates.append(base / "Programs" / folder / "ce-underscore.exe")
-
-        candidates.append(Path("C:/Program Files/cecli/ce-underscore.exe"))
-        candidates.append(Path("C:/Program Files/ce-underscore/ce-underscore.exe"))
-    elif sys.platform == "darwin":
-        for app in ("cecli", "ce-underscore"):
-            candidates.append(Path(f"/Applications/{app}.app/Contents/MacOS/ce-underscore"))
-    else:
-        wsl_roots = _wsl_windows_user_roots()
-
-        if wsl_roots:
-            for root in wsl_roots:
-                base = root / "AppData" / "Local"
-
-                for folder in ("cecli", "ce-underscore"):
-                    candidates.append(base / folder / "ce-underscore.exe")
-                    candidates.append(base / "Programs" / folder / "ce-underscore.exe")
-
-            candidates.append(Path("/mnt/c/Program Files/cecli/ce-underscore.exe"))
-            candidates.append(Path("/mnt/c/Program Files/ce-underscore/ce-underscore.exe"))
-
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-
-    found = shutil.which("ce-underscore")
-    return Path(found) if found else None
-
-
-def _check_connection(host: str, port: int) -> None:
-    try:
-        with socket.create_connection((host, port), timeout=CONNECT_TIMEOUT_SECONDS):
-            pass
-    except OSError as exc:
-        raise BridgeUnavailable(
-            f"cannot connect to the bridge at {host}:{port}: {exc}; restart ce-underscore"
-        ) from exc
-
-
-def _unwrap_envelope(envelope: Any) -> Any:
-    if not isinstance(envelope, dict):
-        raise AppHarnessError("backend_error", "bridge returned a non-object response")
-
-    if envelope.get("ok"):
-        return envelope.get("data") or {}
-
-    error = envelope.get("error") or {}
-
-    if not isinstance(error, dict):
-        raise AppHarnessError("backend_error", str(error))
-
-    kind = _as_str(error.get("type"), default="backend_error")
-    message = _as_str(error.get("message"), default="the bridge rejected the request")
-    raise AppHarnessError(kind, message, details=error.get("details"))
-
-
-def _envelope_notes(envelope: Any) -> list[str]:
-    """Return the non-fatal notes a successful envelope carries."""
-
-    if not isinstance(envelope, dict):
-        return []
-
-    notes = envelope.get("notes")
-
-    if not isinstance(notes, list):
-        return []
-
-    return [str(note) for note in notes if str(note).strip()]
-
-
-def _http_error(exc: urllib.error.HTTPError) -> AppHarnessError:
-    body = b""
-
-    try:
-        body = exc.read()
-    except OSError:
-        pass
-
-    return _http_response_error(exc.code, exc.reason, body)
-
-
-def _http_response_error(code: int, reason: Any, body: bytes) -> AppHarnessError:
-    """Map an HTTP error status and body to an ``AppHarnessError``."""
-
-    if code in (401, 403):
-        return AppHarnessError("unauthorized", "the bridge rejected the token")
-
-    try:
-        envelope = json.loads(body.decode("utf-8")) if body else None
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        envelope = None
-
-    if isinstance(envelope, dict) and envelope.get("error"):
-        try:
-            _unwrap_envelope(envelope)
-        except AppHarnessError as error:
-            return error
-
-    return AppHarnessError("backend_error", f"bridge HTTP error {code}: {reason}")
-
-
-def _as_str(value: Any, default: str = "") -> str:
-    if value is None:
-        return default
-
-    return str(value)
-
-
-def _as_int(value: Any, default: int = 0) -> int:
-    if value is None or isinstance(value, bool):
-        return default
-
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+        return result
 
 
 def _match_operand(operand: dict[str, Any] | str | None) -> dict[str, Any] | None:
@@ -2214,38 +1668,145 @@ def _paste_chord() -> str:
     return "^v"
 
 
-def _is_loopback_host(host: str | None) -> bool:
-    """Return whether ``host`` names this machine's loopback interface."""
+def _action_args(
+    *,
+    value: Any,
+    keys: Any,
+    point: Any,
+    direction: Any,
+    amount: Any,
+    extra_fields: Sequence[tuple[str, Any]],
+    delivery_mode: str | None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "value": value,
+        "keys": keys,
+        "point": point,
+        "direction": direction,
+        "amount": amount,
+        "extra": {},
+    }
 
-    text = (host or "").strip().lower()
+    for key, extra in extra_fields:
+        if extra is not None:
+            args[key] = extra
 
-    if text == "localhost":
-        return True
+    if delivery_mode is not None:
+        args["delivery_mode"] = delivery_mode
 
-    try:
-        return ipaddress.ip_address(text).is_loopback
-    except ValueError:
-        return False
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects so the bridge token cannot be forwarded elsewhere."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+    return args
 
 
-def _url_opener() -> urllib.request.OpenerDirector:
-    """Build an opener that ignores proxies and refuses redirects."""
+def _find_match_spec(
+    roles: Sequence[str],
+    name: dict[str, Any] | str | None,
+    value: dict[str, Any] | str | None,
+    enabled: bool | None,
+    sensitive: bool | None,
+) -> dict[str, Any]:
+    match: dict[str, Any] = {}
 
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    if roles:
+        match["roles"] = list(roles)
+
+    for key, operand in (("name", name), ("value", value)):
+        compiled = _match_operand(operand)
+
+        if compiled is not None:
+            match[key] = compiled
+
+    if enabled is not None:
+        match["enabled"] = bool(enabled)
+
+    if sensitive is not None:
+        match["sensitive"] = bool(sensitive)
+
+    return match
 
 
-def _wsl_windows_user_roots() -> list[Path]:
-    """Return Windows user roots when running under WSL, else an empty list."""
-    from . import interop
+def _find_payload(
+    window: str,
+    match: dict[str, Any],
+    limit: int | None,
+    max_depth: int | None,
+    max_elements: int | None,
+    exclude_roles: Sequence[str] | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"window": window, "match": match}
 
-    if not interop.is_wsl():
-        return []
+    if limit is not None and limit >= 0:
+        payload["limit"] = limit
 
-    return interop._windows_user_roots()
+    if max_depth is not None:
+        payload["max_depth"] = max_depth
+
+    if max_elements is not None:
+        payload["max_elements"] = max_elements
+
+    if exclude_roles:
+        payload["exclude_roles"] = list(exclude_roles)
+
+    return payload
+
+
+def _parse_find_response(data: Any, client: Any, window: str) -> tuple[list[Element], int, bool]:
+    if not isinstance(data, dict):
+        raise AppHarnessError("backend_error", "the bridge returned a non-object find result")
+
+    raw_matches = data.get("matches")
+    matches = (
+        [
+            Element.from_dict(item).bind(client, window)
+            for item in raw_matches
+            if isinstance(item, dict)
+        ]
+        if isinstance(raw_matches, list)
+        else []
+    )
+    count = _as_int(data.get("match_count"), default=len(matches))
+
+    return matches, count, bool(data.get("truncated"))
+
+
+def _screen_capture_payload(
+    fmt: str,
+    max_side: int | None,
+    quality: int,
+    crop: tuple[int, int, int, int] | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "window": "",
+        "full_screen": True,
+        "include_metadata": True,
+        "format": fmt,
+        "quality": int(quality),
+    }
+
+    if max_side is not None:
+        payload["max_side"] = int(max_side)
+
+    if crop is not None:
+        payload["crop"] = [int(value) for value in crop]
+
+    return payload
+
+
+def _screen_metadata_from_headers(headers: dict[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+
+    for key, header_name, cast in (
+        ("width", "x-screen-width", int),
+        ("height", "x-screen-height", int),
+        ("origin_x", "x-screen-origin-x", int),
+        ("origin_y", "x-screen-origin-y", int),
+        ("scale", "x-screen-scale", float),
+    ):
+        value = headers.get(header_name)
+
+        if value is not None:
+            try:
+                metadata[key] = cast(value)
+            except ValueError:
+                pass
+
+    return metadata

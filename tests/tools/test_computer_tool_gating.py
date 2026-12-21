@@ -87,9 +87,7 @@ def test_registry_does_not_enable_computer_via_includelist_without_flag():
 
 def test_agent_config_leaves_gated_tool_lists_to_registry():
     coder = SimpleNamespace(args=None, start_up_errors=[])
-    config = AgentCoder._get_agent_config(
-        coder, {"tools_includelist": ["computer", "shell"]}
-    )
+    config = AgentCoder._get_agent_config(coder, {"tools_includelist": ["computer", "shell"]})
 
     assert config["computer_use"] is False
     assert config["tools_includelist"] == ["computer", "shell", "yield"]
@@ -102,9 +100,7 @@ def test_registry_adds_gated_tool_when_enabled():
     ToolRegistry._registry.clear()
     ToolRegistry.initialize_registry()
 
-    registry = ToolRegistry.build_registry(
-        {"computer_use": True, "tools_includelist": ["shell"]}
-    )
+    registry = ToolRegistry.build_registry({"computer_use": True, "tools_includelist": ["shell"]})
 
     assert "computer" in registry
     assert "shell" in registry

@@ -92,9 +92,7 @@ def _message_text(message):
     if isinstance(content, str):
         return content
 
-    return "\n".join(
-        str(part.get("text", "")) for part in content if part.get("type") == "text"
-    )
+    return "\n".join(str(part.get("text", "")) for part in content if part.get("type") == "text")
 
 
 def test_coder_planner_keeps_screenshots_until_step_compaction():

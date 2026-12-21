@@ -154,9 +154,18 @@ def test_lease_methods_and_session_lifecycle():
 
     ops = [(call[1], call[2]) for call in client.calls if call[0] == "lease"]
 
-    assert ops[0] == ("acquire", {"owner": "tester", "task_id": "task-9", "ttl_ms": 5000, "lease_id": None})
-    assert ops[1] == ("renew", {"owner": None, "task_id": None, "ttl_ms": None, "lease_id": "lease-1"})
-    assert ops[2] == ("release", {"owner": None, "task_id": None, "ttl_ms": None, "lease_id": "lease-1"})
+    assert ops[0] == (
+        "acquire",
+        {"owner": "tester", "task_id": "task-9", "ttl_ms": 5000, "lease_id": None},
+    )
+    assert ops[1] == (
+        "renew",
+        {"owner": None, "task_id": None, "ttl_ms": None, "lease_id": "lease-1"},
+    )
+    assert ops[2] == (
+        "release",
+        {"owner": None, "task_id": None, "ttl_ms": None, "lease_id": "lease-1"},
+    )
 
 
 def test_screen_methods_normalize_point_forms_and_record_results():
@@ -345,5 +354,12 @@ def test_app_client_capture_screen_decodes_metadata():
     assert captured["request"] == (
         "POST",
         "/api/app/screenshot",
-        {"window": "", "full_screen": True, "include_metadata": True},
+        {
+            "window": "",
+            "full_screen": True,
+            "include_metadata": True,
+            "format": "jpeg",
+            "quality": 85,
+            "max_side": 1280,
+        },
     )

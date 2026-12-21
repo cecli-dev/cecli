@@ -182,8 +182,6 @@ def test_resolve_computer_use_settings_default_selection_sets_planner_model_name
     assert settings.planner_model_name == "agent"
 
 
-
-
 def test_parse_planner_action_maps_yield_and_fenced_json():
     assert parse_planner_action('```json\n{"type":"yield","summary":"done"}\n```') == {
         "type": "done",
@@ -279,10 +277,6 @@ def test_goal_manager_rejects_second_goal_without_replace_and_replaces_with_it()
         assert manager.status()["active"]["status"] == "running"
     finally:
         manager.close()
-
-
-
-
 
 
 def test_parse_planner_action_normalizes_action_batch():
@@ -419,8 +413,6 @@ def test_parse_planner_response_extracts_unified_computer_actions_tool():
     }
 
 
-
-
 def test_resolve_computer_use_settings_defaults_to_model_reasoning_and_allows_override():
     main = FakeModel("deepseek/deepseek-flash", True)
     main.info["litellm_provider"] = "deepseek"
@@ -437,9 +429,7 @@ def test_resolve_computer_use_settings_defaults_to_model_reasoning_and_allows_ov
     default_settings = resolve_computer_use_settings(default_coder)
     assert default_settings.planner_model is not main
     assert default_settings.reasoning_effort is None
-    assert default_settings.planner_model.extra_params["extra_body"] == {
-        "reasoning_effort": "high"
-    }
+    assert default_settings.planner_model.extra_params["extra_body"] == {"reasoning_effort": "high"}
     assert main.extra_params == {"extra_body": {"reasoning_effort": "high"}}
 
     override_coder = type(

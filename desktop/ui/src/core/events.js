@@ -279,24 +279,13 @@ function reset_voice(store) {
 function handle_voice_update(store, update) {
   const phase = typeof update.state === 'string' ? update.state : 'idle';
   const auto_submitted = Boolean(update.auto_submitted);
-  const active =
-    ['recording', 'preparing', 'transcribing', 'status', 'partial'].includes(phase) ||
-    (phase === 'final' && auto_submitted);
+  const active = _voice_phase_active(phase, auto_submitted);
   const has_text = typeof update.text === 'string';
 
   store.update((state) => {
     const previous = state.voice || {};
-    const cleared_for_next =
-      !has_text && phase === 'recording' && (previous.phase === 'final' || previous.auto_submitted);
-    const partial = has_text ? update.text : cleared_for_next ? '' : previous.partial || '';
-    const message =
-      typeof update.message === 'string'
-        ? update.message
-        : phase === 'recording'
-          ? ''
-          : active
-            ? previous.message || ''
-            : '';
+    const partial = _next_voice_partial(update, phase, previous, has_text);
+    const message = _next_voice_message(update, phase, previous, active);
 
     return {
       ...state,
@@ -312,6 +301,31 @@ function handle_voice_update(store, update) {
     };
   });
 
+  _surface_voice_update(store, update, phase);
+}
+
+function _voice_phase_active(phase, auto_submitted) {
+  return (
+    ['recording', 'preparing', 'transcribing', 'status', 'partial'].includes(phase) ||
+    (phase === 'final' && auto_submitted)
+  );
+}
+
+function _next_voice_partial(update, phase, previous, has_text) {
+  if (has_text) return update.text;
+
+  const cleared_for_next =
+    phase === 'recording' && (previous.phase === 'final' || previous.auto_submitted);
+  return cleared_for_next ? '' : previous.partial || '';
+}
+
+function _next_voice_message(update, phase, previous, active) {
+  if (typeof update.message === 'string') return update.message;
+  if (phase === 'recording') return '';
+  return active ? previous.message || '' : '';
+}
+
+function _surface_voice_update(store, update, phase) {
   if (phase === 'error' && update.message) {
     push_toast(store, `Voice: ${update.message}`, 'error');
   } else if (phase === 'final' && !String(update.text || '').trim()) {

@@ -56,8 +56,7 @@ class InMemoryControlLease:
 
         if self._lease is not None:
             raise ControlBusy(
-                f"control busy: owned by {self._lease.owner} "
-                f"for task {self._lease.task_id}"
+                f"control busy: owned by {self._lease.owner} " f"for task {self._lease.task_id}"
             )
 
         now = self._clock()
@@ -73,9 +72,7 @@ class InMemoryControlLease:
 
         return lease
 
-    def renew(
-        self, lease_id: Union[str, LeaseInfo], ttl_ms: Optional[int] = None
-    ) -> LeaseInfo:
+    def renew(self, lease_id: Union[str, LeaseInfo], ttl_ms: Optional[int] = None) -> LeaseInfo:
         """Extend an active lease, raising ``ControlBusy`` if it is not held."""
 
         key = _lease_key(lease_id)

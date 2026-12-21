@@ -8,11 +8,6 @@ import time
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
-
-from cecli.helpers.streaming import (
-    extract_stream_delta_content,
-    extract_stream_delta_reasoning,
-)
 from uuid import uuid4 as generate_unique_id
 
 import yaml
@@ -32,6 +27,10 @@ from cecli.helpers.model_config.utils import get_entry_from_raw
 from cecli.helpers.model_providers import ModelProviderManager
 from cecli.helpers.nested import deep_merge
 from cecli.helpers.requests import model_request_parser
+from cecli.helpers.streaming import (
+    extract_stream_delta_content,
+    extract_stream_delta_reasoning,
+)
 from cecli.llm import litellm
 from cecli.sendchat import sanity_check_messages
 from cecli.utils import check_pip_install_extra
@@ -1656,15 +1655,13 @@ class Model(ModelSettings):
                 if ex_info.description:
                     print(ex_info.description)
 
-                custom_retry_delay = self._extract_retry_delay(err)
-                if custom_retry_delay is not None:
-                    retry_delay = custom_retry_delay
-                    should_retry = True
-                elif should_retry:
-                    retry_delay *= retry_backoff_factor
-
-                if retry_delay > retry_timeout:
-                    should_retry = False
+                should_retry, retry_delay = self._resolve_retry_attempt(
+                    err,
+                    should_retry,
+                    retry_delay,
+                    retry_backoff_factor,
+                    retry_timeout,
+                )
 
                 if not should_retry:
                     return None, None
@@ -1741,61 +1738,36 @@ class Model(ModelSettings):
                 error_marker = nested.getter(
                     self.model_error_response(), "choices.0.message.content"
                 )
-                last_usage_chunk = None
+                last_usage = [None]
 
                 if hasattr(response_stream, "__aiter__"):
                     async for chunk in response_stream:
-                        if (
-                            nested.getter(chunk, "choices.0.message.content")
-                            == error_marker
-                        ):
+                        item = await _process_stream_chunk(
+                            chunk, error_marker, on_chunk, last_usage
+                        )
+
+                        if item is None:
                             return
 
-                        if nested.getter(chunk, "usage") is not None:
-                            last_usage_chunk = chunk
-
-                        delta_text = extract_stream_delta_content(chunk)
-                        reasoning_delta = extract_stream_delta_reasoning(chunk)
-
-                        if on_chunk is not None:
-                            cb_result = on_chunk(delta_text, reasoning_delta, chunk)
-
-                            if asyncio.iscoroutine(cb_result):
-                                await cb_result
-
                         yielded_any = True
-                        yield (delta_text, chunk)
+                        yield item
                 else:
                     for chunk in response_stream:
-                        if (
-                            nested.getter(chunk, "choices.0.message.content")
-                            == error_marker
-                        ):
+                        item = await _process_stream_chunk(
+                            chunk, error_marker, on_chunk, last_usage
+                        )
+
+                        if item is None:
                             return
 
-                        if nested.getter(chunk, "usage") is not None:
-                            last_usage_chunk = chunk
-
-                        delta_text = extract_stream_delta_content(chunk)
-                        reasoning_delta = extract_stream_delta_reasoning(chunk)
-
-                        if on_chunk is not None:
-                            cb_result = on_chunk(delta_text, reasoning_delta, chunk)
-
-                            if asyncio.iscoroutine(cb_result):
-                                await cb_result
-
                         yielded_any = True
-                        yield (delta_text, chunk)
+                        yield item
 
-                if coder and last_usage_chunk is not None:
+                if coder and last_usage[0] is not None:
                     try:
-                        coder.record_background_usage_and_cost(
-                            messages, last_usage_chunk, model=self
-                        )
+                        coder.record_background_usage_and_cost(messages, last_usage[0], model=self)
                     except Exception:
                         pass
-
                 return
             except litellm_ex.exceptions_tuple() as err:
                 if yielded_any:
@@ -1807,16 +1779,13 @@ class Model(ModelSettings):
                 if ex_info.description:
                     print(ex_info.description)
 
-                custom_retry_delay = self._extract_retry_delay(err)
-
-                if custom_retry_delay is not None:
-                    retry_delay = custom_retry_delay
-                    should_retry = True
-                elif should_retry:
-                    retry_delay *= retry_backoff_factor
-
-                if retry_delay > retry_timeout:
-                    should_retry = False
+                should_retry, retry_delay = self._resolve_retry_attempt(
+                    err,
+                    should_retry,
+                    retry_delay,
+                    retry_backoff_factor,
+                    retry_timeout,
+                )
 
                 if not should_retry:
                     return
@@ -1947,6 +1916,29 @@ class Model(ModelSettings):
                     pass
 
         return None
+
+    def _resolve_retry_attempt(
+        self,
+        err,
+        should_retry,
+        retry_delay,
+        retry_backoff_factor,
+        retry_timeout,
+    ):
+        """Apply a provider retry delay or backoff and enforce the retry timeout."""
+
+        custom_retry_delay = self._extract_retry_delay(err)
+
+        if custom_retry_delay is not None:
+            retry_delay = custom_retry_delay
+            should_retry = True
+        elif should_retry:
+            retry_delay *= retry_backoff_factor
+
+        if retry_delay > retry_timeout:
+            should_retry = False
+
+        return should_retry, retry_delay
 
     def _log_messages(self, messages, name="message"):
         """
@@ -2222,6 +2214,32 @@ class Model(ModelSettings):
             return prefix
 
         return provider
+
+
+async def _process_stream_chunk(
+    chunk: Any,
+    error_marker: Any,
+    on_chunk: Optional[Callable[[str, str, Any], Any]],
+    last_usage: list[Any],
+) -> Optional[tuple[str, Any]]:
+    """Process one streamed chunk, returning ``(delta_text, chunk)`` or ``None``."""
+
+    if nested.getter(chunk, "choices.0.message.content") == error_marker:
+        return None
+
+    if nested.getter(chunk, "usage") is not None:
+        last_usage[0] = chunk
+
+    delta_text = extract_stream_delta_content(chunk)
+    reasoning_delta = extract_stream_delta_reasoning(chunk)
+
+    if on_chunk is not None:
+        cb_result = on_chunk(delta_text, reasoning_delta, chunk)
+
+        if asyncio.iscoroutine(cb_result):
+            await cb_result
+
+    return (delta_text, chunk)
 
 
 def parse_retry_config(retries_input):
@@ -2630,7 +2648,6 @@ def get_model_settings_as_yaml():
         sort_keys=False,
     )
     return yaml_str.replace("\n- ", "\n\n- ")
-
 
 
 def main():

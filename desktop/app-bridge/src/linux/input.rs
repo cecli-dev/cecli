@@ -248,17 +248,7 @@ impl X11Input {
 
     /// Scroll at the current pointer position and return the event count.
     pub fn scroll(&self, direction: &str, amount: i32) -> Result<u32, ErrorInfo> {
-        let button = match direction.to_ascii_lowercase().as_str() {
-            "up" => 4,
-            "down" => 5,
-            "left" => 6,
-            "right" => 7,
-            other => {
-                return Err(ErrorInfo::invalid(format!(
-                    "unsupported scroll direction '{other}'; expected up, down, left, or right"
-                )))
-            }
-        };
+        let button = scroll_button(direction)?;
         let notches = amount.clamp(1, MAX_SCROLL_NOTCHES);
         self.ensure_coordinate_supported()?;
         let connection = self.connection()?;
@@ -1834,6 +1824,18 @@ fn xtest_unavailable(error: impl std::fmt::Display) -> ErrorInfo {
             "XTEST input is unavailable on this display: {error}; enable the XTEST extension in the X server (Xorg enables it by default, Xwayland exposes it to X11 clients)"
         ),
     )
+}
+
+fn scroll_button(direction: &str) -> Result<u8, ErrorInfo> {
+    match direction.to_ascii_lowercase().as_str() {
+        "up" => Ok(4),
+        "down" => Ok(5),
+        "left" => Ok(6),
+        "right" => Ok(7),
+        other => Err(ErrorInfo::invalid(format!(
+            "unsupported scroll direction '{other}'; expected up, down, left, or right"
+        ))),
+    }
 }
 
 #[cfg(test)]

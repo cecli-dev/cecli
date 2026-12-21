@@ -56,64 +56,77 @@ def parse_computer_use_config(agent_config: Optional[Mapping[str, Any]]) -> Dict
         settings = {}
         enabled = bool(raw)
 
-    decisions = nested.first_present(
+    decisions = _first_alias(
         config,
-        ["computer_use_decisions", "computer_decisions"],
-        None,
+        "computer_use_decisions",
+        "computer_decisions",
+        default=None,
     )
 
     if decisions is None:
-        decisions = nested.first_present(
+        decisions = _first_alias(
             settings,
-            ["decisions", "decision_model", "decision_model_config"],
-            None,
+            "decisions",
+            "decision_model",
+            "decision_model_config",
+            default=None,
         )
 
-    max_steps = nested.first_present(
+    max_steps = _first_alias(
         settings,
-        ["max_steps", "step_budget"],
-        DEFAULT_MAX_STEPS,
+        "max_steps",
+        "step_budget",
+        default=DEFAULT_MAX_STEPS,
     )
-    model = nested.first_present(
+    model = _first_alias(
         settings,
-        ["model", "planner_model", "computer_model", "computer-model"],
-        None,
+        "model",
+        "planner_model",
+        "computer_model",
+        "computer-model",
+        default=None,
     )
 
     if model is None:
-        model = nested.first_present(
+        model = _first_alias(
             config,
-            ["computer_model", "computer-model"],
-            None,
+            "computer_model",
+            "computer-model",
+            default=None,
         )
 
-    owner = nested.first_present(settings, ["owner"], "cecli")
-    lease_ttl_ms = nested.first_present(
+    owner = _first_alias(settings, "owner", default="cecli")
+    lease_ttl_ms = _first_alias(
         settings,
-        ["lease_ttl_ms", "lease_ttl"],
-        DEFAULT_LEASE_TTL_MS,
+        "lease_ttl_ms",
+        "lease_ttl",
+        default=DEFAULT_LEASE_TTL_MS,
     )
-    debug = bool(nested.first_present(settings, ["debug"], False))
-    reasoning_effort = nested.first_present(
+    debug = bool(_first_alias(settings, "debug", default=False))
+    reasoning_effort = _first_alias(
         settings,
-        ["reasoning_effort", "reasoning-effort"],
-        DEFAULT_REASONING_EFFORT,
+        "reasoning_effort",
+        "reasoning-effort",
+        default=DEFAULT_REASONING_EFFORT,
     )
-    thinking_tokens = nested.first_present(
+    thinking_tokens = _first_alias(
         settings,
-        ["thinking_tokens", "thinking-tokens"],
-        None,
+        "thinking_tokens",
+        "thinking-tokens",
+        default=None,
     )
-    timeout_s = nested.first_present(settings, ["timeout_s", "timeout"], DEFAULT_TIMEOUT_S)
-    post_action_delay_ms = nested.first_present(
+    timeout_s = _first_alias(settings, "timeout_s", "timeout", default=DEFAULT_TIMEOUT_S)
+    post_action_delay_ms = _first_alias(
         settings,
-        ["post_action_delay_ms", "action_delay_ms"],
-        DEFAULT_POST_ACTION_DELAY_MS,
+        "post_action_delay_ms",
+        "action_delay_ms",
+        default=DEFAULT_POST_ACTION_DELAY_MS,
     )
-    stuck_repeat_limit = nested.first_present(
+    stuck_repeat_limit = _first_alias(
         settings,
-        ["stuck_repeat_limit", "repeat_limit"],
-        DEFAULT_STUCK_REPEAT_LIMIT,
+        "stuck_repeat_limit",
+        "repeat_limit",
+        default=DEFAULT_STUCK_REPEAT_LIMIT,
     )
 
     return {
@@ -123,23 +136,18 @@ def parse_computer_use_config(agent_config: Optional[Mapping[str, Any]]) -> Dict
         "max_steps": _positive_int(max_steps, DEFAULT_MAX_STEPS),
         "owner": str(owner),
         "lease_ttl_ms": _positive_int(lease_ttl_ms, DEFAULT_LEASE_TTL_MS),
-        "timeout_s": (
-            _positive_float(timeout_s, 0.0) or None
-            if timeout_s is not None
-            else None
-        ),
+        "timeout_s": _positive_float(timeout_s, 0.0) or None if timeout_s is not None else None,
         "post_action_delay_ms": _non_negative_int(
             post_action_delay_ms, DEFAULT_POST_ACTION_DELAY_MS
         ),
-        "stuck_repeat_limit": _positive_int(
-            stuck_repeat_limit, DEFAULT_STUCK_REPEAT_LIMIT
-        ),
+        "stuck_repeat_limit": _positive_int(stuck_repeat_limit, DEFAULT_STUCK_REPEAT_LIMIT),
         "debug": debug,
         "save_transcript": bool(
-            nested.first_present(
+            _first_alias(
                 settings,
-                ["save_transcript", "debug_transcript"],
-                DEFAULT_SAVE_TRANSCRIPT,
+                "save_transcript",
+                "debug_transcript",
+                default=DEFAULT_SAVE_TRANSCRIPT,
             )
         ),
         "model": model,
@@ -216,9 +224,7 @@ def select_vision_planner_model(main_model: Any) -> tuple[Any, str]:
             return model, actual_role
 
     names = ", ".join(
-        str(getattr(model, "name", role))
-        for role, model in candidates
-        if model is not None
+        str(getattr(model, "name", role)) for role, model in candidates if model is not None
     )
     raise ComputerUseConfigError(
         "Computer use requires a vision-capable model; none of the weak, agent, or "
@@ -339,9 +345,7 @@ def _apply_planner_reasoning_settings(
         if thinking_tokens is not None:
             parse_tokens = getattr(model, "parse_token_value", None)
             num_tokens = (
-                parse_tokens(thinking_tokens)
-                if callable(parse_tokens)
-                else int(thinking_tokens)
+                parse_tokens(thinking_tokens) if callable(parse_tokens) else int(thinking_tokens)
             )
 
             if num_tokens > 0:
@@ -420,3 +424,7 @@ def _positive_float(value: Any, default: float) -> float:
         return default
 
     return parsed if parsed > 0 else default
+
+
+def _first_alias(source: Any, *aliases: str, default: Any = None) -> Any:
+    return nested.first_present(source, list(aliases), default)

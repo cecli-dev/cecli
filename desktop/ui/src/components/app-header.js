@@ -128,15 +128,7 @@ export class AppHeader extends LitElement {
             title=${this.workbenchCollapsed ? 'Show browser panel' : 'Hide browser panel'}
             @click=${() => this._toggle_pane('workbench')}
           >${PANE_ICONS.workbench}</button>
-          ${voice_auto_submit
-            ? html`<button
-                class="pane-toggle overlay-toggle"
-                type="button"
-                aria-label="Collapse to voice overlay"
-                title="Collapse to voice overlay"
-                @click=${this._enter_overlay}
-              >${OVERLAY_ICON}</button>`
-            : ''}
+          ${this._render_overlay_toggle(voice_auto_submit)}
         </div>
       </header>
     `;
@@ -157,6 +149,18 @@ export class AppHeader extends LitElement {
     this.dispatchEvent(
       new CustomEvent('enter-overlay', { bubbles: true, composed: true }),
     );
+  }
+
+  _render_overlay_toggle(voice_auto_submit) {
+    if (!voice_auto_submit) return '';
+
+    return html`<button
+      class="pane-toggle overlay-toggle"
+      type="button"
+      aria-label="Collapse to voice overlay"
+      title="Collapse to voice overlay"
+      @click=${this._enter_overlay}
+    >${OVERLAY_ICON}</button>`;
   }
 }
 

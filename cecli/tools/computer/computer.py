@@ -101,44 +101,17 @@ class Tool(BaseTool):
         manager = getattr(coder, "_computer_goal_manager", None)
 
         try:
-            if action_name == "dispatch":
-                if not str(goal or "").strip():
-                    response.append_error("action='dispatch' requires a non-empty goal.")
-                    return response
+            result, handled = cls._dispatch_action(
+                coder,
+                action_name,
+                goal,
+                goal_id,
+                success_criteria,
+                manager,
+                response,
+            )
 
-                result = cls._start_goal(
-                    coder,
-                    goal,
-                    replace=False,
-                    success_criteria=success_criteria,
-                )
-            elif action_name == "status":
-                result = (
-                    manager.status()
-                    if manager is not None
-                    else {"active": None, "pending": []}
-                )
-            elif action_name == "cancel":
-                result = (
-                    manager.cancel(goal_id=goal_id)
-                    if manager is not None
-                    else {"active": None, "pending": []}
-                )
-            elif action_name == "replace":
-                if not str(goal or "").strip():
-                    response.append_error("action='replace' requires a non-empty goal.")
-                    return response
-
-                result = cls._start_goal(
-                    coder,
-                    goal,
-                    replace=True,
-                    success_criteria=success_criteria,
-                )
-            else:
-                response.append_error(
-                    f"Unknown action '{action_name}'. Use one of: {', '.join(ACTIONS)}."
-                )
+            if not handled:
                 return response
         except GoalAlreadyRunning as exc:
             status = manager.status() if manager is not None else {}
@@ -172,3 +145,69 @@ class Tool(BaseTool):
             success_criteria=success_criteria or "",
             replace=replace,
         )
+
+    @classmethod
+    def _dispatch_action(
+        cls,
+        coder,
+        action_name,
+        goal,
+        goal_id,
+        success_criteria,
+        manager,
+        response,
+    ):
+        """Run one requested action, returning ``(result, handled)``."""
+
+        if action_name == "dispatch":
+            if not str(goal or "").strip():
+                response.append_error("action='dispatch' requires a non-empty goal.")
+                return None, False
+
+            return (
+                cls._start_goal(
+                    coder,
+                    goal,
+                    replace=False,
+                    success_criteria=success_criteria,
+                ),
+                True,
+            )
+
+        if action_name == "status":
+            return _status_result(manager), True
+
+        if action_name == "cancel":
+            return _cancel_result(manager, goal_id), True
+
+        if action_name == "replace":
+            if not str(goal or "").strip():
+                response.append_error("action='replace' requires a non-empty goal.")
+                return None, False
+
+            return (
+                cls._start_goal(
+                    coder,
+                    goal,
+                    replace=True,
+                    success_criteria=success_criteria,
+                ),
+                True,
+            )
+
+        response.append_error(f"Unknown action '{action_name}'. Use one of: {', '.join(ACTIONS)}.")
+        return None, False
+
+
+def _status_result(manager):
+    if manager is not None:
+        return manager.status()
+
+    return {"active": None, "pending": []}
+
+
+def _cancel_result(manager, goal_id):
+    if manager is not None:
+        return manager.cancel(goal_id=goal_id)
+
+    return {"active": None, "pending": []}

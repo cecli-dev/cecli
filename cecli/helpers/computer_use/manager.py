@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import atexit
 import collections
-import weakref
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -75,7 +75,9 @@ class ComputerGoalManager:
         self,
         coder: Any = None,
         settings: Optional[ComputerUseSettings] = None,
-        loop_factory: Optional[Callable[[ManagedGoal, Callable[[str, dict[str, Any]], None]], Any]] = None,
+        loop_factory: Optional[
+            Callable[[ManagedGoal, Callable[[str, dict[str, Any]], None]], Any]
+        ] = None,
     ) -> None:
         """Store the coder/settings and start an idle worker thread."""
 
@@ -332,12 +334,8 @@ class ComputerGoalManager:
                 self._release_planner()
                 self._locator = None
 
-    def _observer(
-        self, record: ManagedGoal
-    ) -> Callable[[str, dict[str, Any]], None]:
-        def observe(
-            event: str, fields: Optional[dict[str, Any]] = None, **extra: Any
-        ) -> None:
+    def _observer(self, record: ManagedGoal) -> Callable[[str, dict[str, Any]], None]:
+        def observe(event: str, fields: Optional[dict[str, Any]] = None, **extra: Any) -> None:
             merged = dict(fields or {})
             merged.update(extra)
             with self._condition:
@@ -382,9 +380,11 @@ class ComputerGoalManager:
             return self._loop_factory(record, observer)
 
         from cecli.helpers.app_harness.computer import create_goal_loop
-        from cecli.helpers.computer_use.lalc import LookAndLookCloser
-        from cecli.helpers.computer_use.probe_cache import load_cached_mode_family
         from cecli.helpers.computer_use.goal_loop import LalcLocator
+        from cecli.helpers.computer_use.grounding.lalc import LookAndLookCloser
+        from cecli.helpers.computer_use.grounding.probe_cache import (
+            load_cached_mode_family,
+        )
         from cecli.helpers.decisions import DecisionsClient
 
         if self.settings is None:
@@ -444,7 +444,7 @@ class ComputerGoalManager:
         if self._computer_planner is not None:
             self._release_planner()
 
-        from cecli.helpers.computer_use.coder_planner import ComputerCoderPlanner
+        from cecli.helpers.computer_use.planner.coder import ComputerCoderPlanner
 
         if not self._can_build_computer_coder():
             raise RuntimeError("Computer use requires a Coder-backed planner")
@@ -637,7 +637,6 @@ def _close_live_managers() -> None:
             manager.close()
         except Exception:
             pass
-
 
 
 def _create_app_client() -> Any:

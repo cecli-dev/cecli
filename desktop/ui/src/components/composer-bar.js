@@ -90,15 +90,8 @@ export class ComposerBar extends LitElement {
     const voice = state.voice || {};
     const voice_active = Boolean(voice.active);
     const voice_label = binding_label(bindings, 'voice') || 'Ctrl+R';
-    const voice_phase = voice.phase || 'idle';
-    const voice_recording = voice_active && (voice_phase === 'recording' || voice_phase === 'partial');
-    const voice_hint =
-      voice.message ||
-      (voice_phase === 'preparing'
-        ? 'Preparing voice model'
-        : voice_phase === 'transcribing'
-          ? 'Transcribing'
-          : 'Recording');
+    const voice_recording = this._voice_recording(voice);
+    const voice_hint = this._voice_status_hint(voice);
     const hint =
       voice_active
         ? `Recording · ${voice_label} to stop`
@@ -875,6 +868,24 @@ export class ComposerBar extends LitElement {
     } else if (caret_top + line_height > view_bottom) {
       textarea.scrollTop = caret_top + line_height - textarea.clientHeight;
     }
+  }
+
+  _voice_recording(voice) {
+    const voice_active = Boolean(voice.active);
+    const voice_phase = voice.phase || 'idle';
+    return voice_active && (voice_phase === 'recording' || voice_phase === 'partial');
+  }
+
+  _voice_status_hint(voice) {
+    const voice_phase = voice.phase || 'idle';
+    return (
+      voice.message ||
+      (voice_phase === 'preparing'
+        ? 'Preparing voice model'
+        : voice_phase === 'transcribing'
+          ? 'Transcribing'
+          : 'Recording')
+    );
   }
 }
 

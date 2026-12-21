@@ -290,7 +290,9 @@ def test_tui_update_key_hints_keeps_recording_while_voice_active():
         _voice_stop_queue=object(),
         _voice_hint_text="⬤ recording",
         query_one=MagicMock(return_value=hints),
-        app=SimpleNamespace(get_keys_for=MagicMock(side_effect=lambda k: "esc" if k == "stop" else "enter")),
+        app=SimpleNamespace(
+            get_keys_for=MagicMock(side_effect=lambda k: "esc" if k == "stop" else "enter")
+        ),
     )
 
     TUI.update_key_hints(fake_app, generating=True)

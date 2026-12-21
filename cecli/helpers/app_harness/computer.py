@@ -28,7 +28,7 @@ class ScreenControlLease:
         try:
             return self.screen.acquire(owner=owner, task_id=task_id, ttl_ms=ttl_ms)
         except AppHarnessError as exc:
-            raise _lease_error(exc) from exc
+            raise _as_lease_error(exc) from exc
 
     def renew(self, lease_id: Any, ttl_ms: Optional[int] = None) -> dict[str, Any]:
         """Renew the bridge lease."""
@@ -36,7 +36,7 @@ class ScreenControlLease:
         try:
             return self.screen.renew(_lease_key(lease_id))
         except AppHarnessError as exc:
-            raise _lease_error(exc) from exc
+            raise _as_lease_error(exc) from exc
 
     def release(self, lease_id: Any) -> bool:
         """Release the bridge lease; return whether it was active."""
@@ -47,7 +47,7 @@ class ScreenControlLease:
             if exc.kind in _LEASE_ERROR_KINDS:
                 return False
 
-            raise _lease_error(exc) from exc
+            raise _as_lease_error(exc) from exc
 
         return True
 
@@ -75,27 +75,19 @@ class AppHarnessScreenBackend:
     def click(self, point: Point, button: str = "left", count: int = 1) -> BackendResult:
         """Click ``point`` through the bridge."""
 
-        result = self.screen.click(point, button=button, count=count)
-
-        return _backend_result("click", result)
+        return self._call_backend("click", self.screen.click, point, button=button, count=count)
 
     def move(self, point: Point) -> BackendResult:
         """Move the pointer to ``point`` through the bridge."""
 
-        result = self.screen.move(point)
-
-        return _backend_result("move", result)
+        return self._call_backend("move", self.screen.move, point)
 
     def drag(self, start: Point, end: Point, duration_ms: int = 250) -> BackendResult:
         """Drag from ``start`` to ``end`` through the bridge."""
 
-        result = self.screen.drag(start, end, duration_ms=duration_ms)
+        return self._call_backend("drag", self.screen.drag, start, end, duration_ms=duration_ms)
 
-        return _backend_result("drag", result)
-
-    def scroll(
-        self, direction: str, amount: Any, point: Optional[Point] = None
-    ) -> BackendResult:
+    def scroll(self, direction: str, amount: Any, point: Optional[Point] = None) -> BackendResult:
         """Scroll through the bridge, optionally anchored at ``point``."""
 
         kwargs: dict[str, Any] = {}
@@ -103,23 +95,17 @@ class AppHarnessScreenBackend:
         if point is not None:
             kwargs["x"] = point
 
-        result = self.screen.scroll(direction, amount=amount, **kwargs)
-
-        return _backend_result("scroll", result)
+        return self._call_backend("scroll", self.screen.scroll, direction, amount=amount, **kwargs)
 
     def type_text(self, text: str) -> BackendResult:
         """Type literal text through the bridge."""
 
-        result = self.screen.type_text(text)
-
-        return _backend_result("type_text", result)
+        return self._call_backend("type_text", self.screen.type_text, text)
 
     def key(self, keys: Any) -> BackendResult:
         """Press a key or chord through the bridge."""
 
-        result = self.screen.key(keys)
-
-        return _backend_result("key", result)
+        return self._call_backend("key", self.screen.key, keys)
 
     def clipboard_text(self) -> Optional[str]:
         """Return the system clipboard text when available."""
@@ -134,9 +120,18 @@ class AppHarnessScreenBackend:
     def activate(self, window: str) -> BackendResult:
         """Raise and focus ``window`` through the underlying screen."""
 
-        result = self.screen.activate(window)
+        return self._call_backend("focus_window", self.screen.activate, window)
 
-        return _backend_result("focus_window", result)
+    def _call_backend(
+        self,
+        action: str,
+        method: Callable[..., Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> BackendResult:
+        """Call a screen action method and wrap its result."""
+
+        return _backend_result(action, method(*args, **kwargs))
 
 
 def create_goal_loop(
@@ -173,7 +168,7 @@ def create_goal_loop(
     )
 
 
-def _lease_error(exc: AppHarnessError) -> Exception:
+def _as_lease_error(exc: AppHarnessError) -> Exception:
     if exc.kind in _LEASE_ERROR_KINDS:
         return ControlBusy(str(exc))
 

@@ -6,12 +6,12 @@ import struct
 
 import pytest
 
+from cecli.helpers.app_harness.client import AppHarnessError
 from cecli.helpers.app_harness.computer import (
     AppHarnessScreenBackend,
     ScreenControlLease,
     create_goal_loop,
 )
-from cecli.helpers.app_harness.client import AppHarnessError
 from cecli.helpers.app_harness.models import ActionResult
 from cecli.helpers.app_harness.screen import Screen
 from cecli.helpers.computer_use import ControlBusy, GoalRequest, LalcLocator

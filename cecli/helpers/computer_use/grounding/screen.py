@@ -62,9 +62,7 @@ class FakeScreenBackend:
             captured_at=time.time(),
         )
 
-    def click(
-        self, point: PointLike, button: str = "left", count: int = 1
-    ) -> BackendResult:
+    def click(self, point: PointLike, button: str = "left", count: int = 1) -> BackendResult:
         """Record a click at ``point``."""
 
         resolved = _as_point(point)

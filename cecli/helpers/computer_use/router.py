@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
-import io
-import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
 from PIL import Image
 
 from cecli.helpers.computer_use.types import GoalState, ScreenFrame
+from cecli.helpers.computer_use.utils.async_utils import run_awaitable_sync as _run_sync
+from cecli.helpers.computer_use.utils.decisions import (
+    extract_usage,
+    locator_decision_client,
+)
+from cecli.helpers.computer_use.utils.image_utils import (
+    decode_rgb_image,
+    image_state,
+    resize_image_to_max_side,
+)
 
 DEFAULT_MAX_ACTIONS_PER_STEP = 5
 DEFAULT_MIN_ROUTE_CONFIDENCE = 0.35
@@ -22,7 +29,9 @@ _ROUTE_CHOICES: dict[str, str] = {
     "scroll_down": "Scroll down to reveal the needed target or content for the current step.",
     "scroll_up": "Scroll up to reveal the needed target or content for the current step.",
     "wait": "The UI is still loading, opening, or animating; wait briefly before acting.",
-    "next_step": "The current step is already visibly complete on screen; advance to the next step.",
+    "next_step": (
+        "The current step is already visibly complete on screen; advance to the next step."
+    ),
     "done": "All steps in the plan and the overall goal are visibly complete.",
     "replan": (
         "The screen is unexpected, a target is missing/ambiguous, text/keyboard input is needed, "
@@ -161,8 +170,7 @@ class PlanRouter:
 
             return _normalize_route_decision(raw)
 
-        lalc = getattr(locator, "_lalc", None)
-        client = getattr(lalc, "client", None)
+        client, lalc = locator_decision_client(locator)
 
         if client is None or state.frame is None:
             return RouteDecision(route="replan")
@@ -177,13 +185,12 @@ class PlanRouter:
         plan: ActivePlan,
     ) -> RouteDecision:
         from cecli.helpers import decisions
-        from cecli.helpers.computer_use.lalc import _extract_usage, _image_state
 
         frame = state.frame
         assert frame is not None
         image = _decode_and_resize_frame(frame, max_side=1280)
         prompt = _build_router_prompt(state, plan)
-        decision_state = _image_state(image, prompt, "router_frame.png")
+        decision_state = image_state(image, prompt, "router_frame.png")
 
         questions: dict[str, Any] = {
             "route": decisions.choice(
@@ -193,10 +200,7 @@ class PlanRouter:
         }
 
         if plan.targets:
-            target_choices = {
-                f"t{idx}": target
-                for idx, target in enumerate(plan.targets)
-            }
+            target_choices = {f"t{idx}": target for idx, target in enumerate(plan.targets)}
             target_choices["none"] = "None of these targets are visible or appropriate right now."
             questions["target"] = decisions.choice(
                 "Which target from the list should be used for click/move?",
@@ -211,7 +215,7 @@ class PlanRouter:
         route_answer = response.answers.get("route")
         route_name = str(getattr(route_answer, "choice", "replan") or "replan")
         confidence = getattr(route_answer, "confidence", None)
-        inp, out = _extract_usage(getattr(response, "usage", None))
+        inp, out = extract_usage(getattr(response, "usage", None))
 
         if confidence is not None and float(confidence) < self.min_confidence:
             return RouteDecision(
@@ -224,17 +228,7 @@ class PlanRouter:
         selected_target: Optional[str] = None
 
         if route_name in ("click", "move") and plan.targets:
-            target_answer = response.answers.get("target")
-            target_key = str(getattr(target_answer, "choice", "none") or "none")
-
-            if target_key.startswith("t"):
-                try:
-                    idx = int(target_key[1:])
-                except ValueError:
-                    idx = -1
-
-                if 0 <= idx < len(plan.targets):
-                    selected_target = plan.targets[idx]
+            selected_target = _parse_target_answer(response, plan)
 
             if selected_target is None:
                 return RouteDecision(
@@ -291,42 +285,25 @@ def _normalize_route_decision(raw: Any) -> RouteDecision:
     return RouteDecision(route="replan")
 
 
-def _decode_and_resize_frame(frame: ScreenFrame, max_side: int = 1280) -> Image.Image:
-    image = Image.open(io.BytesIO(frame.png)).convert("RGB")
+def _parse_target_answer(response: Any, plan: ActivePlan) -> Optional[str]:
+    target_answer = response.answers.get("target")
+    target_key = str(getattr(target_answer, "choice", "none") or "none")
 
-    if max_side > 0 and max(image.width, image.height) > max_side:
-        scale = max_side / max(image.width, image.height)
-        image = image.resize(
-            (max(1, int(round(image.width * scale))), max(1, int(round(image.height * scale)))),
-            Image.Resampling.LANCZOS,
-        )
-
-    return image
-
-
-def _run_sync(awaitable: Any) -> Any:
-    if not inspect.isawaitable(awaitable):
-        return awaitable
+    if not target_key.startswith("t"):
+        return None
 
     try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(awaitable)
+        idx = int(target_key[1:])
+    except ValueError:
+        idx = -1
 
-    result: dict[str, Any] = {}
-    error: dict[str, BaseException] = {}
+    if 0 <= idx < len(plan.targets):
+        return plan.targets[idx]
 
-    def _runner() -> None:
-        try:
-            result["value"] = asyncio.run(awaitable)
-        except BaseException as exc:
-            error["error"] = exc
+    return None
 
-    thread = threading.Thread(target=_runner, daemon=True)
-    thread.start()
-    thread.join()
 
-    if error:
-        raise error["error"]
+def _decode_and_resize_frame(frame: ScreenFrame, max_side: int = 1280) -> Image.Image:
+    image = decode_rgb_image(frame.png)
 
-    return result.get("value")
+    return resize_image_to_max_side(image, max_side)

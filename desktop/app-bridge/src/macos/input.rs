@@ -289,29 +289,9 @@ pub fn scroll_wheel(
     direction: &str,
     amount: i32,
 ) -> Result<u32, ErrorInfo> {
-    let (vertical, horizontal) = scroll_delta(direction, amount).ok_or_else(|| {
-        ErrorInfo::new(
-            INVALID_REQUEST,
-            format!("scroll direction must be up, down, left, or right, not {direction:?}"),
-        )
-    })?;
+    let (vertical, horizontal) = parse_scroll_delta(direction, amount)?;
 
-    let event = unsafe {
-        CGEventCreateScrollWheelEvent2(
-            ptr::null_mut(),
-            SCROLL_UNIT_LINE,
-            2,
-            vertical,
-            horizontal,
-            0,
-        )
-    };
-
-    if event.is_null() {
-        return Err(ErrorInfo::backend(
-            "CGEventCreateScrollWheelEvent2 returned null",
-        ));
-    }
+    let event = create_scroll_wheel_event(vertical, horizontal)?;
 
     unsafe { CGEventSetLocation(event, CGPoint::new(f64::from(x), f64::from(y))) };
     post_owned(PostTarget::Pid(pid), event)?;
@@ -326,12 +306,7 @@ pub fn scroll_wheel_global(
     direction: &str,
     amount: i32,
 ) -> Result<u32, ErrorInfo> {
-    let (vertical, horizontal) = scroll_delta(direction, amount).ok_or_else(|| {
-        ErrorInfo::new(
-            INVALID_REQUEST,
-            format!("scroll direction must be up, down, left, or right, not {direction:?}"),
-        )
-    })?;
+    let (vertical, horizontal) = parse_scroll_delta(direction, amount)?;
     let location = match point {
         Some(point) => {
             move_to_global(point.x, point.y)?;
@@ -339,22 +314,7 @@ pub fn scroll_wheel_global(
         }
         None => current_pointer_location()?,
     };
-    let event = unsafe {
-        CGEventCreateScrollWheelEvent2(
-            ptr::null_mut(),
-            SCROLL_UNIT_LINE,
-            2,
-            vertical,
-            horizontal,
-            0,
-        )
-    };
-
-    if event.is_null() {
-        return Err(ErrorInfo::backend(
-            "CGEventCreateScrollWheelEvent2 returned null",
-        ));
-    }
+    let event = create_scroll_wheel_event(vertical, horizontal)?;
 
     unsafe { CGEventSetLocation(event, location) };
     post_owned(PostTarget::Global, event)?;
@@ -364,12 +324,7 @@ pub fn scroll_wheel_global(
 
 /// Validate a scroll direction without posting an event.
 pub fn validate_scroll_direction(direction: &str) -> Result<(), ErrorInfo> {
-    scroll_delta(direction, 1).map(|_| ()).ok_or_else(|| {
-        ErrorInfo::new(
-            INVALID_REQUEST,
-            format!("scroll direction must be up, down, left, or right, not {direction:?}"),
-        )
-    })
+    parse_scroll_delta(direction, 1).map(|_| ())
 }
 
 fn current_pointer_location() -> Result<CGPoint, ErrorInfo> {
@@ -1059,6 +1014,36 @@ pub mod parse {
             assert_eq!(parse_keys("é").unwrap(), vec![text("é")]);
         }
     }
+}
+
+fn parse_scroll_delta(direction: &str, amount: i32) -> Result<(i32, i32), ErrorInfo> {
+    scroll_delta(direction, amount).ok_or_else(|| {
+        ErrorInfo::new(
+            INVALID_REQUEST,
+            format!("scroll direction must be up, down, left, or right, not {direction:?}"),
+        )
+    })
+}
+
+fn create_scroll_wheel_event(vertical: i32, horizontal: i32) -> Result<CGEventRef, ErrorInfo> {
+    let event = unsafe {
+        CGEventCreateScrollWheelEvent2(
+            ptr::null_mut(),
+            SCROLL_UNIT_LINE,
+            2,
+            vertical,
+            horizontal,
+            0,
+        )
+    };
+
+    if event.is_null() {
+        return Err(ErrorInfo::backend(
+            "CGEventCreateScrollWheelEvent2 returned null",
+        ));
+    }
+
+    Ok(event)
 }
 
 #[cfg(test)]

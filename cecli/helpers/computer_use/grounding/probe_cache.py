@@ -73,24 +73,7 @@ def save_cached_mode_family(
     payload = {"version": 1, "entries": entries}
 
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle_fd, temp_name = tempfile.mkstemp(
-            prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent)
-        )
-
-        try:
-            with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
-                handle.write("\n")
-
-            os.replace(temp_name, path)
-        except Exception:
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-
-            raise
+        _write_cache_atomic(path, payload)
     except Exception:
         return
 
@@ -132,3 +115,24 @@ def _read_entries(path: Path) -> Optional[dict[str, Any]]:
         return None
 
     return dict(entries)
+
+
+def _write_cache_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle_fd, temp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+
+    try:
+        with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+
+        os.replace(temp_name, path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+
+        raise

@@ -68,6 +68,7 @@ pub const ELEMENT_COUNT: u32 = 8;
 pub const DEFAULT_MAX_DEPTH: u32 = 10;
 /// Default element budget.
 pub const DEFAULT_MAX_ELEMENTS: u32 = 1000;
+const DEFAULT_SCROLL_AMOUNT: i32 = 3;
 /// Secret held by the password field; it is never exposed through the protocol.
 pub const PASSWORD_SECRET: &str = "correct horse battery staple";
 
@@ -509,7 +510,7 @@ impl Backend for FakeBackend {
                     .direction
                     .clone()
                     .unwrap_or_else(|| "down".to_string());
-                let amount = request.args.amount.unwrap_or(3);
+                let amount = request.args.amount.unwrap_or(DEFAULT_SCROLL_AMOUNT);
                 state.scrolls.push((direction, amount));
 
                 Ok(ActionResult {
@@ -603,7 +604,7 @@ impl Backend for FakeBackend {
                     .direction
                     .clone()
                     .unwrap_or_else(|| "down".to_string());
-                let amount = request.args.amount.unwrap_or(3);
+                let amount = request.args.amount.unwrap_or(DEFAULT_SCROLL_AMOUNT);
                 let mut state = self.lock_state();
                 state.screen_actions.push(action.to_string());
                 state.scrolls.push((direction, amount));

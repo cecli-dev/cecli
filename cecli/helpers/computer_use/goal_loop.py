@@ -4,22 +4,33 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
-import inspect
 import io
 import logging
-import threading
 import time
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from PIL import Image
-
-from cecli.helpers.computer_use.lalc import LookAndLookCloser
+from cecli.helpers.computer_use.grounding.lalc import LookAndLookCloser  # noqa: F401
+from cecli.helpers.computer_use.grounding.locator import (  # noqa: F401
+    _CURSOR_CROP_SIDE,
+    _INSPECT_CROP_SIDE,
+    _REFINE_CROP_SIDE,
+    _REFINE_MIN_HEIGHT,
+    _REFINE_MIN_WIDTH,
+    LalcLocator,
+    LocatedPoint,
+    _combine_native_refined_located,
+    _combine_refined_located,
+    _located_metadata,
+    _normalize_located,
+    _optional_float,
+    _refinement_crop_box,
+    _rescale_located,
+    _shift_located,
+)
 from cecli.helpers.computer_use.lease import ControlBusy, InMemoryControlLease
 from cecli.helpers.computer_use.router import ActivePlan, PlanRouter
-from cecli.helpers.computer_use.types import (
+from cecli.helpers.computer_use.types import (  # noqa: F401
     BackendResult,
     GoalRequest,
     GoalResult,
@@ -27,18 +38,70 @@ from cecli.helpers.computer_use.types import (
     GoalStepResult,
     Point,
     ScreenFrame,
+    frame_point,
+    point_from,
+    point_to_frame_xy,
+)
+from cecli.helpers.computer_use.utils.action_results import (  # noqa: F401
+    _COPY_SHORTCUTS,
+    _SCRATCH_TEXT_LIMIT,
+    _action_input_for_scratch,
+    _action_input_summary,
+    _action_ok,
+    _action_signature,
+    _action_type,
+    _aggregate_usage,
+    _append_clipboard_feedback,
+    _append_step_message,
+    _batch_change_exempt,
+    _bounded_int,
+    _compact_action,
+    _compact_json_text,
+    _detect_action_cycle,
+    _extract_planner_usage,
+    _is_cancelled,
+    _is_clipboard_shortcut,
+    _is_launch_or_nav_key,
+    _is_non_json_planner_error,
+    _key_preview,
+    _location_metadata,
+    _merge_location_metadata,
+    _needs_fresh_subframe,
+    _sanitize_action,
+    _scratch_entry,
+    _should_skip_prefetch,
+    _step_error,
+    _step_from_result,
+    _step_stopped,
+    _text_preview,
+)
+from cecli.helpers.computer_use.utils.async_utils import run_awaitable_sync
+from cecli.helpers.computer_use.utils.decisions import (
+    answer_probability,
+    decision_state_for_frame,
+    decision_state_from_png,
+    extract_usage,
+    locator_decision_client,
+)
+from cecli.helpers.computer_use.utils.image_utils import (  # noqa: F401
+    MAX_DECISION_IMAGE_SIDE as _MAX_DECISION_IMAGE_SIDE,
+)
+from cecli.helpers.computer_use.utils.image_utils import decode_frame as _decode_frame
+from cecli.helpers.computer_use.utils.image_utils import (  # noqa: F401
+    draw_cursor_on_image as _draw_cursor_on_image,
+)
+from cecli.helpers.computer_use.utils.image_utils import (  # noqa: F401
+    fit_decision_image as _fit_decision_image,
+)
+from cecli.helpers.computer_use.utils.windows import (  # noqa: F401
+    _VISIBLE_WINDOWS_LIMIT,
+    _list_backend_windows,
+    _resolve_window_target,
 )
 
 logger = logging.getLogger(__name__)
 
 _SCRATCHPAD_LIMIT = 12
-_SCRATCH_TEXT_LIMIT = 160
-_MAX_DECISION_IMAGE_SIDE = 1560
-_REFINE_MIN_WIDTH = 1600
-_REFINE_MIN_HEIGHT = 900
-_REFINE_CROP_SIDE = 640
-_INSPECT_CROP_SIDE = 480
-_CURSOR_CROP_SIDE = 320
 _SCROLL_UNTIL_DEFAULT_MAX = 6
 _SCROLL_UNTIL_MAX = 10
 _SCROLL_UNTIL_THRESHOLD = 0.65
@@ -48,339 +111,10 @@ _SETTLE_WAIT_MIN_MS = 500
 _SETTLE_UNCHANGED_CAP_MS = 400
 _BATCH_CHANGE_THRESHOLD = 20.0
 _DELAY_ACTIONS = frozenset({"move", "click", "drag", "scroll", "type_text", "key"})
-_COPY_SHORTCUTS = frozenset({"^c", "^x", "~c", "~x"})
 
-
-@dataclass(frozen=True)
-class LocatedPoint:
-    """Resolved target coordinates plus optional confidence."""
-
-    x: float
-    y: float
-    confidence: Optional[float] = None
-    raw: Any = None
-    step1_xy: Optional[tuple[float, float]] = None
-    guesses_executed: Optional[int] = None
-    gate_triggered: Optional[bool] = None
-    gate_reasons: tuple[str, ...] = ()
-    input_tokens: int = 0
-    output_tokens: int = 0
-    mode_family: Optional[str] = None
-
-
-class LalcLocator:
-    """Session-cached wrapper around ``LookAndLookCloser``.
-
-    A probe runs at most once per session before the first locate call. Tests
-    can inject a synchronous ``locate_fn(frame, description)`` to avoid the
-    decisions API and network access entirely.
-    """
-
-    def __init__(
-        self,
-        lalc: Optional[LookAndLookCloser] = None,
-        locate_fn: Optional[Callable[[ScreenFrame, str], Any]] = None,
-        session_id: str = "default",
-        refine_crop_side: int = _REFINE_CROP_SIDE,
-        probe_cache_key: Optional[tuple[Any, Any]] = None,
-        probe_cache_path: Optional[Path] = None,
-        crop_fn: Optional[Callable[[tuple[int, int, int, int]], ScreenFrame]] = None,
-    ) -> None:
-        self._lalc = lalc if lalc is not None else (None if locate_fn else LookAndLookCloser())
-        self._locate_fn = locate_fn
-        self.session_id = session_id
-        self._refine_crop_side = max(0, int(refine_crop_side))
-        self._probe_cache_key = probe_cache_key
-        self._probe_cache_path = probe_cache_path
-        self._crop_fn = crop_fn
-        self._probed_sessions: set[str] = set()
-        self._preset_mode = self._lalc.mode_family is not None if self._lalc is not None else False
-
-    def locate(
-        self,
-        frame: ScreenFrame,
-        description: str,
-        *,
-        session_id: Optional[str] = None,
-        cursor_xy: Optional[tuple[float, float]] = None,
-        refine: bool = True,
-        max_guesses: Optional[int] = None,
-    ) -> LocatedPoint:
-        """Resolve ``description`` against ``frame`` synchronously."""
-
-        if self._locate_fn is not None:
-            return _normalize_located(self._locate_fn(frame, description))
-
-        result = _run_awaitable(
-            self._alocate(
-                frame,
-                description,
-                session_id or self.session_id,
-                cursor_xy=cursor_xy,
-                refine=refine,
-                max_guesses=max_guesses,
-            )
-        )
-
-        return _normalize_located(result)
-
-    async def alocate(
-        self,
-        frame: ScreenFrame,
-        description: str,
-        *,
-        session_id: Optional[str] = None,
-        cursor_xy: Optional[tuple[float, float]] = None,
-        refine: bool = True,
-        max_guesses: Optional[int] = None,
-    ) -> LocatedPoint:
-        """Async variant of :meth:`locate`."""
-
-        if self._locate_fn is not None:
-            return _normalize_located(self._locate_fn(frame, description))
-
-        result = await self._alocate(
-            frame,
-            description,
-            session_id or self.session_id,
-            cursor_xy=cursor_xy,
-            refine=refine,
-            max_guesses=max_guesses,
-        )
-
-        return _normalize_located(result)
-
-    async def _alocate(
-        self,
-        frame: ScreenFrame,
-        description: str,
-        session_id: str,
-        *,
-        cursor_xy: Optional[tuple[float, float]] = None,
-        refine: bool = True,
-        max_guesses: Optional[int] = None,
-    ) -> Any:
-        if self._lalc is None:
-            raise RuntimeError("LALC locator is not configured")
-
-        raw_image = _decode_frame(frame)
-        await self._ensure_probed(raw_image, session_id)
-
-        locate_raw = (
-            _draw_cursor_on_image(raw_image, cursor_xy)
-            if cursor_xy is not None
-            else raw_image
-        )
-
-        image, scale_x, scale_y = _fit_decision_image(locate_raw, self._lalc)
-        frame_scale = frame.scale if frame.scale else 1.0
-        use_native_crop = (
-            refine
-            and frame_scale < 1.0
-            and self._crop_fn is not None
-            and self._refine_crop_side > 0
-        )
-        should_refine = use_native_crop or (refine and self._should_refine(locate_raw))
-        coarse = _normalize_located(
-            _rescale_located(
-                await self._locate(
-                    image,
-                    description,
-                    max_guesses=1 if should_refine else max_guesses,
-                ),
-                scale_x,
-                scale_y,
-            )
-        )
-
-        if not should_refine:
-            return coarse
-
-        if use_native_crop and self._crop_fn is not None:
-            phys_x = frame.origin_x + coarse.x / frame_scale
-            phys_y = frame.origin_y + coarse.y / frame_scale
-            phys_width = max(1, int(round(raw_image.width / frame_scale)))
-            phys_height = max(1, int(round(raw_image.height / frame_scale)))
-            phys_crop_box = _refinement_crop_box(
-                (phys_x, phys_y),
-                phys_width,
-                phys_height,
-                self._refine_crop_side,
-            )
-
-            try:
-                crop_frame = self._crop_fn(phys_crop_box)
-                crop_image = _decode_frame(crop_frame)
-                refined = _normalize_located(
-                    await self._lalc.locate(crop_image, description, auto_probe=True)
-                )
-            except Exception:
-                return coarse
-
-            return _combine_native_refined_located(coarse, refined, frame, crop_frame)
-
-        crop_box = _refinement_crop_box(
-            (coarse.x, coarse.y),
-            locate_raw.width,
-            locate_raw.height,
-            self._refine_crop_side,
-        )
-        refined_crop = locate_raw.crop(crop_box)
-        refined = _normalize_located(
-            await self._lalc.locate(refined_crop, description, auto_probe=True)
-        )
-
-        return _combine_refined_located(coarse, refined, crop_box)
-
-    def locate_near_point(
-        self,
-        frame: ScreenFrame,
-        description: str,
-        center_xy: tuple[float, float],
-        *,
-        crop_side: int = _CURSOR_CROP_SIDE,
-        session_id: Optional[str] = None,
-    ) -> LocatedPoint:
-        """Resolve ``description`` in a tight native crop around ``center_xy``."""
-
-        if self._locate_fn is not None:
-            return _normalize_located(self._locate_fn(frame, description))
-
-        result = _run_awaitable(
-            self._alocate_near_point(
-                frame,
-                description,
-                center_xy,
-                crop_side=crop_side,
-                session_id=session_id or self.session_id,
-            )
-        )
-
-        return _normalize_located(result)
-
-    async def _alocate_near_point(
-        self,
-        frame: ScreenFrame,
-        description: str,
-        center_xy: tuple[float, float],
-        *,
-        crop_side: int,
-        session_id: str,
-    ) -> LocatedPoint:
-        if self._lalc is None:
-            raise RuntimeError("LALC locator is not configured")
-
-        raw_image = _decode_frame(frame)
-
-        await self._ensure_probed(raw_image, session_id)
-
-        crop_box = _refinement_crop_box(
-            center_xy,
-            raw_image.width,
-            raw_image.height,
-            crop_side,
-        )
-        crop_image = raw_image.crop(crop_box)
-        crop_image = _draw_cursor_on_image(
-            crop_image,
-            (center_xy[0] - crop_box[0], center_xy[1] - crop_box[1]),
-        )
-        located = _normalize_located(
-            await self._lalc.locate(crop_image, description, auto_probe=True)
-        )
-
-        return _shift_located(located, crop_box)
-
-    def _should_refine(self, image: Image.Image) -> bool:
-        if self._refine_crop_side <= 0:
-            return False
-
-        return (
-            max(image.width, image.height) >= _REFINE_MIN_WIDTH
-            and min(image.width, image.height) >= _REFINE_MIN_HEIGHT
-            and min(image.width, image.height) > self._refine_crop_side
-        )
-
-    @property
-    def probed_sessions(self) -> set[str]:
-        """Return a copy of sessions whose probe has been cached."""
-
-        return set(self._probed_sessions)
-
-    async def _locate(
-        self,
-        image: Image.Image,
-        description: str,
-        *,
-        max_guesses: Optional[int] = None,
-    ) -> Any:
-        locate = self._lalc.locate
-
-        if max_guesses is None:
-            return await locate(image, description, auto_probe=True)
-
-        try:
-            parameters = inspect.signature(locate).parameters
-        except (TypeError, ValueError):
-            parameters = {}
-
-        accepts_max_guesses = "max_guesses" in parameters or any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters.values()
-        )
-
-        if not accepts_max_guesses:
-            return await locate(image, description, auto_probe=True)
-
-        try:
-            return await locate(
-                image, description, auto_probe=True, max_guesses=max_guesses
-            )
-        except TypeError:
-            return await locate(image, description, auto_probe=True)
-
-    async def _ensure_probed(self, raw_image: Image.Image, session_id: str) -> None:
-        if session_id in self._probed_sessions:
-            return
-
-        if not self._preset_mode:
-            probe_image, _, _ = _fit_decision_image(raw_image, self._lalc)
-            await self._lalc.probe(probe_image)
-            self._save_probe_cache()
-
-        self._probed_sessions.add(session_id)
-
-    async def _ensure_probed_async(
-        self, frame: ScreenFrame, session_id: Optional[str] = None
-    ) -> None:
-        if self._locate_fn is not None:
-            return
-
-        if self._lalc is None:
-            return
-
-        raw_image = _decode_frame(frame)
-        await self._ensure_probed(raw_image, session_id or self.session_id)
-
-    def _save_probe_cache(self) -> None:
-        if self._probe_cache_key is None:
-            return
-
-        if self._lalc is None:
-            return
-
-        try:
-            from cecli.helpers.computer_use.probe_cache import save_cached_mode_family
-
-            api, model_name = self._probe_cache_key
-            save_cached_mode_family(
-                api,
-                model_name,
-                self._lalc.mode_family,
-                cache_path=self._probe_cache_path,
-            )
-        except Exception:
-            pass
+_point_from = point_from
+_frame_point = frame_point
+_point_to_frame_xy = point_to_frame_xy
 
 
 class GoalLoop:
@@ -449,56 +183,25 @@ class GoalLoop:
         steps: list[GoalStepResult] = []
         scratchpad: list[str] = []
         last_action: Optional[dict[str, Any]] = None
-        self._last_step_settled = False
+        self._reset_run_state()
         final_frame: Optional[ScreenFrame] = None
         status = "max_steps"
         summary = f"Reached max_steps={request.max_steps} without completing goal"
 
         started_at = self._clock()
         timeout_s = request.timeout_s if request.timeout_s is not None else self.timeout_s
-        last_frame_digest: Optional[bytes] = None
         prev_observed_digest: Optional[bytes] = None
-        last_action_signature: Optional[str] = None
-        stuck_count = 0
-        state_action_counts: dict[tuple[bytes, str], int] = {}
-        recent_actions: list[str] = []
-        planner_input_tokens = 0
-        planner_output_tokens = 0
-        planner_calls = 0
+        tracker = _StuckTracker()
+        counters = _RunCounters()
         active_plan: Optional[ActivePlan] = None
-        router_calls = 0
-        router_input_tokens = 0
-        router_output_tokens = 0
-        self._pending_frame = None
-        self._pending_inspect = None
-        self._cursor_point = None
-        self._cursor_frame_xy = None
-        self._last_clipboard = None
-        self._done_rejections = 0
-        consecutive_non_json = 0
-        last_renew = started_at
         renew_interval = max(0.5, self.lease_ttl_ms / 3000.0)
-
-        def before_action() -> Optional[tuple[str, str]]:
-            nonlocal last_renew
-
-            if _is_cancelled(cancel_event):
-                return ("cancelled", "Goal cancelled before executing action")
-
-            now = self._clock()
-
-            if timeout_s is not None and now - started_at > timeout_s:
-                return ("timeout", f"Goal timed out after {timeout_s:g}s")
-
-            if now - last_renew >= renew_interval:
-                try:
-                    self.lease.renew(lease_info)
-                except ControlBusy as exc:
-                    return ("failed", f"Control lease lost: {exc}")
-
-                last_renew = now
-
-            return None
+        before_action = self._make_before_action(
+            cancel_event,
+            lease_info,
+            started_at=started_at,
+            timeout_s=timeout_s,
+            renew_interval=renew_interval,
+        )
 
         try:
             for step_index in range(1, request.max_steps + 1):
@@ -550,80 +253,18 @@ class GoalLoop:
                 self._debug("step_started", step=step_index, frame_id=frame.frame_id)
 
                 try:
-                    action: Optional[Mapping[str, Any]] = None
-
-                    while active_plan is not None and self._router.can_route(self.locator):
-                        self._notify(
-                            "routing",
-                            step=step_index,
-                            frame_id=frame.frame_id,
-                            plan_step=active_plan.current_step,
-                            plan_index=active_plan.step_index,
-                        )
-                        decision = self._router.route(
-                            state, active_plan, locator=self.locator
-                        )
-                        router_calls += 1
-                        router_input_tokens += decision.input_tokens
-                        router_output_tokens += decision.output_tokens
-
-                        if decision.route == "next_step":
-                            if active_plan.advance():
-                                self._notify(
-                                    "plan_step_advanced",
-                                    step=step_index,
-                                    plan_step=active_plan.current_step,
-                                    plan_index=active_plan.step_index,
-                                )
-                                continue
-
-                            active_plan = None
-                            break
-
-                        routed_action = decision.to_action(active_plan)
-
-                        if routed_action is not None:
-                            active_plan.record_action(
-                                f"{decision.route}({decision.target or ''})"
-                            )
-                            action = routed_action
-                            break
-
-                        active_plan = None
-                        break
-
-                    if action is None:
-                        self._notify(
-                            "planning",
-                            step=step_index,
-                            frame_id=frame.frame_id,
-                            active_window=active_window,
-                            windows=visible_windows,
-                        )
-                        action = self._next_action(state)
-                        planner_calls += 1
-                        p_in, p_out = _extract_planner_usage(self.planner)
-                        planner_input_tokens += p_in
-                        planner_output_tokens += p_out
-                        consecutive_non_json = 0
-
-                        if _action_type(action) == "plan":
-                            active_plan = ActivePlan.from_action(action)
-                            self._notify(
-                                "plan_started",
-                                step=step_index,
-                                steps=list(active_plan.steps),
-                                targets=list(active_plan.targets),
-                            )
-
-                            if active_plan.steps and self._router.can_route(self.locator):
-                                self._pending_frame = frame
-                                continue
-
-                            active_plan = None
+                    action, active_plan, restart_step = self._select_action(
+                        state,
+                        active_plan,
+                        step_index=step_index,
+                        frame=frame,
+                        visible_windows=visible_windows,
+                        active_window=active_window,
+                        counters=counters,
+                    )
                 except Exception as exc:
-                    if _is_non_json_planner_error(exc) and consecutive_non_json < 10:
-                        consecutive_non_json += 1
+                    if _is_non_json_planner_error(exc) and counters.consecutive_non_json < 10:
+                        counters.consecutive_non_json += 1
                         nudge = (
                             "Your previous response had no valid JSON actions. "
                             "Please add some JSON actions inline in your response, for example: "
@@ -660,6 +301,9 @@ class GoalLoop:
                     status = "failed"
                     summary = f"Planner failed: {exc}"
                     break
+
+                if restart_step:
+                    continue
 
                 stop = before_action()
                 if stop is not None:
@@ -700,49 +344,9 @@ class GoalLoop:
                     break
 
                 action_signature = _action_signature(action)
-
-                stuck_reason: Optional[str] = None
-
-                if action_type == "wait":
-                    stuck_count = 0
-                    last_frame_digest = None
-                    last_action_signature = None
-                    recent_actions.clear()
-                else:
-                    if frame_digest == last_frame_digest and action_signature == last_action_signature:
-                        stuck_count += 1
-                    else:
-                        stuck_count = 1
-                        last_frame_digest = frame_digest
-                        last_action_signature = action_signature
-
-                    pair_key = (frame_digest, action_signature)
-                    pair_count = state_action_counts.get(pair_key, 0) + 1
-                    state_action_counts[pair_key] = pair_count
-                    recent_actions.append(action_signature)
-                    max_window = 4 * self.stuck_repeat_limit + 4
-
-                    if len(recent_actions) > max_window:
-                        del recent_actions[:-max_window]
-
-                    if stuck_count >= self.stuck_repeat_limit:
-                        stuck_reason = (
-                            f"Repeated action {action_type!r} on an unchanged screen "
-                            f"{stuck_count} times; asking user to redirect."
-                        )
-                    elif pair_count >= self.stuck_repeat_limit:
-                        stuck_reason = (
-                            f"Repeated action {action_type!r} on the same screen state "
-                            f"{pair_count} times; asking user to redirect."
-                        )
-                    else:
-                        cycle_len = _detect_action_cycle(recent_actions, self.stuck_repeat_limit)
-
-                        if cycle_len is not None:
-                            stuck_reason = (
-                                f"Detected a repeating {cycle_len}-step action cycle "
-                                f"({self.stuck_repeat_limit} times); asking user to redirect."
-                            )
+                stuck_reason = self._update_stuck_tracker(
+                    action_type, action_signature, frame_digest, tracker
+                )
 
                 if stuck_reason is not None:
                     stuck_step = GoalStepResult(
@@ -759,113 +363,40 @@ class GoalLoop:
                     summary = stuck_reason
                     break
 
-                skip_prefetch = _should_skip_prefetch(action_type, action)
-
-                if not skip_prefetch:
-                    prefetch = getattr(self.planner, "prefetch_next_action", None)
-
-                    if callable(prefetch):
-                        try:
-                            prefetch(state, action)
-                        except Exception:
-                            pass
-                try:
-                    step_result, terminal = self._execute_action(
-                        step_index,
-                        action_type,
-                        action,
-                        frame,
-                        request,
-                        before_action=before_action,
-                    )
-                except Exception as exc:
-                    step_result = GoalStepResult(
-                        step=step_index,
-                        action=action_type,
-                        status="error",
-                        frame_id=frame.frame_id,
-                        message=f"{type(exc).__name__}: {exc}",
-                    )
-                    terminal = None
-
-                steps.append(step_result)
-                last_action = _compact_action(step_result)
-                scratchpad.append(_scratch_entry(step_result))
-                self._notify(
-                    "step_finished", step=step_index, result=step_result.to_dict()
+                self._maybe_prefetch(state, action_type, action)
+                step_result, terminal = self._execute_action_safely(
+                    step_index,
+                    action_type,
+                    action,
+                    frame,
+                    request,
+                    before_action=before_action,
                 )
-
-                if step_result.status == "error":
-                    finish_stream = getattr(self.planner, "finish_stream", None)
-
-                    if callable(finish_stream):
-                        try:
-                            finish_stream()
-                        except Exception:
-                            pass
-
-                if len(scratchpad) > _SCRATCHPAD_LIMIT:
-                    del scratchpad[:-_SCRATCHPAD_LIMIT]
-
-                self._debug(
-                    "step_finished",
-                    step=step_index,
-                    action=action_type,
-                    status=step_result.status,
-                    point=(
-                        step_result.resolved_point.to_dict()
-                        if step_result.resolved_point is not None
-                        else None
-                    ),
+                last_action = self._record_step_result(
+                    step_result,
+                    step_index=step_index,
+                    action_type=action_type,
+                    frame=frame,
+                    steps=steps,
+                    scratchpad=scratchpad,
                 )
 
                 if terminal is not None:
                     status, summary = terminal
                     break
 
-                if (
-                    step_result.status == "ok"
-                    and action_type in _DELAY_ACTIONS
-                    and self.post_action_delay_ms
-                ):
-                    self._sleep(self.post_action_delay_ms / 1000.0)
+                self._maybe_delay_after_action(step_result, action_type)
         finally:
-            finish_stream = getattr(self.planner, "finish_stream", None)
-
-            if callable(finish_stream):
-                try:
-                    finish_stream()
-                except Exception:
-                    pass
-
+            self._finish_planner_stream()
             self.lease.release(lease_info)
 
-        self._debug("goal_finished", status=status, steps=len(steps))
-
-        usage = _aggregate_usage(
-            steps,
-            self._clock() - started_at,
-            planner_input_tokens=planner_input_tokens,
-            planner_output_tokens=planner_output_tokens,
-            planner_calls=planner_calls,
-        )
-
-        stream_stats = getattr(self.planner, "stream_stats", None)
-
-        if isinstance(stream_stats, Mapping):
-            for key, value in stream_stats.items():
-                usage[f"planner_stream_{key}"] = int(value or 0)
-
-        if router_calls > 0:
-            usage["router_calls"] = router_calls
-            usage["router_input_tokens"] = router_input_tokens
-            usage["router_output_tokens"] = router_output_tokens
-        return GoalResult(
+        return self._build_goal_result(
             status=status,
             summary=summary,
             steps=steps,
             final_frame=final_frame,
-            usage=usage,
+            started_at=started_at,
+            counters=counters,
         )
 
     def _observe_with_windows(
@@ -889,9 +420,8 @@ class GoalLoop:
             visible_windows, active_window = windows_future.result()
 
         return frame, visible_windows, active_window
-    def _prefetch_mid_batch(
-        self, frame: ScreenFrame, wait_action: Mapping[str, Any]
-    ) -> None:
+
+    def _prefetch_mid_batch(self, frame: ScreenFrame, wait_action: Mapping[str, Any]) -> None:
         """Start speculative planning on a fresh frame before a trailing batch wait."""
 
         base_state = getattr(self, "_active_goal_state", None)
@@ -948,6 +478,8 @@ class GoalLoop:
         *,
         before_action: Optional[Callable[[], Optional[tuple[str, str]]]] = None,
     ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        """Dispatch one action mapping to its action handler."""
+
         def stop_check() -> Optional[tuple[str, str]]:
             return before_action() if before_action is not None else None
 
@@ -956,119 +488,206 @@ class GoalLoop:
             self._pending_frame = None
 
         if action_type == "batch":
-            sub_actions = action.get("actions")
-
-            if not isinstance(sub_actions, list) or not sub_actions:
-                return _step_error(
-                    step_index, action_type, frame, "batch requires a non-empty actions list"
-                ), None
-
-            sub_results: list[GoalStepResult] = []
-            terminal_result: Optional[tuple[str, str]] = None
-            capped = sub_actions[:5]
-            current_frame = frame
-            prev_sub_type: Optional[str] = None
-            prev_sub_action: Optional[Mapping[str, Any]] = None
-            interrupted_reason: Optional[str] = None
-
-            for sub_index, sub_action in enumerate(capped):
-                if sub_index > 0:
-                    stop = stop_check()
-
-                    if stop is not None:
-                        terminal_result = stop
-                        break
-
-                if not isinstance(sub_action, Mapping):
-                    sub_results.append(
-                        _step_error(step_index, "unknown", frame, "batch item must be an object")
-                    )
-                    break
-
-                sub_type = _action_type(sub_action)
-
-                if sub_type is None or sub_type == "batch":
-                    sub_results.append(
-                        _step_error(
-                            step_index,
-                            sub_type or "unknown",
-                            frame,
-                            "batch item requires a non-batch action type",
-                        )
-                    )
-                    break
-
-                if sub_index > 0 and _needs_fresh_subframe(sub_type, sub_action):
-                    fresh_frame = self.backend.observe()
-                    diff_score = _frame_diff_score(current_frame, fresh_frame)
-
-                    if (
-                        sub_type in {"type_text", "click"}
-                        and diff_score >= _BATCH_CHANGE_THRESHOLD
-                        and not _batch_change_exempt(prev_sub_type, prev_sub_action)
-                    ):
-                        current_frame = fresh_frame
-                        self._pending_frame = fresh_frame
-                        interrupted_reason = (
-                            "batch interrupted: unexpected screen change"
-                        )
-                        break
-
-                    current_frame = fresh_frame
-
-
-                prev_sub_type = sub_type
-                prev_sub_action = sub_action
-                if (
-                    sub_index > 0
-                    and sub_index == len(capped) - 1
-                    and sub_type == "wait"
-                    and all(item.status == "ok" for item in sub_results)
-                ):
-                    self._prefetch_mid_batch(current_frame, sub_action)
-
-                sub_step, sub_terminal = self._execute_action(
-                    step_index,
-                    sub_type,
-                    sub_action,
-                    current_frame,
-                    request,
-                    before_action=before_action,
-                )
-                sub_results.append(sub_step)
-
-                if sub_terminal is not None:
-                    terminal_result = sub_terminal
-                    break
-
-
-                if sub_step.status != "ok":
-                    break
-
-                if (
-                    sub_index < len(capped) - 1
-                    and sub_type in _DELAY_ACTIONS
-                    and self.post_action_delay_ms
-                ):
-                    self._sleep(self.post_action_delay_ms / 1000.0)
-
-            last_sub = sub_results[-1] if sub_results else None
-            all_ok = all(item.status == "ok" for item in sub_results)
-            summary_parts = [
-                f"{item.action}({item.status})" + (f": {item.message}" if item.message else "")
-                for item in sub_results
-            ]
-
-            if interrupted_reason is not None:
-                summary_parts.append(interrupted_reason)
-            merged_location = _merge_location_metadata(*(item.location for item in sub_results))
-            final_status = (
-                terminal_result[0]
-                if terminal_result is not None
-                else ("ok" if all_ok else (last_sub.status if last_sub else "error"))
+            return self._execute_batch(
+                step_index,
+                action_type,
+                action,
+                frame,
+                request,
+                stop_check=stop_check,
+                before_action=before_action,
             )
 
-            return GoalStepResult(
+        if action_type == "move":
+            return self._execute_move(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "click":
+            return self._execute_click(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "drag":
+            return self._execute_drag(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "scroll":
+            return self._execute_scroll(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "type_text":
+            return self._execute_type_text(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "key":
+            return self._execute_key(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "inspect":
+            return self._execute_inspect(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "focus_window":
+            return self._execute_focus_window(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "wait":
+            return self._execute_wait(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "done":
+            return self._execute_done(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        if action_type == "ask_user":
+            return self._execute_ask_user(
+                step_index, action_type, action, frame, request, stop_check=stop_check
+            )
+
+        return (
+            _step_error(
+                step_index,
+                action_type,
+                frame,
+                f"unknown action type {action_type!r}; emit a valid action like "
+                '{"type":"click","target":"..."}, {"type":"key","keys":"..."}, or {"actions":[...]}',
+            ),
+            None,
+        )
+
+    def _execute_batch(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+        before_action: Optional[Callable[[], Optional[tuple[str, str]]]] = None,
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        sub_actions = action.get("actions")
+
+        if not isinstance(sub_actions, list) or not sub_actions:
+            return (
+                _step_error(
+                    step_index, action_type, frame, "batch requires a non-empty actions list"
+                ),
+                None,
+            )
+
+        sub_results: list[GoalStepResult] = []
+        terminal_result: Optional[tuple[str, str]] = None
+        capped = sub_actions[:5]
+        current_frame = frame
+        prev_sub_type: Optional[str] = None
+        prev_sub_action: Optional[Mapping[str, Any]] = None
+        interrupted_reason: Optional[str] = None
+
+        for sub_index, sub_action in enumerate(capped):
+            if sub_index > 0:
+                stop = stop_check()
+
+                if stop is not None:
+                    terminal_result = stop
+                    break
+
+            if not isinstance(sub_action, Mapping):
+                sub_results.append(
+                    _step_error(step_index, "unknown", frame, "batch item must be an object")
+                )
+                break
+
+            sub_type = _action_type(sub_action)
+
+            if sub_type is None or sub_type == "batch":
+                sub_results.append(
+                    _step_error(
+                        step_index,
+                        sub_type or "unknown",
+                        frame,
+                        "batch item requires a non-batch action type",
+                    )
+                )
+                break
+
+            if sub_index > 0 and _needs_fresh_subframe(sub_type, sub_action):
+                fresh_frame = self.backend.observe()
+                diff_score = _frame_diff_score(current_frame, fresh_frame)
+
+                if (
+                    sub_type in {"type_text", "click"}
+                    and diff_score >= _BATCH_CHANGE_THRESHOLD
+                    and not _batch_change_exempt(prev_sub_type, prev_sub_action)
+                ):
+                    current_frame = fresh_frame
+                    self._pending_frame = fresh_frame
+                    interrupted_reason = "batch interrupted: unexpected screen change"
+                    break
+
+                current_frame = fresh_frame
+
+            prev_sub_type = sub_type
+            prev_sub_action = sub_action
+            if (
+                sub_index > 0
+                and sub_index == len(capped) - 1
+                and sub_type == "wait"
+                and all(item.status == "ok" for item in sub_results)
+            ):
+                self._prefetch_mid_batch(current_frame, sub_action)
+
+            sub_step, sub_terminal = self._execute_action(
+                step_index,
+                sub_type,
+                sub_action,
+                current_frame,
+                request,
+                before_action=before_action,
+            )
+            sub_results.append(sub_step)
+
+            if sub_terminal is not None:
+                terminal_result = sub_terminal
+                break
+
+            if sub_step.status != "ok":
+                break
+
+            if (
+                sub_index < len(capped) - 1
+                and sub_type in _DELAY_ACTIONS
+                and self.post_action_delay_ms
+            ):
+                self._sleep(self.post_action_delay_ms / 1000.0)
+
+        last_sub = sub_results[-1] if sub_results else None
+        all_ok = all(item.status == "ok" for item in sub_results)
+        summary_parts = [
+            f"{item.action}({item.status})" + (f": {item.message}" if item.message else "")
+            for item in sub_results
+        ]
+
+        if interrupted_reason is not None:
+            summary_parts.append(interrupted_reason)
+        merged_location = _merge_location_metadata(*(item.location for item in sub_results))
+        final_status = (
+            terminal_result[0]
+            if terminal_result is not None
+            else ("ok" if all_ok else (last_sub.status if last_sub else "error"))
+        )
+
+        return (
+            GoalStepResult(
                 step=step_index,
                 action="batch",
                 status="done" if final_status == "completed" else final_status,
@@ -1104,51 +723,119 @@ class GoalLoop:
                     ]
                 },
                 location=merged_location,
-            ), terminal_result
+            ),
+            terminal_result,
+        )
 
-        if action_type == "move":
-            description = action.get("target") or action.get("description")
-            point_value = action.get("point")
+    def _execute_move(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        description = action.get("target") or action.get("description")
+        point_value = action.get("point")
 
-            if not description and point_value is None:
-                return _step_error(
-                    step_index, action_type, frame, "move requires a target or point"
-                ), None
+        if not description and point_value is None:
+            return (
+                _step_error(step_index, action_type, frame, "move requires a target or point"),
+                None,
+            )
 
-            located: Optional[LocatedPoint] = None
-            target_desc: Optional[str] = None
-            near_cursor = bool(action.get("near_cursor"))
+        located: Optional[LocatedPoint] = None
+        target_desc: Optional[str] = None
+        near_cursor = bool(action.get("near_cursor"))
 
-            if description:
-                target_desc = str(description)
-                located = self._locate_target(frame, target_desc, near_cursor=near_cursor)
-                stop = stop_check()
+        if description:
+            target_desc = str(description)
+            located = self._locate_target(frame, target_desc, near_cursor=near_cursor)
+            stop = stop_check()
 
-                if stop is not None:
-                    return _step_stopped(
-                        step_index, action_type, frame, stop, target=target_desc
-                    ), stop
+            if stop is not None:
+                return _step_stopped(step_index, action_type, frame, stop, target=target_desc), stop
 
-                frame_xy = (located.x, located.y)
-                point = _frame_point(frame, located.x, located.y)
-            else:
-                raw_point = _point_from(point_value)
-                frame_xy = (float(raw_point.x), float(raw_point.y))
-                point = _frame_point(frame, raw_point.x, raw_point.y)
+            frame_xy = (located.x, located.y)
+            point = _frame_point(frame, located.x, located.y)
+        else:
+            raw_point = _point_from(point_value)
+            frame_xy = (float(raw_point.x), float(raw_point.y))
+            point = _frame_point(frame, raw_point.x, raw_point.y)
 
-            result = self.backend.move(point)
-            self._remember_cursor(point, frame_xy)
-            action_input: dict[str, Any] = {}
+        result = self.backend.move(point)
+        self._remember_cursor(point, frame_xy)
+        action_input: dict[str, Any] = {}
 
-            if target_desc:
-                action_input["target"] = target_desc
-            else:
-                action_input["point"] = point.to_dict()
+        if target_desc:
+            action_input["target"] = target_desc
+        else:
+            action_input["point"] = point.to_dict()
+
+        if near_cursor:
+            action_input["near_cursor"] = True
+
+        return (
+            _step_from_result(
+                step_index,
+                action_type,
+                frame,
+                result,
+                target=target_desc,
+                point=point,
+                confidence=located.confidence if located is not None else None,
+                action_input=action_input,
+                location=_location_metadata(located),
+            ),
+            None,
+        )
+
+    def _execute_click(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        description = action.get("target") or action.get("description")
+        button = str(action.get("button", "left"))
+        count = int(action.get("count", 1))
+        near_cursor = bool(action.get("near_cursor"))
+        located = None
+        target_desc = None
+
+        if not description:
+            if self._cursor_point is None:
+                return _step_error(step_index, action_type, frame, "click requires a target"), None
+
+            point = self._cursor_point
+            frame_xy = self._cursor_frame_xy
+            action_input = {"at_cursor": True, "button": button, "count": count}
+        else:
+            target_desc = str(description)
+            located = self._locate_target(frame, target_desc, near_cursor=near_cursor)
+            stop = stop_check()
+
+            if stop is not None:
+                return _step_stopped(step_index, action_type, frame, stop, target=target_desc), stop
+
+            frame_xy = (located.x, located.y)
+            point = _frame_point(frame, located.x, located.y)
+            action_input = {"target": target_desc, "button": button, "count": count}
 
             if near_cursor:
                 action_input["near_cursor"] = True
 
-            return _step_from_result(
+        result = self.backend.click(point, button=button, count=count)
+        self._remember_cursor(point, frame_xy)
+
+        return (
+            _step_from_result(
                 step_index,
                 action_type,
                 frame,
@@ -1158,129 +845,83 @@ class GoalLoop:
                 confidence=located.confidence if located is not None else None,
                 action_input=action_input,
                 location=_location_metadata(located),
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "click":
-            description = action.get("target") or action.get("description")
-            button = str(action.get("button", "left"))
-            count = int(action.get("count", 1))
-            near_cursor = bool(action.get("near_cursor"))
-            located = None
-            target_desc = None
+    def _execute_drag(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        start_value = action.get("start") if "start" in action else action.get("from")
+        end_value = action.get("end") if "end" in action else action.get("to")
 
-            if not description:
-                if self._cursor_point is None:
-                    return _step_error(
-                        step_index, action_type, frame, "click requires a target"
-                    ), None
+        if end_value is None:
+            return _step_error(step_index, action_type, frame, "drag requires start and end"), None
 
-                point = self._cursor_point
-                frame_xy = self._cursor_frame_xy
-                action_input = {"at_cursor": True, "button": button, "count": count}
-            else:
-                target_desc = str(description)
-                located = self._locate_target(frame, target_desc, near_cursor=near_cursor)
-                stop = stop_check()
+        from_cursor = False
 
-                if stop is not None:
-                    return _step_stopped(
-                        step_index, action_type, frame, stop, target=target_desc
-                    ), stop
-
-                frame_xy = (located.x, located.y)
-                point = _frame_point(frame, located.x, located.y)
-                action_input = {"target": target_desc, "button": button, "count": count}
-
-                if near_cursor:
-                    action_input["near_cursor"] = True
-
-            result = self.backend.click(point, button=button, count=count)
-            self._remember_cursor(point, frame_xy)
-
-            return _step_from_result(
-                step_index,
-                action_type,
-                frame,
-                result,
-                target=target_desc,
-                point=point,
-                confidence=located.confidence if located is not None else None,
-                action_input=action_input,
-                location=_location_metadata(located),
-            ), None
-
-        if action_type == "drag":
-            start_value = action.get("start") if "start" in action else action.get("from")
-            end_value = action.get("end") if "end" in action else action.get("to")
-
-            if end_value is None:
-                return _step_error(
-                    step_index, action_type, frame, "drag requires start and end"
-                ), None
-
-            from_cursor = False
-
-            if start_value is None:
-                if self._cursor_point is None:
-                    return _step_error(
-                        step_index, action_type, frame, "drag requires start and end"
-                    ), None
-
-                start = self._cursor_point
-                start_target = None
-                start_located = None
-                from_cursor = True
-                end, end_target, end_located = self._resolve_plan_point(
-                    frame, end_value
+        if start_value is None:
+            if self._cursor_point is None:
+                return (
+                    _step_error(step_index, action_type, frame, "drag requires start and end"),
+                    None,
                 )
-            elif (
-                isinstance(start_value, str)
-                and start_value.strip()
-                and isinstance(end_value, str)
-                and end_value.strip()
-            ):
-                start_desc = start_value.strip()
-                end_desc = end_value.strip()
-                start_located, end_located = self._resolve_drag_descriptions(
-                    frame, start_desc, end_desc
-                )
-                start_target = start_desc
-                end_target = end_desc
-                start = _frame_point(frame, start_located.x, start_located.y)
-                end = _frame_point(frame, end_located.x, end_located.y)
-            else:
-                start, start_target, start_located = self._resolve_plan_point(
-                    frame, start_value
-                )
-                end, end_target, end_located = self._resolve_plan_point(
-                    frame, end_value
-                )
-            stop = stop_check()
 
-            if stop is not None:
-                return _step_stopped(
-                    step_index, action_type, frame, stop, target=start_target
-                ), stop
+            start = self._cursor_point
+            start_target = None
+            start_located = None
+            from_cursor = True
+            end, end_target, end_located = self._resolve_plan_point(frame, end_value)
+        elif (
+            isinstance(start_value, str)
+            and start_value.strip()
+            and isinstance(end_value, str)
+            and end_value.strip()
+        ):
+            start_desc = start_value.strip()
+            end_desc = end_value.strip()
+            start_located, end_located = self._resolve_drag_descriptions(
+                frame, start_desc, end_desc
+            )
+            start_target = start_desc
+            end_target = end_desc
+            start = _frame_point(frame, start_located.x, start_located.y)
+            end = _frame_point(frame, end_located.x, end_located.y)
+        else:
+            start, start_target, start_located = self._resolve_plan_point(frame, start_value)
+            end, end_target, end_located = self._resolve_plan_point(frame, end_value)
+        stop = stop_check()
 
-            duration_ms = int(action.get("duration_ms", 250))
-            result = self.backend.drag(start, end, duration_ms=duration_ms)
-            self._remember_cursor(end, _point_to_frame_xy(frame, end))
-            action_input: dict[str, Any] = {
-                "start": start.to_dict(),
-                "end": end.to_dict(),
-                "duration_ms": duration_ms,
-            }
+        if stop is not None:
+            return _step_stopped(step_index, action_type, frame, stop, target=start_target), stop
 
-            if from_cursor:
-                action_input["from_cursor"] = True
+        duration_ms = int(action.get("duration_ms", 250))
+        result = self.backend.drag(start, end, duration_ms=duration_ms)
+        self._remember_cursor(end, _point_to_frame_xy(frame, end))
+        action_input: dict[str, Any] = {
+            "start": start.to_dict(),
+            "end": end.to_dict(),
+            "duration_ms": duration_ms,
+        }
 
-            if start_target:
-                action_input["start_target"] = start_target
+        if from_cursor:
+            action_input["from_cursor"] = True
 
-            if end_target:
-                action_input["end_target"] = end_target
+        if start_target:
+            action_input["start_target"] = start_target
 
-            return _step_from_result(
+        if end_target:
+            action_input["end_target"] = end_target
+
+        return (
+            _step_from_result(
                 step_index,
                 action_type,
                 frame,
@@ -1292,72 +933,78 @@ class GoalLoop:
                     _location_metadata(start_located),
                     _location_metadata(end_located),
                 ),
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "scroll":
-            direction = action.get("direction")
+    def _execute_scroll(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        direction = action.get("direction")
 
-            if not direction:
-                return _step_error(
-                    step_index, action_type, frame, "scroll requires a direction"
-                ), None
+        if not direction:
+            return _step_error(step_index, action_type, frame, "scroll requires a direction"), None
 
-            point = None
-            target = None
-            location = None
-            point_value = action.get("point")
+        point = None
+        target = None
+        location = None
+        point_value = action.get("point")
 
-            if point_value is not None:
-                point, target, located = self._resolve_plan_point(
-                    frame, point_value, refine=False
-                )
+        if point_value is not None:
+            point, target, located = self._resolve_plan_point(frame, point_value, refine=False)
 
-                if located is not None:
-                    location = _location_metadata(located)
+            if located is not None:
+                location = _location_metadata(located)
 
-            stop = stop_check()
+        stop = stop_check()
 
-            if stop is not None:
-                return _step_stopped(
-                    step_index, action_type, frame, stop, target=target
-                ), stop
+        if stop is not None:
+            return _step_stopped(step_index, action_type, frame, stop, target=target), stop
 
-            amount = action.get("amount", 3)
-            until_raw = action.get("until")
-            until_desc = str(until_raw).strip() if isinstance(until_raw, str) else ""
+        amount = action.get("amount", 3)
+        until_raw = action.get("until")
+        until_desc = str(until_raw).strip() if isinstance(until_raw, str) else ""
 
-            if until_desc:
-                max_scrolls = _bounded_int(
-                    action.get("max_scrolls", _SCROLL_UNTIL_DEFAULT_MAX),
-                    minimum=1,
-                    maximum=_SCROLL_UNTIL_MAX,
-                )
-                return self._scroll_until_visible(
-                    step_index,
-                    frame,
-                    str(direction),
-                    amount,
-                    until_desc,
-                    max_scrolls=max_scrolls,
-                    point=point,
-                    target=target,
-                    location=location,
-                    stop_check=stop_check,
-                )
+        if until_desc:
+            max_scrolls = _bounded_int(
+                action.get("max_scrolls", _SCROLL_UNTIL_DEFAULT_MAX),
+                minimum=1,
+                maximum=_SCROLL_UNTIL_MAX,
+            )
+            return self._scroll_until_visible(
+                step_index,
+                frame,
+                str(direction),
+                amount,
+                until_desc,
+                max_scrolls=max_scrolls,
+                point=point,
+                target=target,
+                location=location,
+                stop_check=stop_check,
+            )
 
-            result = self.backend.scroll(str(direction), amount, point=point)
+        result = self.backend.scroll(str(direction), amount, point=point)
 
-            if point is not None:
-                self._remember_cursor(point, _point_to_frame_xy(frame, point))
-            action_input = {"direction": str(direction), "amount": amount}
+        if point is not None:
+            self._remember_cursor(point, _point_to_frame_xy(frame, point))
+        action_input = {"direction": str(direction), "amount": amount}
 
-            if point is not None:
-                action_input["point"] = point.to_dict()
+        if point is not None:
+            action_input["point"] = point.to_dict()
 
-            if target:
-                action_input["target"] = target
+        if target:
+            action_input["target"] = target
 
-            return _step_from_result(
+        return (
+            _step_from_result(
                 step_index,
                 action_type,
                 frame,
@@ -1366,132 +1013,148 @@ class GoalLoop:
                 point=point,
                 action_input=action_input,
                 location=location,
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "type_text":
-            text = str(action.get("text", action.get("value", "")))
-            result = self.backend.type_text(text)
+    def _execute_type_text(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        text = str(action.get("text", action.get("value", "")))
+        result = self.backend.type_text(text)
 
-            return _step_from_result(
+        return (
+            _step_from_result(
                 step_index,
                 action_type,
                 frame,
                 result,
                 action_input={"text": _text_preview(text), "length": len(text)},
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "key":
-            keys = action.get("keys", action.get("key"))
+    def _execute_key(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        keys = action.get("keys", action.get("key"))
 
-            if keys is None:
-                return _step_error(
-                    step_index, action_type, frame, "key requires keys"
-                ), None
+        if keys is None:
+            return _step_error(step_index, action_type, frame, "key requires keys"), None
 
-            repeat = _bounded_int(
-                action.get("repeat", action.get("count", 1)), minimum=1, maximum=20
-            )
-            result = None
+        repeat = _bounded_int(action.get("repeat", action.get("count", 1)), minimum=1, maximum=20)
+        result = None
 
-            for repeat_index in range(repeat):
-                if repeat_index:
-                    stop = stop_check()
-
-                    if stop is not None:
-                        return _step_stopped(
-                            step_index, action_type, frame, stop
-                        ), stop
-
-                result = self.backend.key(keys)
-
-                if not _action_ok(result):
-                    break
-
-            step_result = _step_from_result(
-                step_index,
-                action_type,
-                frame,
-                result,
-                action_input={"keys": _key_preview(keys), "repeat": repeat},
-            )
-            self._last_clipboard = _append_clipboard_feedback(
-                step_result,
-                keys,
-                self.backend,
-                self._sleep,
-                previous_clipboard=self._last_clipboard,
-            )
-
-            return step_result, None
-
-        if action_type == "inspect":
-            target_value = (
-                action.get("target")
-                or action.get("description")
-                or action.get("point")
-            )
-
-            if target_value is None:
-                return _step_error(
-                    step_index, action_type, frame, "inspect requires a target or point"
-                ), None
-
-            located: Optional[LocatedPoint] = None
-            target_desc: Optional[str] = None
-
-            if isinstance(target_value, str) and target_value.strip():
-                target_desc = target_value.strip()
-                locator = self.locator or LalcLocator()
-                self.locator = locator
-                located = locator.locate(
-                    frame, target_desc, refine=False, max_guesses=1
-                )
+        for repeat_index in range(repeat):
+            if repeat_index:
                 stop = stop_check()
 
                 if stop is not None:
-                    return _step_stopped(
-                        step_index, action_type, frame, stop, target=target_desc
-                    ), stop
+                    return _step_stopped(step_index, action_type, frame, stop), stop
 
-                center_xy = (located.x, located.y)
-            else:
-                raw_point = _point_from(target_value)
-                center_xy = (float(raw_point.x), float(raw_point.y))
+            result = self.backend.key(keys)
 
-            raw_image = _decode_frame(frame)
-            crop_side = _bounded_int(
-                action.get("size", _INSPECT_CROP_SIDE), minimum=160, maximum=960
-            )
-            crop_box = _refinement_crop_box(
-                center_xy, raw_image.width, raw_image.height, crop_side
-            )
-            crop_image = raw_image.crop(crop_box)
-            buffer = io.BytesIO()
-            crop_image.save(buffer, format="PNG")
-            left, top, right, bottom = crop_box
-            inspect_frame = ScreenFrame(
-                frame_id=f"{frame.frame_id}-inspect",
-                png=buffer.getvalue(),
-                width=crop_image.width,
-                height=crop_image.height,
-                origin_x=left,
-                origin_y=top,
-                scale=frame.scale,
-                captured_at=frame.captured_at,
-            )
-            subject = f" of {target_desc!r}" if target_desc else ""
-            inspect_label = (
-                f"Zoomed inspection crop ({crop_image.width}x{crop_image.height}){subject} "
-                f"at ({left},{top})-({right},{bottom})"
-            )
-            self._pending_inspect = (inspect_frame, inspect_label)
-            point = _frame_point(frame, center_xy[0], center_xy[1])
-            action_input: dict[str, Any] = {"crop_box": list(crop_box)}
+            if not _action_ok(result):
+                break
 
-            if target_desc:
-                action_input["target"] = target_desc
+        step_result = _step_from_result(
+            step_index,
+            action_type,
+            frame,
+            result,
+            action_input={"keys": _key_preview(keys), "repeat": repeat},
+        )
+        self._last_clipboard = _append_clipboard_feedback(
+            step_result,
+            keys,
+            self.backend,
+            self._sleep,
+            previous_clipboard=self._last_clipboard,
+        )
 
-            return GoalStepResult(
+        return step_result, None
+
+    def _execute_inspect(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        target_value = action.get("target") or action.get("description") or action.get("point")
+
+        if target_value is None:
+            return (
+                _step_error(step_index, action_type, frame, "inspect requires a target or point"),
+                None,
+            )
+
+        located: Optional[LocatedPoint] = None
+        target_desc: Optional[str] = None
+
+        if isinstance(target_value, str) and target_value.strip():
+            target_desc = target_value.strip()
+            locator = self.locator or LalcLocator()
+            self.locator = locator
+            located = locator.locate(frame, target_desc, refine=False, max_guesses=1)
+            stop = stop_check()
+
+            if stop is not None:
+                return _step_stopped(step_index, action_type, frame, stop, target=target_desc), stop
+
+            center_xy = (located.x, located.y)
+        else:
+            raw_point = _point_from(target_value)
+            center_xy = (float(raw_point.x), float(raw_point.y))
+
+        raw_image = _decode_frame(frame)
+        crop_side = _bounded_int(action.get("size", _INSPECT_CROP_SIDE), minimum=160, maximum=960)
+        crop_box = _refinement_crop_box(center_xy, raw_image.width, raw_image.height, crop_side)
+        crop_image = raw_image.crop(crop_box)
+        buffer = io.BytesIO()
+        crop_image.save(buffer, format="PNG")
+        left, top, right, bottom = crop_box
+        inspect_frame = ScreenFrame(
+            frame_id=f"{frame.frame_id}-inspect",
+            png=buffer.getvalue(),
+            width=crop_image.width,
+            height=crop_image.height,
+            origin_x=left,
+            origin_y=top,
+            scale=frame.scale,
+            captured_at=frame.captured_at,
+        )
+        subject = f" of {target_desc!r}" if target_desc else ""
+        inspect_label = (
+            f"Zoomed inspection crop ({crop_image.width}x{crop_image.height}){subject} "
+            f"at ({left},{top})-({right},{bottom})"
+        )
+        self._pending_inspect = (inspect_frame, inspect_label)
+        point = _frame_point(frame, center_xy[0], center_xy[1])
+        action_input: dict[str, Any] = {"crop_box": list(crop_box)}
+
+        if target_desc:
+            action_input["target"] = target_desc
+
+        return (
+            GoalStepResult(
                 step=step_index,
                 action=action_type,
                 status="ok",
@@ -1503,67 +1166,86 @@ class GoalLoop:
                 message=inspect_label,
                 action_input=action_input,
                 location=_location_metadata(located),
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "focus_window":
-            window_query = str(
-                action.get("window") or action.get("target") or action.get("title") or ""
-            ).strip()
+    def _execute_focus_window(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        window_query = str(
+            action.get("window") or action.get("target") or action.get("title") or ""
+        ).strip()
 
-            if not window_query:
-                return _step_error(
+        if not window_query:
+            return (
+                _step_error(
                     step_index, action_type, frame, "focus_window requires a window title or handle"
-                ), None
+                ),
+                None,
+            )
 
-            activate_fn = getattr(self.backend, "activate", None)
+        activate_fn = getattr(self.backend, "activate", None)
 
-            if not callable(activate_fn):
-                return _step_error(
+        if not callable(activate_fn):
+            return (
+                _step_error(
                     step_index, action_type, frame, "backend does not support focus_window"
-                ), None
-
-            resolved_id, resolved_label = _resolve_window_target(self.backend, window_query)
-            stop = stop_check()
-
-            if stop is not None:
-                return _step_stopped(
-                    step_index, action_type, frame, stop, target=resolved_label
-                ), stop
-
-            raw_result = activate_fn(resolved_id)
-            step_result = _step_from_result(
-                step_index,
-                action_type,
-                frame,
-                raw_result,
-                target=resolved_label,
-                action_input={"window": window_query},
+                ),
+                None,
             )
 
-            if step_result.status == "ok" and not step_result.message:
-                step_result.message = f"focused window {resolved_label}"
+        resolved_id, resolved_label = _resolve_window_target(self.backend, window_query)
+        stop = stop_check()
 
-            return step_result, None
+        if stop is not None:
+            return _step_stopped(step_index, action_type, frame, stop, target=resolved_label), stop
 
-        if action_type == "wait":
-            duration_ms = action.get("duration_ms")
+        raw_result = activate_fn(resolved_id)
+        step_result = _step_from_result(
+            step_index,
+            action_type,
+            frame,
+            raw_result,
+            target=resolved_label,
+            action_input={"window": window_query},
+        )
 
-            if duration_ms is None:
-                duration_ms = action.get("ms")
+        if step_result.status == "ok" and not step_result.message:
+            step_result.message = f"focused window {resolved_label}"
 
-            if duration_ms is None:
-                duration_ms = float(action.get("seconds", 0.0)) * 1000.0
+        return step_result, None
 
-            until_changed = bool(
-                action.get("until_changed") or action.get("settle")
-            )
+    def _execute_wait(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        duration_ms = action.get("duration_ms")
 
-            if (
-                self._last_step_settled
-                and not until_changed
-                and action.get("fixed") is not True
-            ):
-                return GoalStepResult(
+        if duration_ms is None:
+            duration_ms = action.get("ms")
+
+        if duration_ms is None:
+            duration_ms = float(action.get("seconds", 0.0)) * 1000.0
+
+        until_changed = bool(action.get("until_changed") or action.get("settle"))
+
+        if self._last_step_settled and not until_changed and action.get("fixed") is not True:
+            return (
+                GoalStepResult(
                     step=step_index,
                     action=action_type,
                     status="ok",
@@ -1575,61 +1257,63 @@ class GoalLoop:
                         "skipped": True,
                     },
                     frame_id=frame.frame_id,
-                    message="skipped redundant wait; screen is already settled — do NOT wait again, take the next action now",
+                    message=(
+                        "skipped redundant wait; screen is already settled — "
+                        "do NOT wait again, take the next action now"
+                    ),
                     action_input={"duration_ms": duration_ms, "skipped": True},
-                ), None
-
-            if until_changed:
-                self._last_step_settled = True
-                changed, waited_ms = self._wait_until_changed(
-                    frame, max(0.0, float(duration_ms))
-                )
-                message = (
-                    f"waited {waited_ms:.0f}ms; screen changed"
-                    if changed
-                    else f"waited {waited_ms:.0f}ms; screen unchanged"
-                )
-
-                return GoalStepResult(
-                    step=step_index,
-                    action=action_type,
-                    status="ok",
-                    result={
-                        "action": "wait",
-                        "ok": True,
-                        "duration_ms": duration_ms,
-                        "until_changed": True,
-                        "waited_ms": waited_ms,
-                        "changed": changed,
-                    },
-                    frame_id=frame.frame_id,
-                    message=message,
-                    action_input={
-                        "duration_ms": duration_ms,
-                        "until_changed": True,
-                        "waited_ms": waited_ms,
-                        "changed": changed,
-                    },
-                ), None
-            duration_s = max(0.0, float(duration_ms)) / 1000.0
-
-            auto_settle = (
-                duration_s * 1000.0 >= _SETTLE_WAIT_MIN_MS
-                and action.get("fixed") is not True
+                ),
+                None,
             )
 
-            if auto_settle:
-                self._last_step_settled = True
-                changed, waited_ms = self._wait_until_settled(
-                    frame, max(0.0, float(duration_ms))
-                )
-                message = (
-                    f"waited {waited_ms:.0f}ms; screen changed and settled"
-                    if changed
-                    else f"waited {waited_ms:.0f}ms; screen unchanged"
-                )
+        if until_changed:
+            self._last_step_settled = True
+            changed, waited_ms = self._wait_until_changed(frame, max(0.0, float(duration_ms)))
+            message = (
+                f"waited {waited_ms:.0f}ms; screen changed"
+                if changed
+                else f"waited {waited_ms:.0f}ms; screen unchanged"
+            )
 
-                return GoalStepResult(
+            return (
+                GoalStepResult(
+                    step=step_index,
+                    action=action_type,
+                    status="ok",
+                    result={
+                        "action": "wait",
+                        "ok": True,
+                        "duration_ms": duration_ms,
+                        "until_changed": True,
+                        "waited_ms": waited_ms,
+                        "changed": changed,
+                    },
+                    frame_id=frame.frame_id,
+                    message=message,
+                    action_input={
+                        "duration_ms": duration_ms,
+                        "until_changed": True,
+                        "waited_ms": waited_ms,
+                        "changed": changed,
+                    },
+                ),
+                None,
+            )
+        duration_s = max(0.0, float(duration_ms)) / 1000.0
+
+        auto_settle = duration_s * 1000.0 >= _SETTLE_WAIT_MIN_MS and action.get("fixed") is not True
+
+        if auto_settle:
+            self._last_step_settled = True
+            changed, waited_ms = self._wait_until_settled(frame, max(0.0, float(duration_ms)))
+            message = (
+                f"waited {waited_ms:.0f}ms; screen changed and settled"
+                if changed
+                else f"waited {waited_ms:.0f}ms; screen unchanged"
+            )
+
+            return (
+                GoalStepResult(
                     step=step_index,
                     action=action_type,
                     status="ok",
@@ -1649,42 +1333,44 @@ class GoalLoop:
                         "waited_ms": waited_ms,
                         "changed": changed,
                     },
-                ), None
+                ),
+                None,
+            )
 
-            self._sleep(duration_s)
+        self._sleep(duration_s)
 
-            return GoalStepResult(
+        return (
+            GoalStepResult(
                 step=step_index,
                 action=action_type,
                 status="ok",
                 result={"action": "wait", "ok": True, "duration_ms": duration_ms},
                 frame_id=frame.frame_id,
                 action_input={"duration_ms": duration_ms},
-            ), None
+            ),
+            None,
+        )
 
-        if action_type == "done":
-            summary = str(
-                action.get("summary")
-                or action.get("message")
-                or request.goal
+    def _execute_done(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        summary = str(action.get("summary") or action.get("message") or request.goal)
+        verified, v_in, v_out = self._verify_goal_done(frame, request)
+
+        if not verified:
+            self._finish_planner_stream()
+            criteria_note = (
+                f" (criteria: {request.success_criteria})" if request.success_criteria else ""
             )
-            verified, v_in, v_out = self._verify_goal_done(frame, request)
-
-            if not verified:
-                finish_stream = getattr(self.planner, "finish_stream", None)
-
-                if callable(finish_stream):
-                    try:
-                        finish_stream()
-                    except Exception:
-                        pass
-
-                criteria_note = (
-                    f" (criteria: {request.success_criteria})"
-                    if request.success_criteria
-                    else ""
-                )
-                return GoalStepResult(
+            return (
+                GoalStepResult(
                     step=step_index,
                     action=action_type,
                     status="rejected",
@@ -1694,52 +1380,47 @@ class GoalLoop:
                     ),
                     frame_id=frame.frame_id,
                     location=(
-                        {"input_tokens": v_in, "output_tokens": v_out}
-                        if (v_in or v_out)
-                        else None
+                        {"input_tokens": v_in, "output_tokens": v_out} if (v_in or v_out) else None
                     ),
-                ), None
-
-            return GoalStepResult(
-                step=step_index,
-                action=action_type,
-                status="done",
-                message=summary,
-                frame_id=frame.frame_id,
-                location=(
-                    {"input_tokens": v_in, "output_tokens": v_out}
-                    if (v_in or v_out)
-                    else None
                 ),
-            ), ("completed", summary)
-
-        if action_type == "ask_user":
-            question = str(
-                action.get("question")
-                or action.get("message")
-                or action.get("summary")
-                or "User input required"
+                None,
             )
 
-            return GoalStepResult(
-                step=step_index,
-                action=action_type,
-                status="needs_user",
-                message=question,
-                frame_id=frame.frame_id,
-            ), ("needs_user", question)
+        return GoalStepResult(
+            step=step_index,
+            action=action_type,
+            status="done",
+            message=summary,
+            frame_id=frame.frame_id,
+            location=({"input_tokens": v_in, "output_tokens": v_out} if (v_in or v_out) else None),
+        ), ("completed", summary)
 
-        return _step_error(
-            step_index,
-            action_type,
-            frame,
-            f"unknown action type {action_type!r}; emit a valid action like "
-            '{"type":"click","target":"..."}, {"type":"key","keys":"..."}, or {"actions":[...]}',
-        ), None
+    def _execute_ask_user(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        stop_check: Callable[[], Optional[tuple[str, str]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        question = str(
+            action.get("question")
+            or action.get("message")
+            or action.get("summary")
+            or "User input required"
+        )
 
-    def _verify_goal_done(
-        self, frame: ScreenFrame, request: GoalRequest
-    ) -> tuple[bool, int, int]:
+        return GoalStepResult(
+            step=step_index,
+            action=action_type,
+            status="needs_user",
+            message=question,
+            frame_id=frame.frame_id,
+        ), ("needs_user", question)
+
+    def _verify_goal_done(self, frame: ScreenFrame, request: GoalRequest) -> tuple[bool, int, int]:
         """Verify via the fast decision model that the entire goal is complete on screen."""
 
         if self._done_rejections >= 1:
@@ -1758,20 +1439,17 @@ class GoalLoop:
 
             return ok, inp, out
 
-        lalc = getattr(self.locator, "_lalc", None)
-        client = getattr(lalc, "client", None)
+        client, lalc = locator_decision_client(self.locator)
 
         if client is None:
             return True, 0, 0
 
         from cecli.helpers import decisions
-        from cecli.helpers.computer_use.lalc import _extract_usage, _image_state
 
-        raw_image = _decode_frame(frame)
-        image, _, _ = _fit_decision_image(raw_image, lalc)
         criteria = request.success_criteria or "(infer from goal)"
-        state = _image_state(
-            image,
+        state = decision_state_for_frame(
+            frame,
+            lalc,
             (
                 f"Goal: {request.goal}\n"
                 f"Success criteria: {criteria}\n"
@@ -1788,8 +1466,8 @@ class GoalLoop:
         try:
             response = _run_awaitable(client.evaluate(state, {"done": question}))
             answer = response["done"]
-            prob = float(getattr(answer, "probability", 0.0) or 0.0)
-            inp, out = _extract_usage(getattr(response, "usage", None))
+            prob = answer_probability(answer)
+            inp, out = extract_usage(getattr(response, "usage", None))
             ok = prob >= 0.25
 
             if not ok:
@@ -1827,8 +1505,8 @@ class GoalLoop:
         async def resolve_both() -> tuple[LocatedPoint, LocatedPoint]:
             await locator._ensure_probed_async(frame)
             start_located, end_located = await asyncio.gather(
-                locator.alocate(frame, start_desc),
-                locator.alocate(frame, end_desc),
+                locator.allocate(frame, start_desc),
+                locator.allocate(frame, end_desc),
             )
 
             return start_located, end_located
@@ -1843,6 +1521,7 @@ class GoalLoop:
 
         if callable(observe_crop) and hasattr(locator, "_crop_fn"):
             locator._crop_fn = observe_crop
+
     def _locate_target(
         self,
         frame: ScreenFrame,
@@ -1888,9 +1567,10 @@ class GoalLoop:
                 stop = stop_check()
 
                 if stop is not None:
-                    return _step_stopped(
-                        step_index, "scroll", prev_frame, stop, target=until_desc
-                    ), stop
+                    return (
+                        _step_stopped(step_index, "scroll", prev_frame, stop, target=until_desc),
+                        stop,
+                    )
 
             anchor = point if scroll_idx == 0 else None
             last_result = self.backend.scroll(direction, amount, point=anchor)
@@ -1967,27 +1647,21 @@ class GoalLoop:
                 step_result, f"target partially visible after {scrolls_done} scroll(s)"
             )
         elif found:
-            _append_step_message(
-                step_result, f"target visible after {scrolls_done} scroll(s)"
-            )
+            _append_step_message(step_result, f"target visible after {scrolls_done} scroll(s)")
         elif boundary_reached:
             _append_step_message(
                 step_result,
                 f"reached scroll boundary (screen unchanged after {scrolls_done} scroll(s))",
             )
         else:
-            _append_step_message(
-                step_result, f"target not visible after {scrolls_done} scroll(s)"
-            )
+            _append_step_message(step_result, f"target not visible after {scrolls_done} scroll(s)")
 
         return step_result, None
 
     def _check_visible(
         self, frame: ScreenFrame, description: str, direction: str = "down"
     ) -> tuple[bool, int, int]:
-        status, inp, out = self._assess_scroll_target(
-            frame, description, direction=direction
-        )
+        status, inp, out = self._assess_scroll_target(frame, description, direction=direction)
         return status in ("visible", "partially_visible"), inp, out
 
     def _assess_scroll_target(
@@ -2001,19 +1675,16 @@ class GoalLoop:
 
             return ("visible" if raw else "not_visible"), 0, 0
 
-        lalc = getattr(self.locator, "_lalc", None)
-        client = getattr(lalc, "client", None)
+        client, lalc = locator_decision_client(self.locator)
 
         if client is None:
             return "not_visible", 0, 0
 
         from cecli.helpers import decisions
-        from cecli.helpers.computer_use.lalc import _extract_usage, _image_state
 
-        raw_image = _decode_frame(frame)
-        image, _, _ = _fit_decision_image(raw_image, lalc)
-        state = _image_state(
-            image,
+        state = decision_state_for_frame(
+            frame,
+            lalc,
             "Inspect the attached desktop screenshot and answer the scroll visibility checks.",
             "scroll_check.png",
         )
@@ -2037,14 +1708,10 @@ class GoalLoop:
 
         try:
             response = _run_awaitable(client.evaluate(state, questions))
-            visible_prob = float(getattr(response.get("visible"), "probability", 0.0) or 0.0)
-            partial_prob = float(
-                getattr(response.get("partially_visible"), "probability", 0.0) or 0.0
-            )
-            more_prob = float(
-                getattr(response.get("more_scroll_needed"), "probability", 0.0) or 0.0
-            )
-            inp, out = _extract_usage(getattr(response, "usage", None))
+            visible_prob = answer_probability(response.get("visible"))
+            partial_prob = answer_probability(response.get("partially_visible"))
+            more_prob = answer_probability(response.get("more_scroll_needed"))
+            inp, out = extract_usage(getattr(response, "usage", None))
 
             if visible_prob >= _SCROLL_UNTIL_THRESHOLD:
                 return "visible", inp, out
@@ -2124,38 +1791,19 @@ class GoalLoop:
     ) -> tuple[bool, float]:
         return self._wait_until_settled(initial_frame, duration_ms, require_change=True)
 
-
     async def _check_stale_action_with_decisions(
         self, frame_png: bytes, action: Mapping[str, Any]
     ) -> bool:
-        lalc = getattr(self.locator, "_lalc", None)
-        client = getattr(lalc, "client", None)
+        client, _lalc = locator_decision_client(self.locator)
 
         if client is None or not frame_png:
             return False
 
-        import io
-
-        from PIL import Image
-
         from cecli.helpers import decisions
-        from cecli.helpers.computer_use.lalc import _image_state
 
         try:
-            image = Image.open(io.BytesIO(frame_png)).convert("RGB")
-
-            if max(image.width, image.height) > 960:
-                scale = 960 / max(image.width, image.height)
-                image = image.resize(
-                    (
-                        max(1, int(round(image.width * scale))),
-                        max(1, int(round(image.height * scale))),
-                    ),
-                    Image.Resampling.LANCZOS,
-                )
-
             prompt = f"Proposed queued action: {action}"
-            state = _image_state(image, prompt, "stale_check.png")
+            state = decision_state_from_png(frame_png, prompt, "stale_check.png")
             questions = {
                 "valid": decisions.predicate(
                     "The screen changed since this action was planned. "
@@ -2183,76 +1831,339 @@ class GoalLoop:
         details = " ".join(f"{key}={value!r}" for key, value in fields.items())
         self._logger.debug("computer_use %s %s", event, details)
 
+    def _reset_run_state(self) -> None:
+        self._last_step_settled = False
+        self._pending_frame = None
+        self._pending_inspect = None
+        self._cursor_point = None
+        self._cursor_frame_xy = None
+        self._last_clipboard = None
+        self._done_rejections = 0
 
-def _normalize_located(value: Any) -> LocatedPoint:
-    if isinstance(value, LocatedPoint):
-        return value
+    def _make_before_action(
+        self,
+        cancel_event: Optional[Any],
+        lease_info: Any,
+        *,
+        started_at: float,
+        timeout_s: Optional[float],
+        renew_interval: float,
+    ) -> Callable[[], Optional[tuple[str, str]]]:
+        last_renew = started_at
 
-    if isinstance(value, Point):
-        return LocatedPoint(float(value.x), float(value.y), raw=value)
+        def before_action() -> Optional[tuple[str, str]]:
+            nonlocal last_renew
 
-    metadata = _located_metadata(value)
+            if _is_cancelled(cancel_event):
+                return ("cancelled", "Goal cancelled before executing action")
 
-    if isinstance(value, Mapping):
-        return LocatedPoint(
-            float(value.get("x", 0.0)),
-            float(value.get("y", 0.0)),
-            raw=value,
-            **metadata,
+            now = self._clock()
+
+            if timeout_s is not None and now - started_at > timeout_s:
+                return ("timeout", f"Goal timed out after {timeout_s:g}s")
+
+            if now - last_renew >= renew_interval:
+                try:
+                    self.lease.renew(lease_info)
+                except ControlBusy as exc:
+                    return ("failed", f"Control lease lost: {exc}")
+
+                last_renew = now
+
+            return None
+
+        return before_action
+
+    def _select_action(
+        self,
+        state: GoalState,
+        active_plan: Optional[ActivePlan],
+        *,
+        step_index: int,
+        frame: ScreenFrame,
+        visible_windows: Optional[list[str]],
+        active_window: Optional[str],
+        counters: "_RunCounters",
+    ) -> tuple[Mapping[str, Any], Optional[ActivePlan], bool]:
+        action, active_plan = self._route_action(
+            state,
+            active_plan,
+            step_index=step_index,
+            frame=frame,
+            counters=counters,
         )
 
-    if isinstance(value, (tuple, list)) and len(value) >= 2:
-        return LocatedPoint(float(value[0]), float(value[1]), raw=value)
+        if action is None:
+            self._notify(
+                "planning",
+                step=step_index,
+                frame_id=frame.frame_id,
+                active_window=active_window,
+                windows=visible_windows,
+            )
+            action = self._next_action(state)
+            counters.planner_calls += 1
+            p_in, p_out = _extract_planner_usage(self.planner)
+            counters.planner_input_tokens += p_in
+            counters.planner_output_tokens += p_out
+            counters.consecutive_non_json = 0
 
-    if hasattr(value, "x") and hasattr(value, "y"):
-        return LocatedPoint(
-            float(value.x),
-            float(value.y),
-            raw=value,
-            **metadata,
-        )
+            if _action_type(action) == "plan":
+                active_plan = ActivePlan.from_action(action)
+                self._notify(
+                    "plan_started",
+                    step=step_index,
+                    steps=list(active_plan.steps),
+                    targets=list(active_plan.targets),
+                )
 
-    raise TypeError(f"unsupported locate result: {value!r}")
+                if active_plan.steps and self._router.can_route(self.locator):
+                    self._pending_frame = frame
 
+                    return action, active_plan, True
 
-def _located_metadata(value: Any) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        getter = value.get
-    else:
+                active_plan = None
 
-        def getter(key: str, default: Any = None) -> Any:
-            return getattr(value, key, default)
+        return action, active_plan, False
 
-    step1 = getter("step1_xy")
-    step1_xy = None
+    def _route_action(
+        self,
+        state: GoalState,
+        active_plan: Optional[ActivePlan],
+        *,
+        step_index: int,
+        frame: ScreenFrame,
+        counters: "_RunCounters",
+    ) -> tuple[Optional[Mapping[str, Any]], Optional[ActivePlan]]:
+        action: Optional[Mapping[str, Any]] = None
 
-    if isinstance(step1, (tuple, list)) and len(step1) >= 2:
-        step1_xy = (float(step1[0]), float(step1[1]))
+        while active_plan is not None and self._router.can_route(self.locator):
+            self._notify(
+                "routing",
+                step=step_index,
+                frame_id=frame.frame_id,
+                plan_step=active_plan.current_step,
+                plan_index=active_plan.step_index,
+            )
+            decision = self._router.route(state, active_plan, locator=self.locator)
+            counters.router_calls += 1
+            counters.router_input_tokens += decision.input_tokens
+            counters.router_output_tokens += decision.output_tokens
 
-    guesses = getter("guesses_executed")
-    gate_triggered = getter("gate_triggered")
-    gate_reasons = getter("gate_reasons") or ()
-    input_tokens = getter("input_tokens", 0) or 0
-    output_tokens = getter("output_tokens", 0) or 0
-    mode_family = getter("mode_family")
+            if decision.route == "next_step":
+                if active_plan.advance():
+                    self._notify(
+                        "plan_step_advanced",
+                        step=step_index,
+                        plan_step=active_plan.current_step,
+                        plan_index=active_plan.step_index,
+                    )
+                    continue
 
-    return {
-        "confidence": _optional_float(getter("confidence")),
-        "step1_xy": step1_xy,
-        "guesses_executed": int(guesses) if guesses is not None else None,
-        "gate_triggered": bool(gate_triggered) if gate_triggered is not None else None,
-        "gate_reasons": tuple(str(reason) for reason in gate_reasons),
-        "input_tokens": int(input_tokens),
-        "output_tokens": int(output_tokens),
-        "mode_family": str(mode_family) if mode_family is not None else None,
-    }
+                active_plan = None
+                break
 
+            routed_action = decision.to_action(active_plan)
 
-def _optional_float(value: Any) -> Optional[float]:
-    if value is None:
+            if routed_action is not None:
+                active_plan.record_action(f"{decision.route}({decision.target or ''})")
+                action = routed_action
+                break
+
+            active_plan = None
+            break
+
+        return action, active_plan
+
+    def _update_stuck_tracker(
+        self,
+        action_type: str,
+        action_signature: str,
+        frame_digest: bytes,
+        tracker: "_StuckTracker",
+    ) -> Optional[str]:
+        if action_type == "wait":
+            tracker.stuck_count = 0
+            tracker.last_frame_digest = None
+            tracker.last_action_signature = None
+            tracker.recent_actions.clear()
+
+            return None
+
+        if (
+            frame_digest == tracker.last_frame_digest
+            and action_signature == tracker.last_action_signature
+        ):
+            tracker.stuck_count += 1
+        else:
+            tracker.stuck_count = 1
+            tracker.last_frame_digest = frame_digest
+            tracker.last_action_signature = action_signature
+
+        pair_key = (frame_digest, action_signature)
+        pair_count = tracker.state_action_counts.get(pair_key, 0) + 1
+        tracker.state_action_counts[pair_key] = pair_count
+        tracker.recent_actions.append(action_signature)
+        max_window = 4 * self.stuck_repeat_limit + 4
+
+        if len(tracker.recent_actions) > max_window:
+            del tracker.recent_actions[:-max_window]
+
+        if tracker.stuck_count >= self.stuck_repeat_limit:
+            return (
+                f"Repeated action {action_type!r} on an unchanged screen "
+                f"{tracker.stuck_count} times; asking user to redirect."
+            )
+
+        if pair_count >= self.stuck_repeat_limit:
+            return (
+                f"Repeated action {action_type!r} on the same screen state "
+                f"{pair_count} times; asking user to redirect."
+            )
+
+        cycle_len = _detect_action_cycle(tracker.recent_actions, self.stuck_repeat_limit)
+
+        if cycle_len is not None:
+            return (
+                f"Detected a repeating {cycle_len}-step action cycle "
+                f"({self.stuck_repeat_limit} times); asking user to redirect."
+            )
+
         return None
 
-    return float(value)
+    def _maybe_prefetch(
+        self, state: GoalState, action_type: str, action: Mapping[str, Any]
+    ) -> None:
+        if _should_skip_prefetch(action_type, action):
+            return
+
+        prefetch = getattr(self.planner, "prefetch_next_action", None)
+
+        if callable(prefetch):
+            try:
+                prefetch(state, action)
+            except Exception:
+                pass
+
+    def _execute_action_safely(
+        self,
+        step_index: int,
+        action_type: str,
+        action: Mapping[str, Any],
+        frame: ScreenFrame,
+        request: GoalRequest,
+        *,
+        before_action: Optional[Callable[[], Optional[tuple[str, str]]]],
+    ) -> tuple[GoalStepResult, Optional[tuple[str, str]]]:
+        try:
+            return self._execute_action(
+                step_index,
+                action_type,
+                action,
+                frame,
+                request,
+                before_action=before_action,
+            )
+        except Exception as exc:
+            return (
+                GoalStepResult(
+                    step=step_index,
+                    action=action_type,
+                    status="error",
+                    frame_id=frame.frame_id,
+                    message=f"{type(exc).__name__}: {exc}",
+                ),
+                None,
+            )
+
+    def _record_step_result(
+        self,
+        step_result: GoalStepResult,
+        *,
+        step_index: int,
+        action_type: str,
+        frame: ScreenFrame,
+        steps: list[GoalStepResult],
+        scratchpad: list[str],
+    ) -> dict[str, Any]:
+        steps.append(step_result)
+        last_action = _compact_action(step_result)
+        scratchpad.append(_scratch_entry(step_result))
+        self._notify("step_finished", step=step_index, result=step_result.to_dict())
+
+        if step_result.status == "error":
+            self._finish_planner_stream()
+
+        if len(scratchpad) > _SCRATCHPAD_LIMIT:
+            del scratchpad[:-_SCRATCHPAD_LIMIT]
+
+        self._debug(
+            "step_finished",
+            step=step_index,
+            action=action_type,
+            status=step_result.status,
+            point=(
+                step_result.resolved_point.to_dict()
+                if step_result.resolved_point is not None
+                else None
+            ),
+        )
+
+        return last_action
+
+    def _maybe_delay_after_action(self, step_result: GoalStepResult, action_type: str) -> None:
+        if (
+            step_result.status == "ok"
+            and action_type in _DELAY_ACTIONS
+            and self.post_action_delay_ms
+        ):
+            self._sleep(self.post_action_delay_ms / 1000.0)
+
+    def _finish_planner_stream(self) -> None:
+        finish_stream = getattr(self.planner, "finish_stream", None)
+
+        if callable(finish_stream):
+            try:
+                finish_stream()
+            except Exception:
+                pass
+
+    def _build_goal_result(
+        self,
+        *,
+        status: str,
+        summary: str,
+        steps: list[GoalStepResult],
+        final_frame: Optional[ScreenFrame],
+        started_at: float,
+        counters: "_RunCounters",
+    ) -> GoalResult:
+        self._debug("goal_finished", status=status, steps=len(steps))
+        usage = _aggregate_usage(
+            steps,
+            self._clock() - started_at,
+            planner_input_tokens=counters.planner_input_tokens,
+            planner_output_tokens=counters.planner_output_tokens,
+            planner_calls=counters.planner_calls,
+        )
+        stream_stats = getattr(self.planner, "stream_stats", None)
+
+        if isinstance(stream_stats, Mapping):
+            for key, value in stream_stats.items():
+                usage[f"planner_stream_{key}"] = int(value or 0)
+
+        if counters.router_calls > 0:
+            usage["router_calls"] = counters.router_calls
+            usage["router_input_tokens"] = counters.router_input_tokens
+            usage["router_output_tokens"] = counters.router_output_tokens
+
+        return GoalResult(
+            status=status,
+            summary=summary,
+            steps=steps,
+            final_frame=final_frame,
+            usage=usage,
+        )
 
 
 def _frame_diff_score(previous: ScreenFrame, current: ScreenFrame) -> float:
@@ -2274,1029 +2185,25 @@ def _frame_changed(previous: ScreenFrame, current: ScreenFrame) -> bool:
     return _frame_diff_score(previous, current) >= 0.5
 
 
-def _needs_fresh_subframe(sub_type: str, sub_action: Mapping[str, Any]) -> bool:
-    if sub_type in {"type_text", "click"}:
-        return True
-
-    if sub_type not in {"click", "move", "drag", "scroll"}:
-        return False
-
-    if sub_action.get("target") or sub_action.get("description"):
-        return True
-
-    if sub_type == "drag":
-        for key in ("start", "from", "end", "to"):
-            value = sub_action.get(key)
-
-            if isinstance(value, str) and value.strip():
-                return True
-
-    if sub_type == "scroll":
-        point = sub_action.get("point")
-
-        if isinstance(point, str) and point.strip():
-            return True
-
-    return False
-
-
-def _batch_change_exempt(
-    prev_sub_type: Optional[str], prev_sub_action: Optional[Mapping[str, Any]]
-) -> bool:
-    if prev_sub_type in {None, "wait", "click"}:
-        return True
-
-    if prev_sub_type == "key":
-        return _is_launch_or_nav_key(prev_sub_action or {})
-
-    return False
-
-
-def _is_launch_or_nav_key(action: Mapping[str, Any]) -> bool:
-    keys = action.get("keys", action.get("key"))
-
-    if keys is None:
-        return False
-
-    if isinstance(keys, (list, tuple)):
-        tokens = [str(token).strip().strip("{}").lower() for token in keys]
-    else:
-        raw = str(keys).strip().lower()
-        tokens = [token.strip("{}") for token in raw.replace("+", " ").split()]
-
-    joined = " ".join(tokens)
-
-    if "~" in joined or "win" in joined or "super" in joined or "meta" in joined:
-        return True
-
-    nav_tokens = {
-        "enter",
-        "return",
-        "tab",
-        "escape",
-        "esc",
-        "up",
-        "down",
-        "left",
-        "right",
-        "home",
-        "end",
-        "pageup",
-        "pagedown",
-        "pgup",
-        "pgdn",
-    }
-
-    if any(token in nav_tokens or token.strip("{}") in nav_tokens for token in tokens):
-        return True
-
-    for token in tokens:
-        if token in {"^t", "^n", "^l", "^w", "^r", "^tab"}:
-            return True
-
-    return False
-
-
-def _decode_frame(frame: ScreenFrame) -> Image.Image:
-    image = Image.open(io.BytesIO(frame.png))
-    image.load()
-
-    return image
-
-
-def _draw_cursor_on_image(
-    image: Image.Image, cursor_xy: tuple[float, float]
-) -> Image.Image:
-    """Return a copy of ``image`` with a non-occluding cursor crosshair at ``cursor_xy``."""
-
-    from PIL import ImageDraw
-
-    annotated = image.convert("RGB").copy()
-    cx = max(0, min(annotated.width - 1, int(round(cursor_xy[0]))))
-    cy = max(0, min(annotated.height - 1, int(round(cursor_xy[1]))))
-    draw = ImageDraw.Draw(annotated)
-    radius = 10
-    arm = 16
-    gap = 4
-
-    draw.ellipse(
-        (cx - radius - 1, cy - radius - 1, cx + radius + 1, cy + radius + 1),
-        outline=(0, 0, 0),
-        width=3,
-    )
-    draw.ellipse(
-        (cx - radius, cy - radius, cx + radius, cy + radius),
-        outline=(255, 0, 128),
-        width=2,
-    )
-
-    for segment in (
-        (cx - arm, cy, cx - gap, cy),
-        (cx + gap, cy, cx + arm, cy),
-        (cx, cy - arm, cx, cy - gap),
-        (cx, cy + gap, cx, cy + arm),
-    ):
-        draw.line(segment, fill=(0, 0, 0), width=3)
-        draw.line(segment, fill=(255, 0, 128), width=1)
-
-    return annotated
-
-
-def _fit_decision_image(image: Image.Image, lalc: Any) -> tuple[Image.Image, float, float]:
-    config = getattr(lalc, "config", None)
-    margin = int(getattr(config, "canvas_margin_px", 0))
-    max_content = max(1, _MAX_DECISION_IMAGE_SIDE - 2 * margin)
-
-    if image.width <= max_content and image.height <= max_content:
-        return image, 1.0, 1.0
-
-    scale = max_content / max(image.width, image.height)
-    new_size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
-    resized = image.resize(new_size, Image.Resampling.LANCZOS)
-
-    return resized, image.width / new_size[0], image.height / new_size[1]
-
-
-def _refinement_crop_box(
-    center: tuple[float, float],
-    width: int,
-    height: int,
-    crop_side: int,
-) -> tuple[int, int, int, int]:
-    side = max(1, min(width, height, crop_side))
-    half = side / 2.0
-    left = max(0, min(width - side, round(center[0] - half)))
-    top = max(0, min(height - side, round(center[1] - half)))
-
-    return int(left), int(top), int(left + side), int(top + side)
-
-
-def _combine_refined_located(
-    coarse: LocatedPoint,
-    refined: LocatedPoint,
-    crop_box: tuple[int, int, int, int],
-) -> LocatedPoint:
-    left, top, _right, _bottom = crop_box
-    guesses = None
-
-    if coarse.guesses_executed is not None or refined.guesses_executed is not None:
-        guesses = (coarse.guesses_executed or 0) + (refined.guesses_executed or 0)
-
-    gate_triggered = None
-
-    if coarse.gate_triggered is not None or refined.gate_triggered is not None:
-        gate_triggered = bool(coarse.gate_triggered or refined.gate_triggered)
-
-    return LocatedPoint(
-        x=left + refined.x,
-        y=top + refined.y,
-        confidence=refined.confidence if refined.confidence is not None else coarse.confidence,
-        raw={"coarse": coarse.raw, "refined": refined.raw, "crop_box": list(crop_box)},
-        step1_xy=(coarse.x, coarse.y),
-        guesses_executed=guesses,
-        gate_triggered=gate_triggered,
-        gate_reasons=tuple(coarse.gate_reasons) + tuple(refined.gate_reasons),
-        input_tokens=coarse.input_tokens + refined.input_tokens,
-        output_tokens=coarse.output_tokens + refined.output_tokens,
-        mode_family=refined.mode_family or coarse.mode_family,
-    )
-
-
-def _combine_native_refined_located(
-    coarse: LocatedPoint,
-    refined: LocatedPoint,
-    frame: ScreenFrame,
-    crop_frame: ScreenFrame,
-) -> LocatedPoint:
-    frame_scale = frame.scale if frame.scale else 1.0
-    crop_scale = crop_frame.scale if crop_frame.scale else 1.0
-    phys_x = crop_frame.origin_x + refined.x / crop_scale
-    phys_y = crop_frame.origin_y + refined.y / crop_scale
-    frame_x = (phys_x - frame.origin_x) * frame_scale
-    frame_y = (phys_y - frame.origin_y) * frame_scale
-    guesses = None
-
-    if coarse.guesses_executed is not None or refined.guesses_executed is not None:
-        guesses = (coarse.guesses_executed or 0) + (refined.guesses_executed or 0)
-
-    gate_triggered = None
-
-    if coarse.gate_triggered is not None or refined.gate_triggered is not None:
-        gate_triggered = bool(coarse.gate_triggered or refined.gate_triggered)
-
-    crop_box = [
-        crop_frame.origin_x,
-        crop_frame.origin_y,
-        crop_frame.origin_x + int(round(crop_frame.width / crop_scale)),
-        crop_frame.origin_y + int(round(crop_frame.height / crop_scale)),
-    ]
-
-    return LocatedPoint(
-        x=frame_x,
-        y=frame_y,
-        confidence=refined.confidence if refined.confidence is not None else coarse.confidence,
-        raw={"coarse": coarse.raw, "refined": refined.raw, "crop_box": crop_box, "native": True},
-        step1_xy=(coarse.x, coarse.y),
-        guesses_executed=guesses,
-        gate_triggered=gate_triggered,
-        gate_reasons=tuple(coarse.gate_reasons) + tuple(refined.gate_reasons),
-        input_tokens=coarse.input_tokens + refined.input_tokens,
-        output_tokens=coarse.output_tokens + refined.output_tokens,
-        mode_family=refined.mode_family or coarse.mode_family,
-    )
-
-
-def _shift_located(
-    located: LocatedPoint,
-    crop_box: tuple[int, int, int, int],
-) -> LocatedPoint:
-    left, top, _right, _bottom = crop_box
-    step1_xy = (
-        (left + located.step1_xy[0], top + located.step1_xy[1])
-        if located.step1_xy is not None
-        else None
-    )
-
-    return LocatedPoint(
-        x=left + located.x,
-        y=top + located.y,
-        confidence=located.confidence,
-        raw={"located": located.raw, "crop_box": list(crop_box)},
-        step1_xy=step1_xy,
-        guesses_executed=located.guesses_executed,
-        gate_triggered=located.gate_triggered,
-        gate_reasons=located.gate_reasons,
-        input_tokens=located.input_tokens,
-        output_tokens=located.output_tokens,
-        mode_family=located.mode_family,
-    )
-
-
-def _point_to_frame_xy(frame: ScreenFrame, point: Point) -> tuple[float, float]:
-    scale = frame.scale if frame.scale else 1.0
-
-    return (
-        float(point.x - frame.origin_x) * scale,
-        float(point.y - frame.origin_y) * scale,
-    )
-
-
-def _rescale_located(value: Any, scale_x: float, scale_y: float) -> Any:
-    if scale_x == 1.0 and scale_y == 1.0:
-        return value
-
-    if isinstance(value, Mapping):
-        scaled = dict(value)
-        scaled["x"] = float(value.get("x", 0.0)) * scale_x
-        scaled["y"] = float(value.get("y", 0.0)) * scale_y
-        step1 = value.get("step1_xy")
-
-        if isinstance(step1, (tuple, list)) and len(step1) >= 2:
-            scaled["step1_xy"] = (
-                float(step1[0]) * scale_x,
-                float(step1[1]) * scale_y,
-            )
-
-        return scaled
-
-    if hasattr(value, "x") and hasattr(value, "y"):
-        metadata = _located_metadata(value)
-        step1_xy = metadata["step1_xy"]
-
-        if step1_xy is not None:
-            metadata["step1_xy"] = (step1_xy[0] * scale_x, step1_xy[1] * scale_y)
-
-        return LocatedPoint(
-            float(value.x) * scale_x,
-            float(value.y) * scale_y,
-            raw=value,
-            **metadata,
-        )
-
-    return value
-
-
 def _run_awaitable(value: Any) -> Any:
-    if not inspect.isawaitable(value):
-        return value
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(value)
-
-    result: dict[str, Any] = {}
-    error: dict[str, Any] = {}
-
-    def runner() -> None:
-        try:
-            result["value"] = asyncio.run(value)
-        except Exception as exc:  # pragma: no cover - defensive thread path
-            error["error"] = exc
-
-    thread = threading.Thread(target=runner, daemon=True)
-    thread.start()
-    thread.join()
-
-    if error:
-        raise error["error"]
-
-    return result.get("value")
-
-
-def _action_type(action: Mapping[str, Any]) -> Optional[str]:
-    value = action.get("type", action.get("action"))
-
-    if value is None:
-        return None
-
-    action_type = str(value).strip().lower()
-
-    return {
-        "click_target": "click",
-        "click_point": "click",
-        "hover": "move",
-    }.get(action_type, action_type)
-
-
-def _is_cancelled(cancel_event: Optional[Any]) -> bool:
-    if cancel_event is None:
-        return False
-
-    if hasattr(cancel_event, "is_set"):
-        return bool(cancel_event.is_set())
-
-    return bool(cancel_event)
-
-
-def _point_from(value: Any) -> Point:
-    if isinstance(value, Point):
-        return value
-
-    if isinstance(value, Mapping):
-        if "x" not in value or "y" not in value:
-            raise ValueError(f"point mapping requires x and y: {value!r}")
-
-        return Point(int(round(float(value["x"]))), int(round(float(value["y"]))))
-
-    if isinstance(value, (tuple, list)) and len(value) >= 2:
-        return Point(int(round(float(value[0]))), int(round(float(value[1]))))
-
-    raise ValueError(f"unsupported point value: {value!r}")
-
-
-def _frame_point(frame: ScreenFrame, x: float, y: float) -> Point:
-    scale = frame.scale if frame.scale else 1.0
-
-    return Point(
-        int(round(frame.origin_x + x / scale)),
-        int(round(frame.origin_y + y / scale)),
-    )
-
-
-def _step_from_result(
-    step_index: int,
-    action_type: str,
-    frame: ScreenFrame,
-    result: Any,
-    *,
-    target: Optional[str] = None,
-    point: Optional[Point] = None,
-    confidence: Optional[float] = None,
-    action_input: Optional[dict[str, Any]] = None,
-    location: Optional[dict[str, Any]] = None,
-) -> GoalStepResult:
-    ok = _action_ok(result)
-    message = None
-
-    if isinstance(result, BackendResult):
-        message = result.message
-        result_dict: Optional[dict[str, Any]] = result.to_dict()
-    elif isinstance(result, Mapping):
-        message = result.get("message")
-        result_dict = dict(result)
-    elif result is None:
-        result_dict = None
-    elif hasattr(result, "to_dict"):
-        message = getattr(result, "message", None)
-        result_dict = result.to_dict()
-    else:
-        result_dict = {"value": str(result)}
-
-    if not ok and not message:
-        message = "action was not confirmed"
-
-    return GoalStepResult(
-        step=step_index,
-        action=action_type,
-        status="ok" if ok else "error",
-        target=target,
-        resolved_point=point,
-        confidence=confidence,
-        result=result_dict,
-        frame_id=frame.frame_id,
-        message=message,
-        action_input=action_input,
-        location=location,
-    )
-
-
-def _should_skip_prefetch(action_type: str, action: Mapping[str, Any]) -> bool:
-    """Return True when the outcome of ``action`` is too indeterminate to prefetch."""
-
-    if action_type in ("done", "ask_user", "plan", "wait", "inspect", "focus_window"):
-        return True
-
-    if action_type == "scroll" and bool(action.get("until")):
-        return True
-
-    if action_type == "batch":
-        sub_actions = action.get("actions")
-
-        if isinstance(sub_actions, list):
-            for sub in sub_actions:
-                if (
-                    isinstance(sub, Mapping)
-                    and str(sub.get("type", "")).strip().lower() == "scroll"
-                    and bool(sub.get("until"))
-                ):
-                    return True
-
-    return False
-
-
-def _action_ok(result: Any) -> bool:
-    if result is None:
-        return True
-
-    if isinstance(result, BackendResult):
-        return result.delivered and not result.uncertain
-
-    if isinstance(result, Mapping):
-        if "ok" in result:
-            return bool(result["ok"])
-
-        if "delivered" in result:
-            return bool(result.get("delivered")) and not bool(result.get("uncertain"))
-
-        return True
-
-    if hasattr(result, "delivered"):
-        return bool(getattr(result, "delivered")) and not bool(
-            getattr(result, "uncertain", False)
-        )
-
-    ok = getattr(result, "ok", None)
-
-    return True if ok is None else bool(ok)
-
-
-def _step_error(
-    step_index: int, action_type: str, frame: ScreenFrame, message: str
-) -> GoalStepResult:
-    return GoalStepResult(
-        step=step_index,
-        action=action_type,
-        status="error",
-        frame_id=frame.frame_id,
-        message=message,
-    )
-
-
-def _compact_action(step_result: GoalStepResult) -> dict[str, Any]:
-    target = step_result.target
-    point = (
-        step_result.resolved_point.to_dict()
-        if step_result.resolved_point is not None
-        else None
-    )
-
-    message = step_result.message
-    location = step_result.location
-
-    if isinstance(location, Mapping) and location.get("gate_triggered"):
-        reasons = location.get("gate_reasons")
-        detail = (
-            ", ".join(str(r) for r in reasons)
-            if isinstance(reasons, list) and reasons
-            else "high disagreement"
-        )
-        warning = f"low-confidence click ({detail})"
-        message = f"{message}; {warning}" if message else warning
-
-    return {
-        "step": step_result.step,
-        "action": step_result.action,
-        "target": target,
-        "point": point,
-        "input": step_result.action_input,
-        "status": step_result.status,
-        "message": message,
-    }
-
-
-def _scratch_entry(step_result: GoalStepResult) -> str:
-    detail = step_result.target
-
-    if detail is None and step_result.resolved_point is not None:
-        detail = f"({step_result.resolved_point.x},{step_result.resolved_point.y})"
-
-    entry = f"{step_result.step} {step_result.action}"
-
-    if detail:
-        entry = f"{entry} {detail}"
-
-    input_summary = _action_input_summary(step_result.action_input)
-
-    if input_summary:
-        entry = f"{entry} {input_summary}"
-
-    entry = f"{entry} -> {step_result.status}"
-
-    if step_result.message:
-        entry = f"{entry}: {step_result.message}"
-
-    return entry[:_SCRATCH_TEXT_LIMIT]
-
-
-def _append_clipboard_feedback(
-    step_result: GoalStepResult,
-    keys: Any,
-    backend: Any,
-    sleep: Callable[[float], None],
-    *,
-    previous_clipboard: Optional[str] = None,
-) -> Optional[str]:
-    if not _is_clipboard_shortcut(keys):
-        return previous_clipboard
-
-    reader = getattr(backend, "clipboard_text", None)
-
-    if not callable(reader):
-        return previous_clipboard
-
-    sleep(0.08)
-
-    try:
-        text = reader()
-    except Exception:
-        _append_step_message(step_result, "clipboard: unavailable")
-        return previous_clipboard
-
-    if text is None:
-        _append_step_message(step_result, "clipboard: unavailable")
-        return previous_clipboard
-
-    if not text:
-        _append_step_message(step_result, "clipboard: EMPTY (nothing copied)")
-        return ""
-
-    preview = _text_preview(text.strip(), limit=60)
-
-    if previous_clipboard is not None and text == previous_clipboard:
-        _append_step_message(
-            step_result, f"clipboard: UNCHANGED (still {len(text)} chars: {preview})"
-        )
-        return text
-
-    _append_step_message(
-        step_result, f"clipboard: {len(text)} chars ({preview})"
-    )
-
-    return text
-
-
-def _append_step_message(step_result: GoalStepResult, note: str) -> None:
-    if step_result.message:
-        step_result.message = f"{step_result.message}; {note}"
-    else:
-        step_result.message = note
-
-
-def _is_clipboard_shortcut(keys: Any) -> bool:
-    if isinstance(keys, (list, tuple)):
-        return False
-
-    return str(keys or "").strip().lower() in _COPY_SHORTCUTS
-
-
-def _action_input_summary(action_input: Optional[dict[str, Any]]) -> str:
-    if not action_input:
-        return ""
-
-    if "actions" in action_input and isinstance(action_input["actions"], list):
-        parts = []
-
-        for item in action_input["actions"]:
-            if isinstance(item, Mapping):
-                sub_summary = _action_input_summary(item.get("input"))
-                name = str(item.get("action", "?"))
-                parts.append(f"{name}({sub_summary})" if sub_summary else name)
-            else:
-                parts.append(str(item))
-
-        return "actions=[" + ", ".join(parts) + "]"
-
-    if "keys" in action_input:
-        repeat = int(action_input.get("repeat", 1) or 1)
-
-        return f"keys={action_input['keys']!r} repeat={repeat}"
-
-    if "text" in action_input:
-        return f"text={action_input['text']!r} length={action_input.get('length', 0)}"
-
-    if "direction" in action_input:
-        summary = f"direction={action_input['direction']} amount={action_input.get('amount')}"
-
-        if "target" in action_input:
-            summary = f"{summary} target={action_input['target']!r}"
-
-        elif "point" in action_input:
-            summary = f"{summary} point={action_input['point']}"
-
-        return summary
-
-    if "start" in action_input and "end" in action_input:
-        return (
-            f"start={action_input.get('start_target') or action_input['start']} "
-            f"end={action_input.get('end_target') or action_input['end']} "
-            f"duration_ms={action_input.get('duration_ms')}"
-        )
-
-    if "duration_ms" in action_input:
-        return f"duration_ms={action_input['duration_ms']}"
-
-    return _compact_json_text(action_input)
-
-
-def _sanitize_action(action: Mapping[str, Any]) -> dict[str, Any]:
-    sanitized: dict[str, Any] = {}
-    action_type = _action_type(action)
-
-    for key, value in action.items():
-        if action_type == "type_text" and key in ("text", "value") and isinstance(value, str):
-            sanitized[key] = _text_preview(value)
-            sanitized["length"] = len(value)
-        elif action_type == "key" and key in ("keys", "key"):
-            sanitized[key] = _key_preview(value)
-        elif isinstance(value, str) and len(value) > 200:
-            sanitized[key] = value[:197] + "..."
-        else:
-            sanitized[key] = value
-
-    if action_type is not None:
-        sanitized["type"] = action_type
-
-    return sanitized
-
-
-def _action_signature(action: Mapping[str, Any]) -> str:
-    ignored = {"reason", "rationale", "why", "thought", "explanation"}
-    comparable = {
-        key: value for key, value in action.items() if str(key).lower() not in ignored
-    }
-
-    try:
-        return json.dumps(comparable, sort_keys=True, default=str, ensure_ascii=False)
-    except Exception:
-        return repr(sorted(comparable.items(), key=lambda item: str(item[0])))
-
-
-def _action_input_for_scratch(action_type: str, action: Mapping[str, Any]) -> dict[str, Any]:
-    if action_type == "type_text":
-        text = str(action.get("text", action.get("value", "")))
-
-        return {"text": _text_preview(text), "length": len(text)}
-
-    if action_type == "key":
-        keys = action.get("keys", action.get("key"))
-        repeat = _bounded_int(action.get("repeat", action.get("count", 1)), minimum=1, maximum=20)
-
-        return {"keys": _key_preview(keys), "repeat": repeat}
-
-    if action_type == "scroll":
-        return {"direction": action.get("direction"), "amount": action.get("amount", 3)}
-
-    if action_type == "drag":
-        start = action.get("start", action.get("from"))
-        end = action.get("end", action.get("to"))
-
-        return {"start": start, "end": end, "duration_ms": action.get("duration_ms", 250)}
-
-    if action_type == "click":
-        return {
-            "target": action.get("target") or action.get("description"),
-            "button": action.get("button", "left"),
-            "count": action.get("count", 1),
-        }
-
-    return _sanitize_action(action)
-
-
-def _step_stopped(
-    step_index: int,
-    action_type: str,
-    frame: ScreenFrame,
-    stop: tuple[str, str],
-    target: Optional[str] = None,
-) -> GoalStepResult:
-    status, summary = stop
-
-    return GoalStepResult(
-        step=step_index,
-        action=action_type,
-        status=status,
-        target=target,
-        frame_id=frame.frame_id,
-        message=summary,
-    )
-
-
-def _location_metadata(located: Optional[LocatedPoint]) -> Optional[dict[str, Any]]:
-    if located is None:
-        return None
-
-    metadata: dict[str, Any] = {}
-
-    if located.confidence is not None:
-        metadata["confidence"] = located.confidence
-
-    if located.step1_xy is not None:
-        metadata["step1_xy"] = list(located.step1_xy)
-
-    if located.guesses_executed is not None:
-        metadata["guesses_executed"] = located.guesses_executed
-
-    if located.gate_triggered is not None:
-        metadata["gate_triggered"] = located.gate_triggered
-
-    if located.gate_reasons:
-        metadata["gate_reasons"] = list(located.gate_reasons)
-
-    if located.input_tokens:
-        metadata["input_tokens"] = located.input_tokens
-
-    if located.output_tokens:
-        metadata["output_tokens"] = located.output_tokens
-
-    if located.mode_family:
-        metadata["mode_family"] = located.mode_family
-
-    return metadata
-
-
-def _merge_location_metadata(
-    *items: Optional[dict[str, Any]],
-) -> Optional[dict[str, Any]]:
-    metadata_items = [item for item in items if item]
-
-    if not metadata_items:
-        return None
-
-    if len(metadata_items) == 1:
-        return metadata_items[0]
-
-    merged = dict(metadata_items[0])
-    merged["locator_calls"] = len(metadata_items)
-
-    for key in ("input_tokens", "output_tokens", "guesses_executed"):
-        merged[key] = sum(int(item.get(key, 0) or 0) for item in metadata_items)
-
-    return merged
-
-
-def _text_preview(text: str, limit: int = 80) -> str:
-    collapsed = text.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
-
-    if len(collapsed) > limit:
-        return collapsed[: limit - 3] + "..."
-
-    return collapsed
-
-
-def _key_preview(keys: Any) -> str:
-    if isinstance(keys, (list, tuple)):
-        rendered = "+".join(str(key) for key in keys)
-    else:
-        rendered = str(keys)
-
-    return _text_preview(rendered, limit=60)
-
-
-def _bounded_int(value: Any, *, minimum: int, maximum: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        parsed = minimum
-
-    return min(max(parsed, minimum), maximum)
-
-
-def _compact_json_text(value: Any, limit: int = 120) -> str:
-    try:
-        rendered = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
-    except Exception:
-        rendered = repr(value)
-
-    return _text_preview(rendered, limit=limit)
-
-
-def _extract_planner_usage(planner: Any) -> tuple[int, int]:
-    usage = getattr(planner, "last_usage", None)
-
-    if not isinstance(usage, Mapping):
-        return 0, 0
-
-    inp = int(usage.get("input_tokens", 0) or 0)
-    out = int(usage.get("output_tokens", 0) or 0)
-
-    return inp, out
-
-
-def _detect_action_cycle(recent_actions: list[str], repeat_limit: int) -> Optional[int]:
-    if repeat_limit < 2:
-        return None
-
-    total = len(recent_actions)
-
-    for period in range(2, 5):
-        needed = period * repeat_limit
-
-        if total < needed:
-            continue
-
-        tail = recent_actions[-needed:]
-        pattern = tail[:period]
-
-        if len(set(pattern)) < 2:
-            continue
-
-        if all(tail[idx : idx + period] == pattern for idx in range(period, needed, period)):
-            return period
-
-    return None
-
-
-def _aggregate_usage(
-    steps: list[GoalStepResult],
-    elapsed_s: float,
-    *,
-    planner_input_tokens: int = 0,
-    planner_output_tokens: int = 0,
-    planner_calls: int = 0,
-) -> dict[str, int]:
-    input_tokens = 0
-    output_tokens = 0
-    locator_calls = 0
-    guesses_executed = 0
-
-    for step in steps:
-        location = step.location or {}
-
-        if location:
-            locator_calls += int(location.get("locator_calls", 1) or 0)
-
-        input_tokens += int(location.get("input_tokens", 0) or 0)
-        output_tokens += int(location.get("output_tokens", 0) or 0)
-        guesses_executed += int(location.get("guesses_executed", 0) or 0)
-
-    total_in = input_tokens + planner_input_tokens
-    total_out = output_tokens + planner_output_tokens
-
-    return {
-        "elapsed_ms": max(0, int(round(elapsed_s * 1000))),
-        "input_tokens": total_in,
-        "output_tokens": total_out,
-        "total_tokens": total_in + total_out,
-        "locator_input_tokens": input_tokens,
-        "locator_output_tokens": output_tokens,
-        "planner_input_tokens": planner_input_tokens,
-        "planner_output_tokens": planner_output_tokens,
-        "planner_calls": planner_calls,
-        "locator_calls": locator_calls,
-        "guesses_executed": guesses_executed,
-    }
-
-
-def _is_non_json_planner_error(exc: BaseException) -> bool:
-    """Return True for recoverable empty/non-JSON planner output errors."""
-
-    if not isinstance(exc, ValueError):
-        return False
-
-    text = str(exc).lower()
-    return (
-        "without a valid json action" in text
-        or "did not contain a json object" in text
-        or "not valid json" in text
-        or "empty response" in text
-    )
-
-
-_VISIBLE_WINDOWS_LIMIT = 20
-
-
-def _list_backend_windows(backend: Any) -> tuple[Optional[list[str]], Optional[str]]:
-    """Return ``(visible_titles, active_title)`` from ``backend.windows()`` if available."""
-
-    list_fn = getattr(backend, "windows", None)
-
-    if not callable(list_fn):
-        return None, None
-
-    try:
-        raw_windows = list_fn()
-    except Exception:
-        return None, None
-
-    if not raw_windows:
-        return None, None
-
-    titles: list[str] = []
-    active: Optional[str] = None
-
-    for item in raw_windows:
-        if isinstance(item, Mapping):
-            title = str(item.get("title") or "").strip()
-            process = str(item.get("process_name") or "").strip()
-            is_fg = bool(item.get("foreground"))
-        else:
-            title = str(getattr(item, "title", "") or "").strip()
-            process = str(getattr(item, "process_name", "") or "").strip()
-            is_fg = bool(getattr(item, "foreground", False))
-
-        label = title or process
-
-        if not label:
-            continue
-
-        if is_fg and active is None:
-            active = label
-
-        if len(titles) < _VISIBLE_WINDOWS_LIMIT:
-            titles.append(label)
-
-    return (titles or None), active
-
-
-def _resolve_window_target(backend: Any, query: str) -> tuple[str, str]:
-    """Match ``query`` against ``backend.windows()`` and return ``(selector, label)``."""
-
-    list_fn = getattr(backend, "windows", None)
-
-    if not callable(list_fn):
-        return query, query
-
-    try:
-        raw_windows = list_fn()
-    except Exception:
-        return query, query
-
-    needle = query.lower()
-    exact_match: Optional[tuple[str, str]] = None
-    substring_match: Optional[tuple[str, str]] = None
-    suffix_needle = needle.rsplit(" - ", 1)[-1].strip() if " - " in needle else ""
-    suffix_matches: list[tuple[str, str]] = []
-
-    for item in raw_windows or ():
-        if isinstance(item, Mapping):
-            handle = str(item.get("handle") or "").strip()
-            title = str(item.get("title") or "").strip()
-            process = str(item.get("process_name") or "").strip()
-        else:
-            handle = str(getattr(item, "handle", "") or "").strip()
-            title = str(getattr(item, "title", "") or "").strip()
-            process = str(getattr(item, "process_name", "") or "").strip()
-
-        selector = handle or title or process
-        label = title or process or handle
-
-        if not selector:
-            continue
-
-        if query in (handle, title, process) or (
-            title and title.lower() == needle
-        ) or (process and process.lower() == needle):
-            exact_match = (selector, label)
-            break
-
-        if substring_match is None and (
-            needle in title.lower() or needle in process.lower()
-        ):
-            substring_match = (selector, label)
-
-        if suffix_needle and (
-            suffix_needle in title.lower() or suffix_needle in process.lower()
-        ):
-            suffix_matches.append((selector, label))
-
-    if exact_match is not None:
-        return exact_match
-
-    if substring_match is not None:
-        return substring_match
-
-    if len(suffix_matches) == 1:
-        return suffix_matches[0]
-
-    return query, query
+    return run_awaitable_sync(value, exceptions=Exception)
+
+
+@dataclass
+class _RunCounters:
+    planner_input_tokens: int = 0
+    planner_output_tokens: int = 0
+    planner_calls: int = 0
+    router_calls: int = 0
+    router_input_tokens: int = 0
+    router_output_tokens: int = 0
+    consecutive_non_json: int = 0
+
+
+@dataclass
+class _StuckTracker:
+    last_frame_digest: Optional[bytes] = None
+    last_action_signature: Optional[str] = None
+    stuck_count: int = 0
+    state_action_counts: dict[tuple[bytes, str], int] = field(default_factory=dict)
+    recent_actions: list[str] = field(default_factory=list)

@@ -16,8 +16,6 @@ Implements the Experiment 21c pipeline as a standalone, provider-agnostic module
 from __future__ import annotations
 
 import asyncio
-import base64
-import io
 import math
 import random
 import secrets
@@ -29,6 +27,14 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 from cecli.helpers import decisions
+from cecli.helpers.computer_use.utils.decisions import extract_usage as _extract_usage
+from cecli.helpers.computer_use.utils.image_utils import (
+    data_url_state as _data_url_state,
+)
+from cecli.helpers.computer_use.utils.image_utils import (
+    encode_png_data_url as _encode_png_data_url,
+)
+from cecli.helpers.computer_use.utils.image_utils import image_state as _image_state
 
 ImageInput = Union[Image.Image, Path, str]
 
@@ -149,16 +155,15 @@ class LookAndLookCloser:
 
             for fiducial in fiducials:
                 label = fiducial["label"]
-
-                for axis in ("x", "y"):
-                    questions[f"probe_{mode}_{label}_{axis}"] = _coordinate_question(
+                questions.update(
+                    self._axis_questions(
+                        f"probe_{mode}_{label}",
                         f"fiducial {label}",
-                        axis,
                         mode,
                         zoom=False,
-                        bin_style=self.config.bin_style,
                         query_hash=image_hash,
                     )
+                )
 
             response = await self.client.evaluate(state, questions)
             model_name = response.model
@@ -170,17 +175,8 @@ class LookAndLookCloser:
 
             for fiducial in fiducials:
                 label = fiducial["label"]
-                pred_x, _ = _extract_coord_and_confidence(
-                    response,
-                    f"probe_{mode}_{label}_x",
-                    mode,
-                    bin_style=self.config.bin_style,
-                )
-                pred_y, _ = _extract_coord_and_confidence(
-                    response,
-                    f"probe_{mode}_{label}_y",
-                    mode,
-                    bin_style=self.config.bin_style,
+                pred_x, pred_y, _, _ = self._extract_axis_coords(
+                    response, f"probe_{mode}_{label}", mode
                 )
                 true_x = fiducial["pct"][0] / 100.0
                 true_y = fiducial["pct"][1] / 100.0
@@ -298,9 +294,7 @@ class LookAndLookCloser:
             top3_mass_threshold=self.config.top3_mass_threshold,
         )
 
-        effective_max_guesses = (
-            self.config.max_guesses if max_guesses is None else max_guesses
-        )
+        effective_max_guesses = self.config.max_guesses if max_guesses is None else max_guesses
 
         if gate_triggered and effective_max_guesses > 1:
             retry_count = effective_max_guesses - 1
@@ -354,31 +348,17 @@ class LookAndLookCloser:
         s1_state = _data_url_state(
             full_data_url, f"{FULL_STATE_TEXT} Ref: {s1_hash}", "full_ticked.png"
         )
-        s1_questions = {
-            "s1_x": _coordinate_question(
-                target_description,
-                "x",
-                step1_mode,
-                zoom=False,
-                bin_style=self.config.bin_style,
-                query_hash=s1_hash,
-            ),
-            "s1_y": _coordinate_question(
-                target_description,
-                "y",
-                step1_mode,
-                zoom=False,
-                bin_style=self.config.bin_style,
-                query_hash=s1_hash,
-            ),
-        }
+        s1_questions = self._axis_questions(
+            "s1",
+            target_description,
+            step1_mode,
+            zoom=False,
+            query_hash=s1_hash,
+        )
         s1_response = await self.client.evaluate(s1_state, s1_questions)
         s1_in, s1_out = _extract_usage(s1_response.usage)
-        s1_nx, s1_conf_x = _extract_coord_and_confidence(
-            s1_response, "s1_x", step1_mode, bin_style=self.config.bin_style
-        )
-        s1_ny, s1_conf_y = _extract_coord_and_confidence(
-            s1_response, "s1_y", step1_mode, bin_style=self.config.bin_style
+        s1_nx, s1_ny, s1_conf_x, s1_conf_y = self._extract_axis_coords(
+            s1_response, "s1", step1_mode
         )
 
         step1_page_x = s1_nx * canvas_w - margin
@@ -386,39 +366,21 @@ class LookAndLookCloser:
         crop_box = _square_crop_box(
             (step1_page_x, step1_page_y), page_w, page_h, self.config.crop_radius_frac
         )
-        zoom_image = _zoom_crop_with_ruler(
-            page_image, crop_box, zoom_size=self.config.zoom_size
-        )
+        zoom_image = _zoom_crop_with_ruler(page_image, crop_box, zoom_size=self.config.zoom_size)
 
         s2_hash = _random_hash()
-        s2_state = _image_state(
-            zoom_image, f"{ZOOM_STATE_TEXT} Ref: {s2_hash}", "zoom_crop.png"
+        s2_state = _image_state(zoom_image, f"{ZOOM_STATE_TEXT} Ref: {s2_hash}", "zoom_crop.png")
+        s2_questions = self._axis_questions(
+            "s2",
+            target_description,
+            step2_mode,
+            zoom=True,
+            query_hash=s2_hash,
         )
-        s2_questions = {
-            "s2_x": _coordinate_question(
-                target_description,
-                "x",
-                step2_mode,
-                zoom=True,
-                bin_style=self.config.bin_style,
-                query_hash=s2_hash,
-            ),
-            "s2_y": _coordinate_question(
-                target_description,
-                "y",
-                step2_mode,
-                zoom=True,
-                bin_style=self.config.bin_style,
-                query_hash=s2_hash,
-            ),
-        }
         s2_response = await self.client.evaluate(s2_state, s2_questions)
         s2_in, s2_out = _extract_usage(s2_response.usage)
-        local_x, s2_conf_x = _extract_coord_and_confidence(
-            s2_response, "s2_x", step2_mode, bin_style=self.config.bin_style
-        )
-        local_y, s2_conf_y = _extract_coord_and_confidence(
-            s2_response, "s2_y", step2_mode, bin_style=self.config.bin_style
+        local_x, local_y, s2_conf_x, s2_conf_y = self._extract_axis_coords(
+            s2_response, "s2", step2_mode
         )
 
         left, top, right, bottom = crop_box
@@ -446,6 +408,39 @@ class LookAndLookCloser:
             "input_tokens": s1_in + s2_in,
             "output_tokens": s1_out + s2_out,
         }
+
+    def _axis_questions(
+        self,
+        prefix: str,
+        subject: str,
+        mode: str,
+        *,
+        zoom: bool,
+        query_hash: Optional[str],
+    ) -> Dict[str, Any]:
+        return {
+            f"{prefix}_{axis}": _coordinate_question(
+                subject,
+                axis,
+                mode,
+                zoom=zoom,
+                bin_style=self.config.bin_style,
+                query_hash=query_hash,
+            )
+            for axis in ("x", "y")
+        }
+
+    def _extract_axis_coords(
+        self, response: Any, prefix: str, mode: str
+    ) -> Tuple[float, float, Optional[float], Optional[float]]:
+        coord_x, conf_x = _extract_coord_and_confidence(
+            response, f"{prefix}_x", mode, bin_style=self.config.bin_style
+        )
+        coord_y, conf_y = _extract_coord_and_confidence(
+            response, f"{prefix}_y", mode, bin_style=self.config.bin_style
+        )
+
+        return coord_x, coord_y, conf_x, conf_y
 
 
 def _should_retry(
@@ -567,18 +562,14 @@ def _extract_coord_and_confidence(
 
     probs = [p / total for p in probs]
     best_idx = max(range(bins), key=lambda i: probs[i])
-    neighbor_indices = [
-        i for i in (best_idx - 1, best_idx, best_idx + 1) if 0 <= i < bins
-    ]
+    neighbor_indices = [i for i in (best_idx - 1, best_idx, best_idx + 1) if 0 <= i < bins]
     local_mass = sum(probs[i] for i in neighbor_indices)
     coord = (
         sum(probs[i] * defs[i][2] for i in neighbor_indices) / local_mass
         if local_mass > 0.0
         else defs[best_idx][2]
     )
-    best_adj_triple = max(
-        probs[i] + probs[i + 1] + probs[i + 2] for i in range(bins - 2)
-    )
+    best_adj_triple = max(probs[i] + probs[i + 1] + probs[i + 2] for i in range(bins - 2))
 
     return _clip(coord, 0.0, 1.0), best_adj_triple
 
@@ -652,16 +643,12 @@ def _draw_ruler(image: Image.Image) -> Image.Image:
             _draw_centered_label(draw, label, x, label_off, font, width, height)
 
             if step_index != 0:
-                _draw_centered_label(
-                    draw, label, label_off, y, font, width, height, vertical=True
-                )
+                _draw_centered_label(draw, label, label_off, y, font, width, height, vertical=True)
 
     return ticked
 
 
-def _draw_tick_line(
-    draw: ImageDraw.ImageDraw, bounds: Tuple[int, int, int, int]
-) -> None:
+def _draw_tick_line(draw: ImageDraw.ImageDraw, bounds: Tuple[int, int, int, int]) -> None:
     for stroke, color in ((5, (0, 0, 0)), (2, (255, 255, 255))):
         draw.line(bounds, fill=color, width=stroke)
 
@@ -765,72 +752,41 @@ def _select_probe_fiducials(
     return chosen
 
 
-def _draw_fiducials(
-    image: Image.Image, fiducials: Sequence[Mapping[str, Any]]
-) -> Image.Image:
+def _draw_fiducials(image: Image.Image, fiducials: Sequence[Mapping[str, Any]]) -> Image.Image:
     marked = image.copy()
     draw = ImageDraw.Draw(marked)
     font = _load_font(15)
-    radius = FIDUCIAL_RADIUS_PX
 
     for fiducial in fiducials:
         cx, cy = fiducial["px"]
-        label = fiducial["label"]
-        draw.ellipse(
-            (cx - radius, cy - radius, cx + radius, cy + radius),
-            fill=FIDUCIAL_FILL,
-            outline=FIDUCIAL_OUTLINE,
-            width=3,
-        )
-        bbox = draw.textbbox((0, 0), label, font=font)
-        tw = bbox[2] - bbox[0]
-        th = bbox[3] - bbox[1]
-        draw.text(
-            (cx - tw / 2, cy - th / 2 - 1),
-            label,
-            font=font,
-            fill=FIDUCIAL_OUTLINE,
-        )
+        _draw_fiducial_marker(draw, cx, cy, fiducial["label"], font)
 
     return marked
 
 
-def _encode_png_data_url(image: Image.Image) -> str:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-
-    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
-
-
-def _image_state(
-    image: Image.Image, text: str, image_name: str
-) -> List[Dict[str, Any]]:
-    return _data_url_state(_encode_png_data_url(image), text, image_name)
-
-
-def _data_url_state(
-    data_url: str, text: str, image_name: str
-) -> List[Dict[str, Any]]:
-    return [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": text},
-                {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
-            ],
-            "image_file": image_name,
-        }
-    ]
-
-
-def _extract_usage(usage: Optional[Mapping[str, Any]]) -> Tuple[int, int]:
-    if not usage:
-        return 0, 0
-
-    inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
-    out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-
-    return inp, out
+def _draw_fiducial_marker(
+    draw: ImageDraw.ImageDraw,
+    cx: int,
+    cy: int,
+    label: str,
+    font: ImageFont.ImageFont,
+) -> None:
+    radius = FIDUCIAL_RADIUS_PX
+    draw.ellipse(
+        (cx - radius, cy - radius, cx + radius, cy + radius),
+        fill=FIDUCIAL_FILL,
+        outline=FIDUCIAL_OUTLINE,
+        width=3,
+    )
+    bbox = draw.textbbox((0, 0), label, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    draw.text(
+        (cx - tw / 2, cy - th / 2 - 1),
+        label,
+        font=font,
+        fill=FIDUCIAL_OUTLINE,
+    )
 
 
 def _load_font(size: int) -> ImageFont.ImageFont:

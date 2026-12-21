@@ -57,82 +57,33 @@ class Tool(BaseTool):
 
         if coder:
             wait = kwargs.get("wait")
-            if wait is not None and wait != "" and cls._has_active_work(coder):
-                if isinstance(wait, bool):
-                    wait_seconds = 60
-                else:
-                    try:
-                        wait_seconds = int(wait)
-                    except (ValueError, TypeError):
-                        wait_seconds = 60
-
-                wait_seconds = max(15, min(300, wait_seconds))
-
-                # Interruptible wait — wakes on interrupt_event, queued user
-                # steering messages, or an active computer-use goal completing.
-                interrupt_event = coder.interrupt_event
-                if interrupt_event is None:
-                    interrupt_event = ThreadSafeEvent()
-
-                had_active_computer = cls._has_active_computer_goal(coder)
-                started = time.monotonic()
-                deadline = started + wait_seconds
-                interrupt_task = asyncio.create_task(interrupt_event.wait())
-                wake_reason = None
-
-                try:
-                    while True:
-                        if interrupt_task.done():
-                            wake_reason = "interrupt"
-                            break
-
-                        if cls._has_queued_messages(coder):
-                            wake_reason = "message"
-                            break
-
-                        if had_active_computer and not cls._has_active_computer_goal(coder):
-                            wake_reason = "computer_done"
-                            break
-
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-
-                        done, _ = await asyncio.wait(
-                            {interrupt_task},
-                            timeout=min(0.25, remaining),
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if interrupt_task in done:
-                            wake_reason = "interrupt"
-                            break
-                finally:
-                    if not interrupt_task.done():
-                        interrupt_task.cancel()
-                        try:
-                            await interrupt_task
-                        except (asyncio.CancelledError, Exception):
-                            pass
-
-                elapsed = max(0.0, time.monotonic() - started)
+            if wait is not None and wait != "":
+                had_active_work = cls._has_active_work(coder)
+                wait_seconds = cls._clamp_wait_seconds(wait)
+                wake_reason, elapsed = await cls._await_interruptible_wait(coder, wait_seconds)
 
                 if wake_reason == "interrupt":
                     response.append_result(f"Wait interrupted after {elapsed:.1f} seconds.")
-                elif wake_reason == "message":
+                    return response
+
+                if wake_reason == "message":
                     response.append_result(
                         f"Wait interrupted by incoming user message after {elapsed:.1f} seconds."
                     )
-                elif wake_reason == "computer_done":
-                    response.append_result(
-                        f"Computer goal finished after {elapsed:.1f} seconds."
-                    )
-                else:
-                    response.append_result(f"Waited for {wait_seconds} seconds.")
+                    return response
 
-                return response
+                if wake_reason == "computer_done":
+                    response.append_result(f"Computer goal finished after {elapsed:.1f} seconds.")
+                    return response
+
+                # Re-check after waiting so a race where work starts mid-wait stays re-entrant.
+                if had_active_work or cls._has_active_work(coder):
+                    response.append_result(f"Waited for {wait_seconds} seconds.")
+                    return response
 
             waited_for_sub_agents = False
             # Check for active child sub-agents and await their tasks before finishing
+
             try:
                 agent_service = AgentService.get_instance(coder)
                 children = agent_service.get_children(coder)
@@ -391,6 +342,8 @@ class Tool(BaseTool):
             from cecli.helpers.computer_use.manager import ACTIVE_STATUSES
 
             snapshot = manager.status() or {}
+            if not isinstance(snapshot, dict):
+                return False
             active = snapshot.get("active")
             if isinstance(active, dict) and active.get("status") in ACTIVE_STATUSES:
                 return True
@@ -409,3 +362,64 @@ class Tool(BaseTool):
             return bool(getattr(manager, "_queue", None))
         except Exception:
             return False
+
+    @classmethod
+    def _clamp_wait_seconds(cls, wait) -> int:
+        if isinstance(wait, bool):
+            wait_seconds = 60
+        else:
+            try:
+                wait_seconds = int(wait)
+            except (ValueError, TypeError):
+                wait_seconds = 60
+
+        return max(15, min(300, wait_seconds))
+
+    @classmethod
+    async def _await_interruptible_wait(cls, coder, wait_seconds: int):
+        interrupt_event = coder.interrupt_event
+        if interrupt_event is None:
+            interrupt_event = ThreadSafeEvent()
+
+        had_active_computer = cls._has_active_computer_goal(coder)
+        started = time.monotonic()
+        deadline = started + wait_seconds
+        interrupt_task = asyncio.create_task(interrupt_event.wait())
+        wake_reason = None
+
+        try:
+            while True:
+                if interrupt_task.done():
+                    wake_reason = "interrupt"
+                    break
+
+                if cls._has_queued_messages(coder):
+                    wake_reason = "message"
+                    break
+
+                if had_active_computer and not cls._has_active_computer_goal(coder):
+                    wake_reason = "computer_done"
+                    break
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+
+                done, _ = await asyncio.wait(
+                    {interrupt_task},
+                    timeout=min(0.25, remaining),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if interrupt_task in done:
+                    wake_reason = "interrupt"
+                    break
+        finally:
+            if not interrupt_task.done():
+                interrupt_task.cancel()
+                try:
+                    await interrupt_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        elapsed = max(0.0, time.monotonic() - started)
+        return wake_reason, elapsed

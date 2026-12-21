@@ -10,6 +10,10 @@ use std::io::Cursor;
 
 use crate::protocol::{error_kind, Bounds, ErrorInfo};
 
+const RGBA_CHANNELS: usize = 4;
+const MIN_JPEG_QUALITY: u8 = 1;
+const MAX_JPEG_QUALITY: u8 = 100;
+
 /// Crop the window PNG to `element_bounds` and return PNG bytes.
 ///
 /// # Errors
@@ -150,20 +154,10 @@ pub fn encode_jpeg_from_rgba(
         ));
     }
 
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| ErrorInfo::new(error_kind::INVALID_REQUEST, "image dimensions overflow"))?;
-
-    if rgba.len() != expected {
-        return Err(ErrorInfo::new(
-            error_kind::INVALID_REQUEST,
-            format!("RGBA buffer has {} bytes, expected {expected}", rgba.len()),
-        ));
-    }
+    validate_rgba_buffer(width, height, rgba)?;
 
     let (out_w, out_h, rgb) = downscale_rgba_to_rgb(width, height, rgba, max_side);
-    let clamped_quality = quality.clamp(1, 100);
+    let clamped_quality = quality.clamp(MIN_JPEG_QUALITY, MAX_JPEG_QUALITY);
     let mut output = Vec::with_capacity((out_w as usize * out_h as usize) / 6);
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, clamped_quality);
     encoder
@@ -198,17 +192,7 @@ pub fn crop_rgba(
     rgba: &[u8],
     rect: [i32; 4],
 ) -> Result<(u32, u32, i32, i32, Vec<u8>), ErrorInfo> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| ErrorInfo::new(error_kind::INVALID_REQUEST, "image dimensions overflow"))?;
-
-    if rgba.len() != expected {
-        return Err(ErrorInfo::new(
-            error_kind::INVALID_REQUEST,
-            format!("RGBA buffer has {} bytes, expected {expected}", rgba.len()),
-        ));
-    }
+    validate_rgba_buffer(width, height, rgba)?;
 
     let img_w = width as i32;
     let img_h = height as i32;
@@ -250,6 +234,22 @@ pub fn crop_and_encode_png_to_jpeg(
     let jpeg = encode_jpeg_from_rgba(cw, ch, &cropped, max_side, quality)?;
     Ok((cw, ch, cl, ct, jpeg))
 }
+fn validate_rgba_buffer(width: u32, height: u32, rgba: &[u8]) -> Result<(), ErrorInfo> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(RGBA_CHANNELS))
+        .ok_or_else(|| ErrorInfo::new(error_kind::INVALID_REQUEST, "image dimensions overflow"))?;
+
+    if rgba.len() != expected {
+        return Err(ErrorInfo::new(
+            error_kind::INVALID_REQUEST,
+            format!("RGBA buffer has {} bytes, expected {expected}", rgba.len()),
+        ));
+    }
+
+    Ok(())
+}
+
 fn downscale_rgba_to_rgb(
     width: u32,
     height: u32,

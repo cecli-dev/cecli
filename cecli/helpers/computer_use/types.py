@@ -241,16 +241,12 @@ class ScreenBackend(Protocol):
 
         ...
 
-    def drag(
-        self, start: Point, end: Point, duration_ms: int = 250
-    ) -> Any:
+    def drag(self, start: Point, end: Point, duration_ms: int = 250) -> Any:
         """Drag from ``start`` to ``end``."""
 
         ...
 
-    def scroll(
-        self, direction: str, amount: Any, point: Optional[Point] = None
-    ) -> Any:
+    def scroll(self, direction: str, amount: Any, point: Optional[Point] = None) -> Any:
         """Scroll in ``direction`` by ``amount``."""
 
         ...
@@ -287,3 +283,43 @@ class ControlLease(Protocol):
 
 PlannerCallable = Callable[[GoalState], Mapping[str, Any]]
 LocatorResult = Union[Any, Mapping[str, Any], Point]
+
+
+def point_from(value: Any) -> Point:
+    """Coerce a point mapping, sequence, or ``Point`` into a ``Point``."""
+
+    if isinstance(value, Point):
+        return value
+
+    if isinstance(value, Mapping):
+        if "x" not in value or "y" not in value:
+            raise ValueError(f"point mapping requires x and y: {value!r}")
+
+        return Point(int(round(float(value["x"]))), int(round(float(value["y"]))))
+
+    if isinstance(value, (tuple, list)) and len(value) >= 2:
+        return Point(int(round(float(value[0]))), int(round(float(value[1]))))
+
+    raise ValueError(f"unsupported point value: {value!r}")
+
+
+def frame_point(frame: ScreenFrame, x: float, y: float) -> Point:
+    """Convert frame-local coordinates into physical screen coordinates."""
+
+    scale = frame.scale if frame.scale else 1.0
+
+    return Point(
+        int(round(frame.origin_x + x / scale)),
+        int(round(frame.origin_y + y / scale)),
+    )
+
+
+def point_to_frame_xy(frame: ScreenFrame, point: Point) -> tuple[float, float]:
+    """Convert a physical screen point into frame-local coordinates."""
+
+    scale = frame.scale if frame.scale else 1.0
+
+    return (
+        float(point.x - frame.origin_x) * scale,
+        float(point.y - frame.origin_y) * scale,
+    )

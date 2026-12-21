@@ -1,21 +1,27 @@
 """Computer-use goal loop, screen backend, and lease primitives."""
 
-from cecli.helpers.computer_use.goal_loop import (
-    GoalLoop,
-    LalcLocator,
-    LocatedPoint,
-)
 from cecli.helpers.computer_use.config import (
     ComputerUseConfigError,
     ComputerUseSettings,
     resolve_computer_use_settings,
     select_vision_planner_model,
 )
-from cecli.helpers.computer_use.lalc import (
+from cecli.helpers.computer_use.goal_loop import (
+    GoalLoop,
+    LalcLocator,
+    LocatedPoint,
+)
+from cecli.helpers.computer_use.grounding.lalc import (
     LalcConfig,
     LocateResult,
     LookAndLookCloser,
     ProbeResult,
+)
+from cecli.helpers.computer_use.grounding.screen import FakeScreenBackend
+from cecli.helpers.computer_use.lease import (
+    ControlBusy,
+    InMemoryControlLease,
+    LeaseInfo,
 )
 from cecli.helpers.computer_use.manager import (
     ComputerGoalManager,
@@ -23,13 +29,7 @@ from cecli.helpers.computer_use.manager import (
     ManagedGoal,
     get_goal_manager,
 )
-from cecli.helpers.computer_use.coder_planner import ComputerCoderPlanner
-from cecli.helpers.computer_use.lease import (
-    ControlBusy,
-    InMemoryControlLease,
-    LeaseInfo,
-)
-from cecli.helpers.computer_use.screen import FakeScreenBackend
+from cecli.helpers.computer_use.planner.coder import ComputerCoderPlanner
 from cecli.helpers.computer_use.types import (
     BackendResult,
     ControlLease,

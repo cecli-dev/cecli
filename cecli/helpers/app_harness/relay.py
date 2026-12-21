@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import interop
+from .constants import DEFAULT_READ_TIMEOUT_MS
 
 STARTUP_TIMEOUT_SECONDS = 30.0
 STOP_TIMEOUT_SECONDS = 1.0
@@ -105,7 +106,7 @@ class WindowsBridgeRelay:
             timeout = self.timeout_ms if timeout_ms is None else timeout_ms
 
             if timeout is None or timeout <= 0:
-                timeout = 30_000
+                timeout = DEFAULT_READ_TIMEOUT_MS
 
             self._ensure_process()
             request_id = self._next_id
@@ -202,7 +203,9 @@ class WindowsBridgeRelay:
             )
         except RelayError as exc:
             self._stop_process()
-            raise RelayError("unavailable", f"the Windows relay did not start: {exc.message}") from exc
+            raise RelayError(
+                "unavailable", f"the Windows relay did not start: {exc.message}"
+            ) from exc
 
         if not isinstance(response, dict) or not response.get("ok"):
             self._stop_process()
@@ -247,6 +250,36 @@ class WindowsBridgeRelay:
         if process is None or responses is None:
             raise RelayError("unavailable", "the Windows relay is not running")
 
+        self._send_request_line(process, request, method, path)
+        return self._wait_for_response(responses, timeout, request.get("id"), method, path)
+
+    def _stop_process(self) -> None:
+        """Terminate the helper process and drain its reader thread."""
+
+        process = self._process
+        self._process = None
+        self._queue = None
+
+        if process is None:
+            return
+
+        _close_stream(process.stdin)
+        _terminate_process(process)
+        _close_stream(process.stdout)
+
+        reader = self._reader_thread
+        self._reader_thread = None
+
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=STOP_TIMEOUT_SECONDS)
+
+    def _send_request_line(
+        self,
+        process: Any,
+        request: dict[str, Any],
+        method: str,
+        path: str,
+    ) -> None:
         line = json.dumps(request, ensure_ascii=True).encode("utf-8") + b"\n"
 
         try:
@@ -258,8 +291,15 @@ class WindowsBridgeRelay:
                 "unavailable", f"the Windows relay died before sending {method} {path}: {exc}"
             ) from exc
 
+    def _wait_for_response(
+        self,
+        responses: queue.Queue[tuple[str, Any]],
+        timeout: float,
+        wanted_id: Any,
+        method: str,
+        path: str,
+    ) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
-        wanted_id = request.get("id")
 
         while True:
             remaining = deadline - time.monotonic()
@@ -295,54 +335,40 @@ class WindowsBridgeRelay:
                 "uncertain", f"the Windows relay exited before answering {method} {path}"
             )
 
-    def _stop_process(self) -> None:
-        """Terminate the helper process and drain its reader thread."""
 
-        process = self._process
-        self._process = None
-        self._queue = None
+def _close_stream(stream: Any) -> None:
+    if stream is None:
+        return
 
-        if process is None:
-            return
+    try:
+        stream.close()
+    except (OSError, ValueError):
+        pass
 
+
+def _terminate_process(process: Any) -> None:
+    if process.poll() is not None:
+        return
+
+    try:
+        process.terminate()
+    except OSError:
+        pass
+
+    try:
+        process.wait(timeout=STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
         try:
-            if process.stdin is not None:
-                process.stdin.close()
-        except (OSError, ValueError):
+            process.kill()
+        except OSError:
             pass
 
-        if process.poll() is None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
-
-            try:
-                process.wait(timeout=STOP_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                try:
-                    process.kill()
-                except OSError:
-                    pass
-
-                try:
-                    process.wait(timeout=STOP_TIMEOUT_SECONDS)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
-            except OSError:
-                pass
-
         try:
-            if process.stdout is not None:
-                process.stdout.close()
-        except (OSError, ValueError):
+            process.wait(timeout=STOP_TIMEOUT_SECONDS)
+        except (subprocess.TimeoutExpired, OSError):
             pass
-
-        reader = self._reader_thread
-        self._reader_thread = None
-
-        if reader is not None and reader is not threading.current_thread():
-            reader.join(timeout=STOP_TIMEOUT_SECONDS)
+    except OSError:
+        pass
 
 
 def _read_stream(stream: Any, responses: queue.Queue[tuple[str, Any]]) -> None:

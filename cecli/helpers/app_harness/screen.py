@@ -20,6 +20,8 @@ from . import clipboard
 from .client import AppHarnessError
 from .models import ActionResult
 
+CLIPBOARD_TIMEOUT_SECONDS = 2.0
+
 
 class Screen:
     """Windowless whole-screen control backed by an :class:`AppClient`."""
@@ -107,70 +109,30 @@ class Screen:
     def observe(self) -> ScreenFrame:
         """Capture the whole screen and return a frame carrying its PNG and size."""
 
-        capture = getattr(self.client, "capture_screen", None)
+        png, metadata = self._capture()
 
-        if callable(capture):
-            png, metadata = capture()
-        else:
-            png = self.client.screenshot(full_screen=True)
-            metadata = {}
-
-        width, height = _png_dimensions(png)
-        origin_x = int(metadata.get("origin_x") or 0)
-        origin_y = int(metadata.get("origin_y") or 0)
-        scale = float(metadata.get("scale") or 1.0)
-
-        if scale <= 0:
-            scale = 1.0
-
-        meta_width = int(metadata.get("width") or 0)
-
-        if meta_width > 0 and width > 0 and meta_width != width:
-            scale = scale * (width / meta_width)
-
-        return ScreenFrame(
-            frame_id=f"screen-{uuid.uuid4().hex}",
-            png=png,
-            width=width,
-            height=height,
-            origin_x=origin_x,
-            origin_y=origin_y,
-            scale=scale,
-            captured_at=time.time(),
+        return _build_screen_frame(
+            png,
+            metadata,
+            frame_prefix="screen",
+            crop_box=None,
+            fit_to_metadata_width=True,
         )
 
-    def observe_crop(
-        self, left: int, top: int, right: int, bottom: int
-    ) -> ScreenFrame:
+    def observe_crop(self, left: int, top: int, right: int, bottom: int) -> ScreenFrame:
         """Capture a native-resolution crop in physical screen pixels."""
 
-        capture = getattr(self.client, "capture_screen", None)
         crop_box = (int(left), int(top), int(right), int(bottom))
+        data, metadata = self._capture(crop_box)
 
-        if callable(capture):
-            data, metadata = capture(fmt="jpeg", max_side=None, crop=crop_box)
-        else:
-            data = self.client.screenshot(full_screen=True)
-            metadata = {}
-
-        width, height = _png_dimensions(data)
-        origin_x = int(metadata.get("origin_x", crop_box[0]))
-        origin_y = int(metadata.get("origin_y", crop_box[1]))
-        scale = float(metadata.get("scale") or 1.0)
-
-        if scale <= 0:
-            scale = 1.0
-
-        return ScreenFrame(
-            frame_id=f"screen-crop-{uuid.uuid4().hex}",
-            png=data,
-            width=width,
-            height=height,
-            origin_x=origin_x,
-            origin_y=origin_y,
-            scale=scale,
-            captured_at=time.time(),
+        return _build_screen_frame(
+            data,
+            metadata,
+            frame_prefix="screen-crop",
+            crop_box=crop_box,
+            fit_to_metadata_width=False,
         )
+
     def move(self, x: Any, y: int | None = None) -> ActionResult:
         """Move the pointer to a screen point using the bridge hover action."""
 
@@ -246,7 +208,7 @@ class Screen:
         """Return the system clipboard text, or ``None`` when unavailable."""
 
         try:
-            return clipboard.get_text(timeout=2.0)
+            return clipboard.get_text(timeout=CLIPBOARD_TIMEOUT_SECONDS)
         except clipboard.ClipboardError:
             return None
 
@@ -289,6 +251,21 @@ class Screen:
 
         return self.lease_id
 
+    def _capture(
+        self, crop_box: tuple[int, int, int, int] | None = None
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Capture a screen image and its coordinate metadata."""
+
+        capture = getattr(self.client, "capture_screen", None)
+
+        if callable(capture):
+            if crop_box is None:
+                return capture()
+
+            return capture(fmt="jpeg", max_side=None, crop=crop_box)
+
+        return self.client.screenshot(full_screen=True), {}
+
 
 def _coerce_xy(x: Any, y: int | None) -> dict[str, int]:
     """Normalize either a point-like value or an explicit pair into ``{x, y}``."""
@@ -320,6 +297,46 @@ def _to_point(value: Any, name: str = "point") -> dict[str, int]:
     raise AppHarnessError(
         "invalid_request",
         f"unsupported {name} {value!r}; use Point, (x, y) or {{x, y}}",
+    )
+
+
+def _build_screen_frame(
+    png: bytes,
+    metadata: dict[str, Any],
+    *,
+    frame_prefix: str,
+    crop_box: tuple[int, int, int, int] | None,
+    fit_to_metadata_width: bool,
+) -> ScreenFrame:
+    width, height = _png_dimensions(png)
+
+    if crop_box is None:
+        origin_x = int(metadata.get("origin_x") or 0)
+        origin_y = int(metadata.get("origin_y") or 0)
+    else:
+        origin_x = int(metadata.get("origin_x", crop_box[0]))
+        origin_y = int(metadata.get("origin_y", crop_box[1]))
+
+    scale = float(metadata.get("scale") or 1.0)
+
+    if scale <= 0:
+        scale = 1.0
+
+    if fit_to_metadata_width:
+        meta_width = int(metadata.get("width") or 0)
+
+        if meta_width > 0 and width > 0 and meta_width != width:
+            scale = scale * (width / meta_width)
+
+    return ScreenFrame(
+        frame_id=f"{frame_prefix}-{uuid.uuid4().hex}",
+        png=png,
+        width=width,
+        height=height,
+        origin_x=origin_x,
+        origin_y=origin_y,
+        scale=scale,
+        captured_at=time.time(),
     )
 
 

@@ -17,6 +17,9 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+DEFAULT_TIMEOUT_MS = 30_000
+_REFUSED_ERRNOS = (111, 10061)
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse redirects so the bridge token cannot be forwarded elsewhere."""
@@ -93,6 +96,18 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any]:
     payload = request.get("payload")
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     timeout = _timeout_seconds(request.get("timeout_ms"))
+
+    return _send_request(request_id, url, method, data, token, timeout)
+
+
+def _send_request(
+    request_id: Any,
+    url: str,
+    method: str,
+    data: bytes | None,
+    token: str,
+    timeout: float,
+) -> dict[str, Any]:
     urllib_request = urllib.request.Request(
         url,
         data=data,
@@ -113,7 +128,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any]:
                 "ok": True,
                 "status": int(getattr(response, "status", 200)),
                 "reason": str(getattr(response, "reason", "") or ""),
-                "body_b64": base64.b64encode(body).decode("ascii"),
+                "body_b64": _encode_body(body),
             }
     except urllib.error.HTTPError as exc:
         body = _read_error_body(exc)
@@ -214,7 +229,11 @@ def _is_refused(error: Any) -> bool:
     if isinstance(error, ConnectionRefusedError):
         return True
 
-    return getattr(error, "errno", None) in (111, 10061)
+    return getattr(error, "errno", None) in _REFUSED_ERRNOS
+
+
+def _encode_body(body: bytes) -> str:
+    return base64.b64encode(body).decode("ascii")
 
 
 def _error(
@@ -233,7 +252,7 @@ def _error(
     if status is not None:
         error["status"] = status
         error["reason"] = reason
-        error["body_b64"] = base64.b64encode(body).decode("ascii")
+        error["body_b64"] = _encode_body(body)
 
     return {"id": request_id, "ok": False, "error": error}
 
@@ -241,7 +260,7 @@ def _error(
 def _timeout_seconds(value: Any) -> float:
     """Return a positive timeout in seconds for a millisecond setting."""
 
-    milliseconds = _as_int(value, default=30_000)
+    milliseconds = _as_int(value, default=DEFAULT_TIMEOUT_MS)
 
     return max(0.001, milliseconds / 1000.0)
 

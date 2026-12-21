@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from .base_coder import Coder
 
@@ -47,5 +47,3 @@ class ComputerCoder(Coder):
         """ComputerCoder streams raw JSON actions interleaved with thoughts (no tools)."""
 
         return []
-
-

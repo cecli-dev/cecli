@@ -55,8 +55,7 @@ export class CecliApp extends LitElement {
     document.removeEventListener('keydown', this._on_global_keydown);
     document.removeEventListener('cecli:pane-fullscreen', this._on_pane_fullscreen);
     if (this._overlay_mode) {
-      delete document.documentElement.dataset.overlay;
-      delete document.documentElement.dataset.overlayNative;
+      this._clear_overlay_document_state();
     }
     super.disconnectedCallback();
   }
@@ -222,25 +221,37 @@ export class CecliApp extends LitElement {
 
     if (this._overlay_mode) return;
 
-    this._overlay_mode = true;
-    document.documentElement.dataset.overlay = 'true';
-    document.documentElement.dataset.overlayNative = 'false';
-    this.requestUpdate();
+    this._set_overlay_mode(true);
   }
 
   async _on_exit_overlay() {
     if (!this._overlay_mode) return;
 
-    this._overlay_mode = false;
-    delete document.documentElement.dataset.overlay;
-    delete document.documentElement.dataset.overlayNative;
-    this.requestUpdate();
+    this._set_overlay_mode(false);
 
     if (is_tauri_desktop()) {
       await set_native_overlay(false);
     }
   }
 
+
+  _set_overlay_mode(enabled) {
+    this._overlay_mode = enabled;
+
+    if (enabled) {
+      document.documentElement.dataset.overlay = 'true';
+      document.documentElement.dataset.overlayNative = 'false';
+    } else {
+      this._clear_overlay_document_state();
+    }
+
+    this.requestUpdate();
+  }
+
+  _clear_overlay_document_state() {
+    delete document.documentElement.dataset.overlay;
+    delete document.documentElement.dataset.overlayNative;
+  }
 
   _open_onboarding() {
     session.open_onboarding();

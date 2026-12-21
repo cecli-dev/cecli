@@ -1,26 +1,10 @@
-"""Shared helpers for computer-use goal-loop planning."""
+"""Planner response parsing and action normalization helpers."""
 
 from __future__ import annotations
 
-import asyncio
-import base64
-import inspect
 import json
 import re
-import threading
 from typing import Any, Dict, Mapping, Optional
-
-from cecli.prompts.utils.registry import PromptRegistry
-
-_PLANNER_PROMPT_NAME = "computer"
-
-
-def load_planner_prompts() -> Dict[str, Any]:
-    """Load computer-use planner prompts from ``cecli/prompts/computer.yml``."""
-
-    return PromptRegistry.get_prompt(_PLANNER_PROMPT_NAME)
-
-
 
 _ACTION_ALIASES = {
     "tap": "click",
@@ -35,8 +19,6 @@ _ACTION_ALIASES = {
     "complete": "done",
     "yield": "done",
 }
-
-
 
 
 def parse_planner_response(content: Any, response: Any = None) -> Dict[str, Any]:
@@ -65,9 +47,7 @@ def _extract_tool_call_action(response: Any) -> Optional[Dict[str, Any]]:
 
     first = choices[0]
     message = (
-        first.get("message")
-        if isinstance(first, Mapping)
-        else getattr(first, "message", None)
+        first.get("message") if isinstance(first, Mapping) else getattr(first, "message", None)
     )
 
     if message is None:
@@ -86,23 +66,15 @@ def _extract_tool_call_action(response: Any) -> Optional[Dict[str, Any]]:
 
     for call in list(tool_calls)[:5]:
         func = (
-            call.get("function")
-            if isinstance(call, Mapping)
-            else getattr(call, "function", None)
+            call.get("function") if isinstance(call, Mapping) else getattr(call, "function", None)
         )
 
         if func is None:
             continue
 
-        name = (
-            func.get("name")
-            if isinstance(func, Mapping)
-            else getattr(func, "name", None)
-        )
+        name = func.get("name") if isinstance(func, Mapping) else getattr(func, "name", None)
         raw_args = (
-            func.get("arguments")
-            if isinstance(func, Mapping)
-            else getattr(func, "arguments", None)
+            func.get("arguments") if isinstance(func, Mapping) else getattr(func, "arguments", None)
         )
 
         if not name:
@@ -158,10 +130,7 @@ def parse_planner_action(content: Any) -> Dict[str, Any]:
     raw_actions = action.get("actions")
 
     if isinstance(raw_actions, list) and raw_actions:
-        normalized_batch = [
-            _normalize_single_action(item)
-            for item in raw_actions[:5]
-        ]
+        normalized_batch = [_normalize_single_action(item) for item in raw_actions[:5]]
         batch: Dict[str, Any] = {"type": "batch", "actions": normalized_batch}
 
         if action.get("note") is not None:
@@ -202,8 +171,6 @@ def _normalize_single_action(action: Any) -> Dict[str, Any]:
     return normalized
 
 
-
-
 def _normalize_action_object(obj: Any) -> Optional[Dict[str, Any]]:
     """Normalize a decoded JSON object into a planner action dict, or None."""
 
@@ -237,10 +204,7 @@ def _normalize_action_object(obj: Any) -> Optional[Dict[str, Any]]:
 
     if isinstance(raw_actions, list) and raw_actions:
         try:
-            normalized_batch = [
-                _normalize_single_action(item)
-                for item in raw_actions[:5]
-            ]
+            normalized_batch = [_normalize_single_action(item) for item in raw_actions[:5]]
         except ValueError:
             return None
 
@@ -292,165 +256,8 @@ def _compact_json(value: Any, limit: int = 6000) -> str:
     return rendered
 
 
-def _planner_system_prompt() -> str:
-    return str(load_planner_prompts().get("main_system", "")).strip()
-
-
-def _compact_history_prompt() -> str:
-    return str(
-        load_planner_prompts().get(
-            "compact_history",
-            "Summarize the computer-use actions taken so far concisely in bullet points "
-            "so you can continue the goal cleanly. Return plain text only.",
-        )
-    ).strip()
-
-
-
-
-def _retry_nudge_message() -> Dict[str, Any]:
-    return {
-        "role": "user",
-        "content": [
-            {
-                "type": "text",
-                "text": str(
-                    load_planner_prompts().get(
-                        "retry_nudge",
-                        "Your previous reply ended without a valid JSON action. "
-                        "Please format JSON inline in your response, for example:\n"
-                        '{"type":"click","target":"Save button"}\n'
-                        '{"type":"key","keys":"{ENTER}"}\n'
-                        '{"type":"done","summary":"task completed"}',
-                    )
-                ).strip(),
-            }
-        ],
-    }
-
-
-def _run_sync(awaitable: Any) -> Any:
-    if not inspect.isawaitable(awaitable):
-        return awaitable
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(awaitable)
-
-    result: dict[str, Any] = {}
-    error: dict[str, BaseException] = {}
-
-    def runner() -> None:
-        try:
-            result["value"] = asyncio.run(awaitable)
-        except BaseException as exc:
-            error["error"] = exc
-
-    thread = threading.Thread(target=runner, daemon=True)
-
-    thread.start()
-    thread.join()
-
-    if error:
-        raise error["error"]
-
-    return result.get("value")
-
-
-
-
-def _extract_finish_reason(response: Any) -> Optional[str]:
-    choices = getattr(response, "choices", None)
-
-    if choices is None and isinstance(response, Mapping):
-        choices = response.get("choices")
-
-    if not choices:
-        return None
-
-    first = choices[0]
-    reason = (
-        first.get("finish_reason")
-        if isinstance(first, Mapping)
-        else getattr(first, "finish_reason", None)
-    )
-
-    return str(reason) if reason else None
-
-
-def _annotate_cursor_png(png: bytes, cursor_xy: tuple[float, float]) -> bytes:
-    """Overlay a non-occluding crosshair at ``cursor_xy`` on a copy of ``png``."""
-
-    import io
-
-    from PIL import Image, ImageDraw
-
-    try:
-        image = Image.open(io.BytesIO(png)).convert("RGB")
-    except Exception:
-        return png
-
-    cx = max(0, min(image.width - 1, int(round(cursor_xy[0]))))
-    cy = max(0, min(image.height - 1, int(round(cursor_xy[1]))))
-    draw = ImageDraw.Draw(image)
-    radius = 10
-    arm = 16
-    gap = 4
-
-    draw.ellipse(
-        (cx - radius - 1, cy - radius - 1, cx + radius + 1, cy + radius + 1),
-        outline=(0, 0, 0),
-        width=3,
-    )
-    draw.ellipse(
-        (cx - radius, cy - radius, cx + radius, cy + radius),
-        outline=(255, 0, 128),
-        width=2,
-    )
-
-    for segment in (
-        (cx - arm, cy, cx - gap, cy),
-        (cx + gap, cy, cx + arm, cy),
-        (cx, cy - arm, cx, cy - gap),
-        (cx, cy + gap, cx, cy + arm),
-    ):
-        draw.line(segment, fill=(0, 0, 0), width=3)
-        draw.line(segment, fill=(255, 0, 128), width=1)
-
-    output = io.BytesIO()
-    image.save(output, format="PNG")
-
-    return output.getvalue()
-
-
-def _encode_planner_frame(
-    png: bytes,
-    cursor_xy: Optional[tuple[float, float]],
-    max_side: int = 1280,
-) -> str:
-    """Return a JPEG data URL of ``png``, cursor-marked and downscaled to ``max_side``."""
-
-    import io
-
-    from PIL import Image
-
-    frame_png = _annotate_cursor_png(png, cursor_xy) if cursor_xy is not None else png
-
-    try:
-        image = Image.open(io.BytesIO(frame_png)).convert("RGB")
-    except Exception:
-        return "data:image/png;base64," + base64.b64encode(frame_png).decode("ascii")
-
-    if max_side > 0 and max(image.width, image.height) > max_side:
-        scale = max_side / max(image.width, image.height)
-        size = (
-            max(1, int(round(image.width * scale))),
-            max(1, int(round(image.height * scale))),
-        )
-        image = image.resize(size, Image.Resampling.LANCZOS)
-
-    output = io.BytesIO()
-    image.save(output, format="JPEG", quality=85)
-
-    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+extract_tool_call_action = _extract_tool_call_action
+normalize_single_action = _normalize_single_action
+normalize_action_object = _normalize_action_object
+extract_json_object = _extract_json_object
+compact_json = _compact_json
