@@ -15,7 +15,7 @@ DEFAULT_TIMEOUT_S: Optional[float] = None
 DEFAULT_POST_ACTION_DELAY_MS = 100
 DEFAULT_STUCK_REPEAT_LIMIT = 3
 DEFAULT_REASONING_EFFORT = None
-DEFAULT_SAVE_TRANSCRIPT = True
+DEFAULT_SAVE_TRANSCRIPT = False
 
 
 class ComputerUseConfigError(ValueError):
@@ -190,7 +190,7 @@ def resolve_computer_use_settings(coder: Any) -> ComputerUseSettings:
         post_action_delay_ms=parsed["post_action_delay_ms"],
         stuck_repeat_limit=parsed["stuck_repeat_limit"],
         debug=parsed["debug"],
-        save_transcript=bool(parsed["save_transcript"]),
+        save_transcript=bool(nested.getter(coder, "args.debug")),
         reasoning_effort=parsed["reasoning_effort"],
         thinking_tokens=parsed["thinking_tokens"],
     )

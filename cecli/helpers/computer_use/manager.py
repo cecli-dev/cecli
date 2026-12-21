@@ -560,9 +560,9 @@ class ComputerGoalManager:
 
     def _should_save_transcript(self) -> bool:
         if self.settings is None:
-            return True
+            return bool(getattr(getattr(self.coder, "args", None), "debug", False))
 
-        return bool(getattr(self.settings, "save_transcript", True))
+        return bool(getattr(self.settings, "save_transcript", False))
 
     def _append_transcript(
         self, record: ManagedGoal, event: str, fields: Mapping[str, Any]
