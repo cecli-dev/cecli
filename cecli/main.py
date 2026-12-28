@@ -836,10 +836,21 @@ async def main_async(
     _tmp_fd, _tmp_cfg = tempfile.mkstemp(suffix=".yml", prefix="cecli_merged_")
     os.close(_tmp_fd)
 
-    with safe_open(_tmp_cfg, "w") as f:
-        yaml.dump(merged_config, f)
-
     parser = get_parser([_tmp_cfg], git_root)
+
+    # Only write keys that configargparse knows how to map to a CLI option.
+    # Config-only keys (e.g. creator.yml's top-level ``agents:``) have no
+    # argparse action, so configargparse turns them into bogus positional
+    # values (``--agents=...``) that later trigger a spurious
+    # "The parameter --agents does not exist." warning.
+    known_config_keys = {
+        key for action in parser._actions for key in parser.get_possible_config_keys(action)
+    }
+    config_for_parser = {k: v for k, v in merged_config.items() if k in known_config_keys}
+
+    with safe_open(_tmp_cfg, "w") as f:
+        yaml.dump(config_for_parser, f)
+
     args, unknown = parser.parse_known_args(argv)
 
     # ── Load dotenv files ──────────────────────────────────────────────
