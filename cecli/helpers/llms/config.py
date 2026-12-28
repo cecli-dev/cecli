@@ -41,13 +41,36 @@ PROVIDER_DEFAULTS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _metadata_sources():
+    """Return the metadata sources the model config pipeline should scan.
+
+    Delegates to ``model_info_manager.get_metadata_sources()`` so the wire-family
+    resolution below sees the same metadata as ``Model.__init__`` — in particular
+    a user-supplied ``model-metadata.json``, which overrides the bundled
+    ``cecli/resources/model-metadata.json`` (later sources win).
+
+    Imported lazily: ``cecli.models`` imports this package at module load, so a
+    top-level import would be circular. Falls back to ``None`` (bundled
+    metadata only) when ``cecli.models`` cannot be reached.
+    """
+    try:
+        from cecli.models import model_info_manager
+    except Exception:
+        return None
+
+    try:
+        return model_info_manager.get_metadata_sources()
+    except Exception:
+        return None
+
+
 def resolve_model_config(model: str) -> Dict[str, Any]:
     """Resolve provider/api-base/api-key/API-family for a model.
 
     Priority for api_base: explicit env ``{PROVIDER}_API_BASE`` > cecli
     ``PROVIDER_CONFIGS[provider].api_base`` > built-in default.
     """
-    cfg = get_default_config(model)
+    cfg = get_default_config(model, _metadata_sources())
     llm_block = cfg.get("llm") or {}
     api_block = cfg.get("api") or {}
     agent_block = dict(cfg.get("agent") or {})

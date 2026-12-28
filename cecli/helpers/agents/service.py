@@ -5,6 +5,7 @@ that tracks sub-agent info and handles invoke/spawn/wait lifecycle.
 """
 
 import asyncio
+import copy
 import logging
 import threading
 import time
@@ -765,7 +766,10 @@ class AgentService:
 
         metadata = getattr(config, "metadata", None)
         metadata = dict(metadata) if isinstance(metadata, dict) else {}
-        agent_config = metadata.get("agent-config", {})
+        # Deep-copy so the merges/mutations below (servers_includelist
+        # lowercasing, detached, wf: Local-server forcing) never leak back
+        # into the shared registry entry's nested dict/list values.
+        agent_config = copy.deepcopy(metadata.get("agent-config", {}))
 
         # Optional per-sub-agent root override for multi-project workspaces.
         configured_root = metadata.get("root")
@@ -1078,7 +1082,9 @@ class AgentService:
             await new_coder.process_prompt_queue(preproc)
         return new_coder
 
-    def start_generate_task(self, info: SubAgentInfo, user_message: str) -> asyncio.Task:
+    def start_generate_task(
+        self, info: SubAgentInfo, user_message: str, inject_conversation: bool = True
+    ) -> asyncio.Task:
         """Start a sub-agent's generate task in the background with status management.
 
         Sets status to RUNNING before starting, and handles FINISHED/ERROR
@@ -1103,11 +1109,18 @@ class AgentService:
             this dependency would break and an ``asyncio.Event`` would be needed.
             info: The SubAgentInfo for the sub-agent.
             user_message: The user message to pass to ``generate()``.
+            inject_conversation: When False, the completion result is not
+                injected into the parent's conversation and the parent is not
+                woken (used by blocking ``invoke()``, which returns the summary
+                to the caller directly).
 
         Returns:
             The ``asyncio.Task`` wrapping ``generate()``.
         """
         from cecli.commands import SwitchCoderSignal
+
+        async def _finish_injection():
+            await self._inject_sub_agent_result(info, inject_conversation=inject_conversation)
 
         async def _run_generate():
             info.status = SubAgentStatus.RUNNING
@@ -1122,7 +1135,7 @@ class AgentService:
                 if info.status == SubAgentStatus.RUNNING:
                     info.status = SubAgentStatus.FINISHED
                     info.summary = info.summary or self._fallback_summary(info)
-                await self._inject_sub_agent_result(info)
+                await _finish_injection()
 
                 if info.auto_reap and info.independent:
 
@@ -1144,7 +1157,7 @@ class AgentService:
                 stop_reason = "cancelled"
                 info.status = SubAgentStatus.FINISHED
                 info.summary = info.summary or DEFAULT_SUMMARY_INTERRUPTED
-                await self._inject_sub_agent_result(info)
+                await _finish_injection()
                 logger.debug("Sub-agent %s generate cancelled (interrupted)", info.name)
                 raise
             except SwitchCoderSignal as switch:
@@ -1157,12 +1170,12 @@ class AgentService:
                 if info.status == SubAgentStatus.RUNNING:
                     info.status = SubAgentStatus.FINISHED
                     info.summary = info.summary or self._fallback_summary(info)
-                await self._inject_sub_agent_result(info)
+                await _finish_injection()
             except Exception as exc:
                 stop_reason, error = "error", str(exc) or exc.__class__.__name__
                 info.status = SubAgentStatus.ERROR
                 info.error = str(exc)
-                await self._inject_sub_agent_result(info)
+                await _finish_injection()
                 logger.error(
                     "Sub-agent %s generate failed: %s",
                     info.name,
@@ -1251,7 +1264,9 @@ class AgentService:
 
         return "started"
 
-    async def _inject_sub_agent_result(self, info: SubAgentInfo) -> None:
+    async def _inject_sub_agent_result(
+        self, info: SubAgentInfo, inject_conversation: bool = True
+    ) -> None:
         """Inject the sub-agent's result (summary/error) into the parent's conversation.
 
         Adds a single user message containing a typed ``<harness
@@ -1295,17 +1310,55 @@ class AgentService:
 
         user_content = wrap_context("sub_agent_result", f"{header}\n{body}")
 
-        with self._get_lock(self._conversation_locks, info.parent_uuid):
-            ConversationService.get_manager(parent_coder).add_message(
-                message_dict={"role": "user", "content": user_content},
-                tag=MessageTag.CUR,
-                hash_key=("sub_agent_result", "user", coder_uuid, str(time.monotonic_ns())),
-                force=True,
-            )
+        if inject_conversation:
+            with self._get_lock(self._conversation_locks, info.parent_uuid):
+                ConversationService.get_manager(parent_coder).add_message(
+                    message_dict={"role": "user", "content": user_content},
+                    tag=MessageTag.CUR,
+                    hash_key=("sub_agent_result", "user", coder_uuid, str(time.monotonic_ns())),
+                    force=True,
+                )
 
         _subagent_event(
             parent_coder, parent_coder.uuid, "message", sender_uuid=coder_uuid, text=user_content
         )
+
+        if inject_conversation:
+            self._wake_parent_for_result(parent_coder, info, coder_uuid)
+
+    def _wake_parent_for_result(
+        self, parent_coder: Any, info: SubAgentInfo, coder_uuid: str
+    ) -> None:
+        """Nudge an idle parent so it processes a just-injected sub-agent result.
+
+        When the parent is already generating, its next LLM round picks the
+        injected ``sub_agent_result`` message up on its own, so this is a
+        no-op. When it is idle, the result would otherwise sit in the
+        conversation until the user typed something. The nudge only tells the
+        parent that the result is there; the result text itself is not
+        repeated (it is already in the conversation).
+        """
+        from cecli.helpers.coroutines import is_active
+
+        if is_active(getattr(parent_coder.io, "output_task", None)):
+            return
+
+        nudge = (
+            f"The **{info.name}** sub-agent (`{coder_uuid}`) has finished; its result was"
+            " appended to the conversation above. Review it and continue."
+        )
+
+        # A sub-agent parent has no input loop: re-run it via its own info.
+        parent_info = self.sub_agents.get(getattr(parent_coder, "uuid", None))
+        if parent_info is not None:
+            if is_active(parent_info.generate_task):
+                return
+            parent_info.summary = None
+            parent_info.error = None
+            self.start_generate_task(parent_info, nudge)
+            return
+
+        self.wake_primary(parent_coder, nudge)
 
     @staticmethod
     def _fallback_summary(info: SubAgentInfo) -> str:
@@ -1357,7 +1410,7 @@ class AgentService:
         _subagent_event(
             sender, new_coder.uuid, "message", sender_uuid=str(sender.uuid), text=prompt
         )
-        task = self.start_generate_task(info, prompt)
+        task = self.start_generate_task(info, prompt, inject_conversation=False)
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:

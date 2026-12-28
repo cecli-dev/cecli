@@ -1554,3 +1554,224 @@ class TestWorktreeRoots:
             service._cleanup_sub_agent("agent")
 
         assert "agent" not in service.sub_agents
+
+
+# ================================================================== #
+
+
+class TestIdleWakeOnResultInjection:
+    """An idle parent is nudged when a sub-agent result is injected."""
+
+    def _wire_parent(self, service, mock_coder, weakref):
+        service._uuid_coder_map["parent-uuid"] = weakref.ref(mock_coder)
+
+    @pytest.mark.asyncio
+    async def test_idle_parent_is_woken_after_injection(self, service, mock_coder):
+        import weakref
+
+        self._wire_parent(service, mock_coder, weakref)
+        child = MagicMock()
+        child.uuid = "child-uuid"
+        info = SubAgentInfo(
+            name="reviewer",
+            coder=child,
+            parent_uuid="parent-uuid",
+            status=SubAgentStatus.FINISHED,
+            summary="all done",
+        )
+
+        with (
+            patch(
+                "cecli.helpers.conversation.service.ConversationService.get_manager"
+            ) as get_manager,
+            patch.object(AgentService, "wake_primary") as wake_primary,
+        ):
+            await service._inject_sub_agent_result(info)
+
+        assert get_manager.return_value.add_message.call_count == 1
+        wake_primary.assert_called_once()
+        coder_arg, nudge = wake_primary.call_args.args
+        assert coder_arg is mock_coder
+        assert "reviewer" in nudge
+        assert "child-uuid" in nudge
+
+    @pytest.mark.asyncio
+    async def test_generating_parent_is_not_woken(self, service, mock_coder):
+        import weakref
+
+        self._wire_parent(service, mock_coder, weakref)
+
+        def is_active(task):
+            return task is mock_coder.io.output_task
+
+        mock_coder.io.output_task = object()
+
+        child = MagicMock()
+        child.uuid = "child-uuid"
+        info = SubAgentInfo(
+            name="reviewer",
+            coder=child,
+            parent_uuid="parent-uuid",
+            status=SubAgentStatus.FINISHED,
+            summary="all done",
+        )
+
+        with (
+            patch(
+                "cecli.helpers.conversation.service.ConversationService.get_manager"
+            ) as get_manager,
+            patch.object(AgentService, "wake_primary") as wake_primary,
+            patch("cecli.helpers.coroutines.is_active", side_effect=is_active),
+        ):
+            await service._inject_sub_agent_result(info)
+
+        assert get_manager.return_value.add_message.call_count == 1
+        wake_primary.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_detached_result_is_not_injected_or_woken(self, service, mock_coder):
+        import weakref
+
+        self._wire_parent(service, mock_coder, weakref)
+        child = MagicMock()
+        child.uuid = "child-uuid"
+        info = SubAgentInfo(
+            name="wf:demo",
+            coder=child,
+            parent_uuid="parent-uuid",
+            status=SubAgentStatus.FINISHED,
+            summary="all done",
+            detached=True,
+        )
+
+        with (
+            patch(
+                "cecli.helpers.conversation.service.ConversationService.get_manager"
+            ) as get_manager,
+            patch.object(AgentService, "wake_primary") as wake_primary,
+        ):
+            await service._inject_sub_agent_result(info)
+
+        get_manager.assert_not_called()
+        wake_primary.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_wake_is_suppressed_when_conversation_injection_is_disabled(
+        self, service, mock_coder
+    ):
+        import weakref
+
+        self._wire_parent(service, mock_coder, weakref)
+        child = MagicMock()
+        child.uuid = "child-uuid"
+        info = SubAgentInfo(
+            name="reviewer",
+            coder=child,
+            parent_uuid="parent-uuid",
+            status=SubAgentStatus.FINISHED,
+            summary="all done",
+        )
+
+        with (
+            patch(
+                "cecli.helpers.conversation.service.ConversationService.get_manager"
+            ) as get_manager,
+            patch.object(AgentService, "wake_primary") as wake_primary,
+        ):
+            await service._inject_sub_agent_result(info, inject_conversation=False)
+
+        get_manager.assert_not_called()
+        wake_primary.assert_not_called()
+
+
+class TestSyncInvokeSuppressesInjection:
+    """Blocking invoke() returns the summary directly, so it does not inject."""
+
+    @pytest.fixture(autouse=True)
+    def patched_coders(self, service, registry):
+        with patch("cecli.coders.Coder") as MockCoder:
+            with patch(
+                "cecli.helpers.conversation.service.ConversationService.get_manager"
+            ) as get_manager:
+                self.MockCoder = MockCoder
+                self.get_manager = get_manager
+                yield
+
+    @staticmethod
+    def _sub_coder(service, generate):
+        sub_coder = MagicMock()
+        sub_coder.tui = None
+        sub_coder.uuid = "child-uuid"
+        sub_coder.root = "/proj"
+        sub_coder.io = service.coder.io
+        sub_coder.generate = AsyncMock(side_effect=generate)
+        return sub_coder
+
+    async def test_blocking_invoke_does_not_inject_into_parent_conversation(self, service):
+        async def finish(user_message, **kwargs):
+            info = service.sub_agents["child-uuid"]
+            info.status, info.summary = SubAgentStatus.FINISHED, "all good"
+
+        self.MockCoder.create = AsyncMock(return_value=self._sub_coder(service, finish))
+
+        assert await service.invoke("reviewer", "review this") == "all good"
+
+        result_messages = [
+            call
+            for call in self.get_manager.return_value.add_message.call_args_list
+            if "sub_agent_result" in call.kwargs["message_dict"]["content"]
+        ]
+        assert result_messages == []
+
+    async def test_async_spawn_injects_into_parent_conversation(self, service):
+        async def finish(user_message, **kwargs):
+            info = service.sub_agents["child-uuid"]
+            info.status, info.summary = SubAgentStatus.FINISHED, "all good"
+
+        self.MockCoder.create = AsyncMock(return_value=self._sub_coder(service, finish))
+
+        _coder, info = await service.spawn("reviewer", "review this")
+        await info.generate_task
+
+        result_messages = [
+            call
+            for call in self.get_manager.return_value.add_message.call_args_list
+            if "sub_agent_result" in call.kwargs["message_dict"]["content"]
+        ]
+        assert len(result_messages) == 1
+        assert "all good" in result_messages[0].kwargs["message_dict"]["content"]
+
+
+class TestSpawnDoesNotMutateRegistryConfig:
+    """spawn() must not mutate the registry's shared agent-config metadata."""
+
+    @pytest.mark.asyncio
+    async def test_spawn_leaves_registry_metadata_untouched(self, service):
+        from cecli.helpers.agents.config import SubAgentConfig
+
+        shared = {
+            "tools_includelist": ["grep"],
+            "tools_excludelist": ["shell"],
+            "servers_includelist": ["GitLab"],
+            "include_context_blocks": ["todo_list"],
+        }
+        AgentService.register_subagent(
+            "registry-safe",
+            SubAgentConfig(name="registry-safe", prompt="", metadata={"agent-config": shared}),
+        )
+
+        mock_new_coder = MagicMock()
+        mock_new_coder.tui = None
+        with patch("cecli.coders.Coder") as MockCoder:
+            MockCoder.create = AsyncMock(return_value=mock_new_coder)
+            with patch("cecli.helpers.conversation.service.ConversationService") as MockConv:
+                MockConv.get_chunks.return_value = MagicMock()
+                await service.spawn("registry-safe")
+                await service.spawn("registry-safe")
+
+        registered = AgentService.get_registry()["registry-safe"].metadata["agent-config"]
+        assert registered["tools_includelist"] == ["grep"]
+        assert registered["tools_excludelist"] == ["shell"]
+        assert registered["servers_includelist"] == ["GitLab"]
+        assert registered["include_context_blocks"] == ["todo_list"]
+        assert "yield" not in registered["tools_includelist"]

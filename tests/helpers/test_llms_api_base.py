@@ -90,6 +90,41 @@ def test_configured_provider_prefix_wins_over_metadata_record():
         PROVIDER_CONFIGS.update(original)
 
 
+def test_user_metadata_overrides_wire_family(monkeypatch):
+    """A user-supplied metadata file decides the wire family, not the bundled record.
+
+    ``resolve_model_config`` must resolve the endpoint family from the same
+    metadata sources as ``Model.__init__`` (``model_info_manager``), so a
+    ``model-metadata.json`` entry declaring a chat-only endpoint list is not
+    silently overridden by the bundled record's ``/v1/responses`` endpoint.
+
+    ``gpt-5`` is used because the bundled metadata advertises
+    ``/v1/responses`` for it: without the fix the resolved family stays
+    ``responses`` even though the user record says chat.
+    """
+    from cecli import models
+
+    class _Manager:
+        def get_metadata_sources(self):
+            return [
+                {
+                    "gpt-5": {
+                        "litellm_provider": "openai",
+                        "max_input_tokens": 262144,
+                        "mode": "chat",
+                        "supported_endpoints": ["/v1/chat/completions"],
+                    }
+                }
+            ]
+
+    monkeypatch.setattr(models, "model_info_manager", _Manager())
+
+    resolved = resolve_model_config("gpt-5")
+
+    assert resolved["family"] == "chat"
+    assert resolved["llm_block"]["max_input_tokens"] == 262144
+
+
 # ---------------------------------------------------------------------------
 # Per-request override via the pipeline
 # ---------------------------------------------------------------------------

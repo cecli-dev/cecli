@@ -51,3 +51,35 @@ def test_script_excludelist_not_duplicated():
     config = _config({"allow_scripting": False, "tools_excludelist": ["script"]})
 
     assert config["tools_excludelist"].count("script") == 1
+
+
+def test_agent_config_argument_is_not_mutated():
+    """_get_agent_config must not mutate the caller's agent_config dict."""
+    metadata = {
+        "agent_config": {
+            "tools_includelist": ["grep"],
+            "tools_excludelist": ["shell"],
+            "include_context_blocks": ["todo_list"],
+        }
+    }
+
+    config = _config(metadata)
+
+    assert "yield" in config["tools_includelist"]
+    assert metadata["agent_config"]["tools_includelist"] == ["grep"]
+    assert metadata["agent_config"]["tools_excludelist"] == ["shell"]
+    assert metadata["agent_config"]["include_context_blocks"] == ["todo_list"]
+    assert "large_file_token_threshold" not in metadata["agent_config"]
+    assert "allow_scripting" not in metadata["agent_config"]
+
+
+def test_repeated_config_resolution_does_not_accumulate_defaults():
+    """Repeated resolution of the same shared dict yields identical results."""
+    metadata = {"agent_config": {"tools_includelist": ["grep"]}}
+
+    first = _config(metadata)
+    second = _config(metadata)
+
+    assert first["tools_includelist"] == second["tools_includelist"]
+    assert first["tools_excludelist"] == second["tools_excludelist"]
+    assert metadata["agent_config"]["tools_includelist"] == ["grep"]
