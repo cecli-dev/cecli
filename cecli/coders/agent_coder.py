@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import json
 import logging
 import os
@@ -185,7 +186,11 @@ class AgentCoder(Coder):
 
         # init_metadata provides agent-config directly, replacing args
         if "agent_config" in config and config["agent_config"]:
-            config = config["agent_config"]
+            # Deep-copy so the defaults and list/set mutations below never
+            # leak back into the caller's dict (e.g. the shared registry
+            # entry from the sub-agent front matter, which would otherwise
+            # accumulate duplicate entries across spawns).
+            config = copy.deepcopy(config["agent_config"])
         # Primary agent: load from args.agent_config
         elif (
             hasattr(self, "args")
@@ -213,7 +218,7 @@ class AgentCoder(Coder):
 
                 # Merge metadata (caller-provided config) on top of
                 # args.agent_config so sub-agent front matter takes priority.
-                args_config.update(config)
+                args_config.update(copy.deepcopy(config))
                 config = args_config
 
             except (json.JSONDecodeError, TypeError) as e:
