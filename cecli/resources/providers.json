@@ -449,6 +449,15 @@
     ],
     "display_name": "together_ai"
   },
+  "trustedrouter": {
+    "api_base": "https://api.trustedrouter.com/v1",
+    "api_key_env": [
+      "TRUSTEDROUTER_API_KEY"
+    ],
+    "display_name": "trustedrouter",
+    "models_url": "https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact",
+    "models_url_public": true
+  },
   "v0": {
     "api_base": "https://api.v0.dev/v1",
     "api_key_env": [

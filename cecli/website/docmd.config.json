@@ -212,6 +212,10 @@
           "path": "/llms/openrouter/"
         },
         {
+          "title": "TrustedRouter",
+          "path": "/llms/trustedrouter/"
+        },
+        {
           "title": "Vertex AI",
           "path": "/llms/vertex/"
         },
