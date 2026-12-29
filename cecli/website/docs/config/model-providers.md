@@ -95,6 +95,8 @@ model-providers:
     models_url: "https://api.myprovider.com/v1/models/list"
 ```
 
+If the model list is public, add `models_url_public: true` so the API key is not sent with that request.
+
 ### Static Model Definitions
 
 If your provider does not expose a `/models` endpoint, define models statically:
@@ -202,6 +204,7 @@ Cecli ships with several built-in providers defined in `providers.json`. These a
 | Tencent | `tencent` | `https://tokenhub-intl.tencentcloudmaas.com/v1` |
 | TensorMesh | `tensormesh` | `https://serverless.tensormesh.ai/v1` |
 | Together AI | `together_ai` | `https://api.together.xyz/v1` |
+| TrustedRouter | `trustedrouter` | `https://api.trustedrouter.com/v1` |
 | v0 | `v0` | `https://api.v0.dev/v1` |
 | Venice AI | `veniceai` | `https://api.venice.ai/api/v1` |
 | Vercel AI Gateway | `vercel_ai_gateway` | `https://ai-gateway.vercel.sh/v1` |

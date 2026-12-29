@@ -612,6 +612,11 @@ class Model(ModelSettings):
                 self.accepts_settings.append("thinking_tokens")
             if "reasoning_effort" not in self.accepts_settings:
                 self.accepts_settings.append("reasoning_effort")
+        if self.name.startswith("trustedrouter/"):
+            if self.accepts_settings is None:
+                self.accepts_settings = []
+            if "reasoning_effort" not in self.accepts_settings:
+                self.accepts_settings.append("reasoning_effort")
         # Apply metadata-derived defaults from the model config pipeline before
         # user-supplied override kwargs so explicit configuration wins. The llm
         # block was already merged into ``self.info`` (existing values win), so

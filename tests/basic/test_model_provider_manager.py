@@ -700,3 +700,47 @@ def test_wrapped_model_list_and_alternate_field_paths(monkeypatch, tmp_path):
     assert info["max_output_tokens"] == 8000
     assert info["input_cost_per_token"] == 1.5 / manager.DEFAULT_TOKEN_PRICE_RATIO
     assert info["output_cost_per_token"] == 3.0 / manager.DEFAULT_TOKEN_PRICE_RATIO
+
+
+def test_public_models_url_never_receives_the_key(monkeypatch, tmp_path):
+    calls = []
+
+    def _fake_get(url, *, headers=None, timeout=None, verify=None):
+        calls.append((url, headers))
+        return DummyResponse({"data": [{"id": "vendor/foo", "context_length": 1000}]})
+
+    monkeypatch.setattr("requests.get", _fake_get)
+    config = {
+        "demo": {
+            "api_base": "https://example.com/v1",
+            "api_key_env": ["DEMO_KEY"],
+            "models_url_public": True,
+        }
+    }
+
+    monkeypatch.delenv("DEMO_KEY", raising=False)
+    assert _make_manager(tmp_path, config).get_provider_models("demo") == {}
+    assert calls == []
+
+    monkeypatch.setenv("DEMO_KEY", "secret")
+    assert "vendor/foo" in _make_manager(tmp_path, config).get_provider_models("demo")
+    assert calls == [("https://example.com/v1/models", None)]
+
+
+def test_listing_keeps_the_same_model_from_two_routers(tmp_path):
+    record = {"context_length": 1000, "pricing": {"prompt": "0", "completion": "0"}}
+    ids = {"one": ["vendor/foo"], "two": ["vendor/foo", "two/auto"]}
+    config = {name: {"api_base": f"https://{name}.example.com/v1"} for name in ids}
+    manager = _make_manager(tmp_path, config)
+
+    for name, model_ids in ids.items():
+        manager._provider_cache[name] = {"data": [{"id": i, **record} for i in model_ids]}
+        manager._cache_loaded[name] = True
+
+    listings = manager.get_models_for_listing()
+
+    assert {key: info["litellm_provider"] for key, info in listings.items()} == {
+        "vendor/foo": "one",
+        "two/vendor/foo": "two",
+        "two/two/auto": "two",
+    }

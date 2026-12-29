@@ -314,6 +314,10 @@ class ModelProviderManager:
                     continue
                 info = self._record_to_info(record, provider)
                 if info:
+                    # Routers share model ids, and some ids start with the
+                    # provider's own slug: those need the full name.
+                    if model_id in listings or model_id.startswith(f"{provider}/"):
+                        model_id = f"{provider}/{model_id}"
                     listings[model_id] = info
         return listings
 
@@ -538,7 +542,9 @@ class ModelProviderManager:
         api_key = self._get_api_key(provider)
         requires_api_key = config.get("requires_api_key", True)
         if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+            # A public model list does not need the key, so it is not sent.
+            if not config.get("models_url_public"):
+                headers["Authorization"] = f"Bearer {api_key}"
         elif requires_api_key:
             return None
         try:
