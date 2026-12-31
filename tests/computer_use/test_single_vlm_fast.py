@@ -539,7 +539,7 @@ def test_single_vlm_planner_skips_background_critic_and_adds_prompt():
     planner._ensure_system_message()
     system_messages = HookHelpers.get_messages(coder, tag="system")
     combined = "\n".join(str(message.get("content", "")) for message in system_messages)
-    assert "Single-VLM fast mode is active" in combined
+    assert "Single-VLM fast mode is active" not in combined
     assert '{"drag"' not in combined
     assert '{"select":' in combined
 

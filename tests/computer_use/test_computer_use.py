@@ -605,10 +605,13 @@ def test_goal_loop_stops_repeated_action_on_unchanged_screen():
         stuck_repeat_limit=2,
     ).run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
 
-    assert result.status == "message"
-    assert "Repeated action" in result.summary
-    assert len(backend.actions) == 1
-    assert result.steps[-1].status == "message"
+    assert result.status == "max_steps"
+    warnings = [step for step in result.steps if step.status == "warning"]
+    assert len(warnings) == 2
+    assert "Repeated action" in warnings[0].message
+    assert "[ref: " in warnings[0].message
+    assert warnings[0].message != warnings[1].message
+    assert len(backend.actions) == 3
 
 
 def test_perceptual_frame_digest_ignores_tiny_pixel_noise():
@@ -678,9 +681,16 @@ def test_goal_loop_stops_repeated_action_on_perceptually_unchanged_frames():
         stuck_repeat_limit=2,
     ).run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
 
-    assert result.status == "message"
-    assert "Repeated action" in result.summary
-    assert len(backend.actions) == 1
+    assert result.status == "max_steps"
+    warnings = [step for step in result.steps if step.status == "warning"]
+    assert len(warnings) == 2
+    assert "Repeated action" in warnings[0].message
+    assert "[ref: " in warnings[0].message
+    assert len(backend.actions) == 3
+    assert any(
+        state.last_action and state.last_action.get("status") == "warning"
+        for state in planner.states
+    )
     assert any(
         state.last_action and state.last_action.get("screen_unchanged") for state in planner.states
     )
@@ -799,7 +809,18 @@ def test_goal_loop_key_repeat_stops_after_failed_backend_result():
 
 
 def test_goal_loop_stops_repeating_multi_step_cycle():
-    backend = FakeScreenBackend(width=40, height=40)
+    class StaticCycleBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.frame = None
+
+        def observe(self):
+            if self.frame is None:
+                self.frame = super().observe()
+
+            return self.frame
+
+    backend = StaticCycleBackend()
     cycle = [
         {"type": "key", "keys": "^a"},
         {"type": "key", "keys": "{BACKSPACE}"},
@@ -809,9 +830,56 @@ def test_goal_loop_stops_repeating_multi_step_cycle():
         GoalRequest(goal="edit text", success_criteria="edited", max_steps=10)
     )
 
-    assert result.status == "message"
-    assert "2-step action cycle" in result.summary
-    assert len(result.steps) == 4
+    assert result.status == "max_steps"
+    warnings = [step for step in result.steps if step.status == "warning"]
+    assert len(warnings) == 2
+    assert "2-step action cycle" in warnings[0].message
+    assert "[ref: " in warnings[0].message
+    assert len(result.steps) == 10
+
+
+def test_goal_loop_allows_repeating_cycle_when_screen_changes():
+    from PIL import ImageDraw
+
+    class ChangingFrameBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=160, height=160)
+            self.counter = 0
+
+        def observe(self):
+            self.counter += 1
+            image = Image.new("RGB", (160, 160), "white")
+            draw = ImageDraw.Draw(image)
+            # Move distinct high-contrast blocks across a 4x4 grid (like 2048 tiles)
+            for idx in range(3):
+                cell = (self.counter * 3 + idx * 5) % 16
+                col = cell % 4
+                row = cell // 4
+                x0, y0 = col * 40 + 4, row * 40 + 4
+                draw.rectangle((x0, y0, x0 + 32, y0 + 32), fill="black")
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+
+            return ScreenFrame(
+                frame_id=f"changing-{self.counter}",
+                png=buffer.getvalue(),
+                width=160,
+                height=160,
+            )
+
+    backend = ChangingFrameBackend()
+    cycle = [
+        {"type": "key", "keys": "{LEFT}"},
+        {"type": "key", "keys": "{DOWN}"},
+    ] * 4
+    planner = SequencePlanner(cycle)
+    result = GoalLoop(backend=backend, planner=planner, stuck_repeat_limit=2).run(
+        GoalRequest(goal="play 2048", success_criteria="high score", max_steps=8)
+    )
+
+    assert result.status == "max_steps"
+    assert not [step for step in result.steps if step.status == "warning"]
+    assert len(backend.actions) == 8
 
 
 def test_goal_loop_reports_clipboard_feedback_after_copy():

@@ -2,10 +2,10 @@
 _inherits: [base]
 
 main_system: |-
-  Input contains recent desktop screenshots and outcomes of prior actions. Verbosity is latency: 60-token output budget per reply (unless typing long literal text in "text"); keep thoughts minimal and target descriptions concise (2-5 words). End with one JSON action object (or up to 5 newline-separated JSON objects, JSONL; no markdown fences, XML, or tool-call wrappers).
+  Input contains recent desktop screenshots and outcomes of prior actions. 60-token output budget per reply (unless typing long literal text in "text"); keep thoughts minimal and target descriptions concise (2-5 words). End with one JSON action object (or up to 5 newline-separated JSON objects, JSONL; no markdown fences, XML, or tool-call wrappers).
 
   Rules:
-  - Take the simplest direct action first. When an action fails or a click misses, try a different element or keyboard shortcut instead of repeating it.
+  - Take direct actions. When an action fails or a click misses, try a different element or keyboard shortcut instead of repeating it.
   - Only click to change focus or activate a control; type directly into already-focused inputs.
   - Edit in place; reserve `^z` for undoing a confirmed mistake.
   - Save files only when asked.
@@ -51,7 +51,6 @@ compact_history: |-
   - Concrete next steps to finish the goal from here (in order).
   Return plain text only (no JSON action).
 
-single_vlm_system_extra: |-
-  Single-VLM fast mode is active. Prefer target-first compact `{"click":"Save button","xy":[500,500]}` or `{"move":"Save button","xy":[500,500],"then":"click"}` (2-5 word target).
+single_vlm_system_extra: ''
 
 system_reminder: ''

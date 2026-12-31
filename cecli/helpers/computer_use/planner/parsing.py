@@ -235,6 +235,13 @@ def _normalize_single_action(action: Any) -> Dict[str, Any]:
             normalized.setdefault("x", coords[0])
             normalized.setdefault("y", coords[1])
 
+    for coord_key in ("xy2", "end_xy", "pos2"):
+        coords2 = normalized.pop(coord_key, None)
+
+        if isinstance(coords2, (list, tuple)) and len(coords2) == 2:
+            normalized.setdefault("end_x", coords2[0])
+            normalized.setdefault("end_y", coords2[1])
+
     end_spec = normalized.get("end")
 
     if isinstance(end_spec, Mapping):
@@ -258,8 +265,16 @@ def _normalize_single_action(action: Any) -> Dict[str, Any]:
                 normalized["type"] = "drag"
                 normalized.pop("then", None)
 
-                if "start" not in normalized and "target" in normalized:
-                    normalized["start"] = normalized.pop("target")
+                if "start" not in normalized:
+                    if normalized.get("x") is not None and normalized.get("y") is not None:
+                        start_dict = {"x": normalized["x"], "y": normalized["y"]}
+
+                        if "target" in normalized:
+                            start_dict["target"] = normalized.pop("target")
+
+                        normalized["start"] = start_dict
+                    elif "target" in normalized:
+                        normalized["start"] = normalized.pop("target")
             else:
                 normalized["then"] = _MOVE_THEN_ALIASES.get(then_key, then_key)
         elif inferred_then is not None and inferred_then != "none":

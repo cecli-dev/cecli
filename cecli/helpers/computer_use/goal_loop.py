@@ -6,6 +6,7 @@ import asyncio
 import io
 import logging
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
@@ -462,19 +463,36 @@ class GoalLoop:
                 )
 
                 if stuck_reason is not None:
+                    warning_message = f"Warning: {stuck_reason} [ref: {secrets.token_hex(4)}]"
                     stuck_step = GoalStepResult(
                         step=step_index,
                         action=action_type,
-                        status="message",
+                        status="warning",
                         frame_id=frame.frame_id,
-                        message=stuck_reason,
+                        message=warning_message,
                         action_input=_action_input_for_scratch(action_type, action),
                     )
                     steps.append(stuck_step)
                     self._notify("step_finished", step=step_index, result=stuck_step.to_dict())
-                    status = "message"
-                    summary = stuck_reason
-                    break
+                    discard_queued = getattr(self.planner, "discard_queued_actions", None)
+
+                    if callable(discard_queued):
+                        discard_queued(reason="stuck_warning")
+
+                    tracker.stuck_count = 0
+                    tracker.last_frame_digest = None
+                    tracker.last_action_signature = None
+                    tracker.state_action_counts.clear()
+                    tracker.recent_actions.clear()
+                    tracker.recent_frames.clear()
+                    last_action = {
+                        "action": action_type,
+                        "status": "warning",
+                        "message": warning_message,
+                        "frame_id": frame.frame_id,
+                    }
+                    prev_observed_digest = frame_digest
+                    continue
 
                 self._maybe_prefetch(state, action_type, action)
                 self._last_step_refine_ms = 0.0
@@ -1715,7 +1733,16 @@ class GoalLoop:
             end_value = {"x": action.get("end_x"), "y": action.get("end_y")}
 
         if end_value is None:
-            return _step_error(step_index, action_type, frame, "drag requires start and end"), None
+            return (
+                _step_error(
+                    step_index,
+                    action_type,
+                    frame,
+                    "drag requires start and end; to copy visible text use "
+                    '{"select":[x1,y1,x2,y2]} or move with then="triple_click" then ^c',
+                ),
+                None,
+            )
 
         from_cursor = False
 
@@ -3680,30 +3707,36 @@ class GoalLoop:
         pair_count = tracker.state_action_counts.get(pair_key, 0) + 1
         tracker.state_action_counts[pair_key] = pair_count
         tracker.recent_actions.append(action_signature)
+        tracker.recent_frames.append(frame_digest)
         max_window = 4 * self.stuck_repeat_limit + 4
 
         if len(tracker.recent_actions) > max_window:
             del tracker.recent_actions[:-max_window]
+            del tracker.recent_frames[:-max_window]
 
         if tracker.stuck_count >= self.stuck_repeat_limit:
             return (
                 f"Repeated action {action_type!r} on an unchanged screen "
-                f"{tracker.stuck_count} times; asking user to redirect."
+                f"{tracker.stuck_count} times; try a different action."
             )
 
         if pair_count >= self.stuck_repeat_limit:
             return (
                 f"Repeated action {action_type!r} on the same screen state "
-                f"{pair_count} times; asking user to redirect."
+                f"{pair_count} times; try a different action."
             )
 
         cycle_len = _detect_action_cycle(tracker.recent_actions, self.stuck_repeat_limit)
 
         if cycle_len is not None:
-            return (
-                f"Detected a repeating {cycle_len}-step action cycle "
-                f"({self.stuck_repeat_limit} times); asking user to redirect."
-            )
+            cycle_window = cycle_len * self.stuck_repeat_limit
+            recent_window = tracker.recent_frames[-cycle_window:]
+
+            if all(frame_fingerprints_match(fd, frame_digest) for fd in recent_window):
+                return (
+                    f"Detected a repeating {cycle_len}-step action cycle on an unchanged screen "
+                    f"({self.stuck_repeat_limit} times); try a different action."
+                )
 
         return None
 
@@ -4022,6 +4055,7 @@ class _StuckTracker:
     stuck_count: int = 0
     state_action_counts: dict[tuple[bytes, str], int] = field(default_factory=dict)
     recent_actions: list[str] = field(default_factory=list)
+    recent_frames: list[bytes] = field(default_factory=list)
     last_clipboard: Optional[str] = None
 
 
