@@ -178,9 +178,25 @@ async def _handle_result(io, coder, tui, text, auto_submit):
 
             return ""
 
-        if auto_submit and auto_submitted and await _submit_cli_text(coder, text):
-            io.placeholder = None
-            return format_command_result(io, "voice", "Voice recorded and submitted")
+        if auto_submit and auto_submitted:
+            from cecli.helpers.computer_use.voice_router import (
+                maybe_route_voice_to_computer,
+            )
+
+            routed = await maybe_route_voice_to_computer(coder, text)
+
+            if routed is not None:
+                io.placeholder = None
+                mode = routed.get("mode") or "dispatch"
+                return format_command_result(
+                    io,
+                    "voice",
+                    f"Voice routed to computer goal agent ({mode})",
+                )
+
+            if await _submit_cli_text(coder, text):
+                io.placeholder = None
+                return format_command_result(io, "voice", "Voice recorded and submitted")
 
     return format_command_result(io, "voice", "Voice recorded and transcribed")
 

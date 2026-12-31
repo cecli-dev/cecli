@@ -10,13 +10,12 @@ from types import SimpleNamespace
 from PIL import Image
 
 from cecli.coders.computer_coder import ComputerCoder
-from cecli.helpers.computer_use import (
+from cecli.helpers.computer_use import (  # LalcLocator removed
     ComputerCoderPlanner,
     FakeScreenBackend,
     GoalLoop,
     GoalRequest,
     GoalState,
-    LalcLocator,
     Point,
     ScreenFrame,
 )
@@ -27,6 +26,7 @@ from cecli.hooks.helpers import HookHelpers
 from cecli.models import Model
 from cecli.prompts.utils.registry import PromptRegistry
 from cecli.utils import IncrementalJsonExtractor
+from tests.computer_use._fake_locator import FakeLocator as LalcLocator
 
 
 class _FakeCoder:
@@ -189,7 +189,9 @@ def test_ab_queue_starts_b_after_timeout_and_cancels_b_when_a_emits_first():
                 b_cancelled["flag"] = True
                 raise
 
-    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.05)
+    planner = ComputerCoderPlanner(
+        coder, stream_fn=stream_fn, next_action_timeout_s=0.05, enable_slot_b_race=True
+    )
 
     try:
         a1 = planner.next_action(_state(1))
@@ -228,7 +230,9 @@ def test_ab_queue_promotes_b_to_a_when_b_emits_first():
             await asyncio.sleep(0.02)
             yield '{"type":"done","summary":"finished via B"}'
 
-    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.05)
+    planner = ComputerCoderPlanner(
+        coder, stream_fn=stream_fn, next_action_timeout_s=0.05, enable_slot_b_race=True
+    )
 
     try:
         a1 = planner.next_action(_state(1))
@@ -260,7 +264,9 @@ def test_ab_queue_promotes_b_when_a_ends_while_racing():
             await asyncio.sleep(0.14)
             yield '{"type":"done","summary":"after A ended"}'
 
-    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.04)
+    planner = ComputerCoderPlanner(
+        coder, stream_fn=stream_fn, next_action_timeout_s=0.04, enable_slot_b_race=True
+    )
 
     try:
         a1 = planner.next_action(_state(1))
@@ -316,7 +322,9 @@ def test_dispatch_timer_starts_b_immediately_after_elapsed_timeout():
         else:
             yield '{"type":"done","summary":"fast B"}'
 
-    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.04)
+    planner = ComputerCoderPlanner(
+        coder, stream_fn=stream_fn, next_action_timeout_s=0.04, enable_slot_b_race=True
+    )
 
     try:
         a1 = planner.next_action(_state(1))
@@ -398,6 +406,7 @@ def test_thought_burst_triggers_b_with_frozen_committed_prefix():
         stream_fn=stream_fn,
         next_action_timeout_s=5.0,
         max_thought_chars_before_b=40,
+        enable_slot_b_race=True,
     )
 
     try:
@@ -414,15 +423,12 @@ def test_thought_burst_triggers_b_with_frozen_committed_prefix():
         planner.reset()
 
 
-def test_background_summary_waits_for_large_change_and_runs_in_parallel():
-    import time
-
+def test_streaming_clear_is_explicit_and_enforces_minimum_turns():
     coder = _FakeCoder()
     summary_calls = []
 
     def summarize(messages):
         summary_calls.append(messages)
-        time.sleep(0.03)
         return "BG-SUMMARY-1"
 
     async def stream_fn(_messages):
@@ -437,23 +443,41 @@ def test_background_summary_waits_for_large_change_and_runs_in_parallel():
         next_action_timeout_s=0.05,
     )
 
+    def image_count():
+        return sum(
+            1
+            for m in HookHelpers.get_messages(coder, tag="cur")
+            if isinstance(m.get("content"), list)
+            for part in m["content"]
+            if part.get("type") == "image_url"
+        )
+
     try:
-        # Same frame: even past compaction_step_limit, no summary starts yet.
         planner.next_action(_state(1, frame=_frame((10, 10, 10), "f1")))
+        outcome = planner.clear_history()
+
+        assert outcome["status"] == "too_early"
+        assert outcome["remaining_turns"] == 1
+        assert summary_calls == []
+        assert image_count() == 1
+
         planner.next_action(_state(2, frame=_frame((10, 10, 10), "f2")))
-        assert planner.stream_stats["bg_compactions_started"] == 0
-        assert len(summary_calls) == 0
-
-        # Large screen change past step limit: kicks off background summary in parallel with Slot A.
         planner.next_action(_state(3, frame=_frame((250, 250, 250), "f3")))
-        assert planner.stream_stats["bg_compactions_started"] == 1
-        assert len(summary_calls) == 1
 
-        # Wait briefly for the background summary task to finish, then next step applies it.
-        time.sleep(0.08)
-        planner.next_action(_state(4, frame=_frame((250, 250, 250), "f4")))
-        assert planner.stream_stats["bg_compactions_applied"] == 1
+        assert summary_calls == []
+        assert planner.stream_stats["bg_compactions_started"] == 0
+        assert planner._compaction_count == 0
+        assert image_count() == 3
+
+        outcome = planner.clear_history()
+
+        assert outcome["cleared"] is True
+        assert outcome["status"] == "cleared"
+        assert len(summary_calls) == 1
         assert planner._compaction_count == 1
+        assert image_count() == 0
+
+        planner.next_action(_state(4, frame=_frame((250, 250, 250), "f4")))
         cur_messages = HookHelpers.get_messages(coder, tag="cur")
         texts = [
             str(part.get("text", ""))
@@ -463,6 +487,7 @@ def test_background_summary_waits_for_large_change_and_runs_in_parallel():
             if part.get("type") == "text"
         ]
         assert any("Prior progress summary:\nBG-SUMMARY-1" in text for text in texts)
+        assert image_count() == 1
     finally:
         planner.reset()
 
@@ -493,7 +518,7 @@ def test_streaming_retry_injects_inline_json_nudge_with_previous_reply():
         assert "forgot JSON" in retry_msgs[-2]["content"]
         nudge_text = retry_msgs[-1]["content"][0]["text"]
         assert "format JSON inline" in nudge_text
-        assert '{"type":"click","target":"Save button"}' in nudge_text
+        assert '{"move":"Save button","xy":[500,500],"then":"click"}' in nudge_text
     finally:
         planner.reset()
 
@@ -520,6 +545,7 @@ def test_chunked_screenshot_trimming_keeps_prefix_until_threshold():
             if isinstance(m.get("content"), list)
             for part in m["content"]
             if part.get("type") == "image_url"
+            and (part.get("image_url") or {}).get("detail") != "low"
         )
 
     try:
@@ -541,6 +567,114 @@ def test_chunked_screenshot_trimming_keeps_prefix_until_threshold():
         assert _image_count() == 4
     finally:
         planner.reset()
+
+
+def test_trim_old_screenshots_preserves_last_fullres_per_background_window():
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield '{"type":"click","target":"Next"}'
+
+    planner = ComputerCoderPlanner(
+        coder=coder,
+        stream_fn=stream_fn,
+        compaction_step_limit=999,
+        max_cached_images=4,
+        keep_cached_images=2,
+        next_action_timeout_s=0.05,
+    )
+
+    def _fullres_windows():
+        kept = []
+
+        for m in HookHelpers.get_messages(coder, tag="cur"):
+            content = m.get("content")
+
+            if not isinstance(content, list):
+                continue
+
+            has_full = any(
+                part.get("type") == "image_url"
+                and (part.get("image_url") or {}).get("detail") != "low"
+                for part in content
+            )
+
+            if not has_full:
+                continue
+
+            win = ""
+
+            for part in content:
+                if part.get("type") == "text":
+                    for line in str(part.get("text") or "").splitlines():
+                        if line.startswith("Active window:"):
+                            win = line.split(":", 1)[1].strip()
+
+            kept.append(win)
+
+        return kept
+
+    try:
+        steps = [
+            (1, "Untitled - Notepad"),
+            (2, "Untitled - Notepad"),
+            (3, "Reddit - Google Chrome"),
+            (4, "Reddit - Google Chrome"),
+            (5, "Reddit - Google Chrome"),
+        ]
+
+        from dataclasses import replace
+
+        for idx, win in steps:
+            state = replace(_state(idx, frame=_frame((10, 10, 10), f"f{idx}")), active_window=win)
+            planner.next_action(state)
+
+        assert planner.stream_stats["image_trims"] == 1
+        assert _fullres_windows() == [
+            "Untitled - Notepad",
+            "Reddit - Google Chrome",
+            "Reddit - Google Chrome",
+            "Reddit - Google Chrome",
+        ]
+    finally:
+        planner.reset()
+
+
+def test_compact_prefix_interleaves_segments_with_open_app_images():
+    from cecli.helpers.computer_use.planner.coder import (
+        _COMPACT_SEGMENT_SEP,
+        _compact_prefix_preserving_app_images,
+    )
+
+    def _img_msg(step: int, window: str) -> dict:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"Step: {step}/30\nActive window: {window}"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,img{step}"}},
+            ],
+        }
+
+    messages = [
+        _img_msg(1, "New Tab - Google Chrome"),
+        _img_msg(2, "Reddit - Google Chrome"),
+        _img_msg(3, "Untitled - Notepad"),
+    ]
+    summary = f"opened chrome{_COMPACT_SEGMENT_SEP}switched to notepad{_COMPACT_SEGMENT_SEP}ready to paste"
+    out = _compact_prefix_preserving_app_images(
+        messages,
+        {"google chrome", "notepad"},
+        summary_text=summary,
+    )
+
+    assert len(out) == 5
+    assert "opened chrome" in out[0]["content"][0]["text"]
+    assert out[1]["content"][0]["text"] == "[Preserved window snapshot]"
+    assert "img2" in out[1]["content"][2]["image_url"]["url"]
+    assert "switched to notepad" in out[2]["content"][0]["text"]
+    assert out[3]["content"][0]["text"] == "[Preserved window snapshot]"
+    assert "img3" in out[3]["content"][2]["image_url"]["url"]
+    assert "ready to paste" in out[4]["content"][0]["text"]
 
 
 def test_streaming_preserves_reasoning_content_without_dispatching_it():
@@ -591,6 +725,10 @@ def test_streaming_preserves_reasoning_content_without_dispatching_it():
     try:
         action = planner.next_action(_state(1))
         assert action == {"type": "click", "target": "OK"}
+        assert (
+            planner.last_reasoning
+            == 'Let me think: {"type":"click","target":"WRONG"} then click OK.'
+        )
         planner.finish_stream()
         assistant_messages = [
             m for m in HookHelpers.get_messages(coder, tag="cur") if m.get("role") == "assistant"
@@ -768,6 +906,190 @@ def test_stale_check_fn_cancels_slot_a_when_action_is_stale():
         planner.reset()
 
 
+def test_stale_frame_races_inflight_a_and_b_salvages_a_when_accepted():
+    coder = _FakeCoder()
+    call_index = 0
+
+    async def stream_fn(_messages):
+        nonlocal call_index
+        call_index += 1
+        mine = call_index
+
+        if mine == 1:
+            yield '{"type":"click","target":"First"}'
+            await asyncio.sleep(0.03)
+            yield '{"type":"click","target":"FromInflightA"}'
+            await asyncio.sleep(0.5)
+        else:
+            await asyncio.sleep(0.5)
+            yield '{"type":"done","summary":"from B"}'
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        screen_change_threshold=0.1,
+        stale_check_fn=lambda _png, _action: True,
+    )
+
+    try:
+        a1 = planner.next_action(_state(1, frame=_frame((0, 0, 0), "f1")))
+        a2 = planner.next_action(_state(2, frame=_frame((255, 255, 255), "f2")))
+        assert a1 == {"type": "click", "target": "First"}
+        assert a2 == {"type": "click", "target": "FromInflightA"}
+        assert planner.stream_stats["b_started"] == 1
+        assert planner.stream_stats["b_cancelled"] == 1
+        assert planner.stream_stats["a_salvaged"] == 1
+        assert planner.stream_stats["a_stale_cancelled"] == 0
+    finally:
+        planner.reset()
+
+
+def test_stale_frame_races_inflight_a_and_b_promotes_b_when_a_rejected():
+    coder = _FakeCoder()
+    call_index = 0
+    check_calls = []
+
+    async def stream_fn(_messages):
+        nonlocal call_index
+        call_index += 1
+        mine = call_index
+
+        if mine == 1:
+            yield '{"type":"click","target":"First"}'
+            await asyncio.sleep(0.02)
+            yield '{"type":"click","target":"StaleA"}'
+            await asyncio.sleep(0.5)
+        else:
+            await asyncio.sleep(0.08)
+            yield '{"type":"done","summary":"fresh B"}'
+
+    def stale_check(_png, action):
+        check_calls.append(action)
+        return False
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        screen_change_threshold=0.1,
+        stale_check_fn=stale_check,
+    )
+
+    try:
+        a1 = planner.next_action(_state(1, frame=_frame((0, 0, 0), "f1")))
+        a2 = planner.next_action(_state(2, frame=_frame((255, 255, 255), "f2")))
+        assert a1 == {"type": "click", "target": "First"}
+        assert a2 == {"type": "done", "summary": "fresh B"}
+        assert check_calls == [{"type": "click", "target": "StaleA"}]
+        assert planner.stream_stats["b_started"] == 1
+        assert planner.stream_stats["b_promoted"] == 1
+        assert planner.stream_stats["a_stale_cancelled"] == 1
+        assert planner.stream_stats["a_salvaged"] == 0
+    finally:
+        planner.reset()
+
+
+def test_stale_frame_races_inflight_a_and_b_promotes_b_when_b_emits_first():
+    coder = _FakeCoder()
+    call_index = 0
+
+    async def stream_fn(_messages):
+        nonlocal call_index
+        call_index += 1
+        mine = call_index
+
+        if mine == 1:
+            yield '{"type":"click","target":"First"}'
+            await asyncio.sleep(0.5)
+            yield '{"type":"click","target":"SlowA"}'
+        else:
+            await asyncio.sleep(0.02)
+            yield '{"type":"done","summary":"fast B"}'
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        screen_change_threshold=0.1,
+        stale_check_fn=lambda _png, _action: True,
+    )
+
+    try:
+        a1 = planner.next_action(_state(1, frame=_frame((0, 0, 0), "f1")))
+        a2 = planner.next_action(_state(2, frame=_frame((255, 255, 255), "f2")))
+        assert a1 == {"type": "click", "target": "First"}
+        assert a2 == {"type": "done", "summary": "fast B"}
+        assert planner.stream_stats["b_started"] == 1
+        assert planner.stream_stats["b_promoted"] == 1
+        assert planner.stream_stats["a_stale_cancelled"] == 1
+    finally:
+        planner.reset()
+
+
+def test_open_stream_includes_actions_tool_schema(monkeypatch):
+    from cecli.helpers.computer_use.planner.streaming import ACTIONS_TOOL_SCHEMA
+    from cecli.hooks.helpers import HookHelpers
+
+    captured = []
+
+    def fake_call_stream(_coder, **kwargs):
+        captured.append(kwargs)
+        return iter(())
+
+    monkeypatch.setattr(HookHelpers, "call_stream", fake_call_stream)
+    coder = _FakeCoder()
+    coder.main_model = object()
+
+    planner_on = ComputerCoderPlanner(coder, use_actions_tool=True)
+    planner_on._open_stream([{"role": "user", "content": "hi"}])
+    assert captured[-1]["tools"] == [ACTIONS_TOOL_SCHEMA]
+    assert captured[-1]["tool_choice"] == "auto"
+
+    planner_off = ComputerCoderPlanner(coder, use_actions_tool=False)
+    planner_off._open_stream([{"role": "user", "content": "hi"}])
+    assert "tools" not in captured[-1]
+    assert "tool_choice" not in captured[-1]
+
+
+def test_stream_dispatches_actions_from_tool_call_argument_deltas():
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield (
+            "",
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "actions",
+                                        "arguments": '{"actions":[{"type":"click"',
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+        yield (
+            "",
+            {
+                "choices": [
+                    {"delta": {"tool_calls": [{"function": {"arguments": ',"target":"Save"}]}'}}]}}
+                ]
+            },
+        )
+
+    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn)
+
+    try:
+        action = planner.next_action(_state(1))
+        assert action == {"type": "click", "target": "Save"}
+    finally:
+        planner.reset()
+
+
 def test_prefetch_next_action_starts_prospective_slot_and_hits_without_replanning():
     coder = _FakeCoder()
     call_index = 0
@@ -821,6 +1143,27 @@ def test_open_stream_sets_reasoning_effort_only_for_prospective_calls(monkeypatc
     planner._open_stream([{"role": "user", "content": "hi"}], prospective=True)
     assert "reasoning_effort" not in seen_kwargs[0]
     assert seen_kwargs[1]["reasoning_effort"] == "none"
+
+
+def test_open_stream_delegates_reasoning_kwargs_to_model(monkeypatch):
+    coder = _FakeCoder()
+    coder.main_model.build_reasoning_kwargs = lambda effort: {
+        "extra_body": {"reasoning": {"effort": effort}}
+    }
+    seen_kwargs = []
+
+    def fake_call_stream(_coder, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        return iter([])
+
+    monkeypatch.setattr(
+        "cecli.helpers.computer_use.coder_planner.HookHelpers.call_stream",
+        fake_call_stream,
+    )
+    planner = ComputerCoderPlanner(coder, reasoning_effort="none")
+    planner._open_stream([{"role": "user", "content": "hi"}], prospective=False)
+    assert seen_kwargs[0]["extra_body"] == {"reasoning": {"effort": "none"}}
+    assert "reasoning_effort" not in seen_kwargs[0]
 
 
 def test_prefetch_next_action_caps_consecutive_prospective_hits():
@@ -1105,6 +1448,7 @@ def test_create_goal_loop_forwards_windows_and_focus_window():
     coder = _FakeCoder()
     seen_prompt_texts = []
     planning_events = []
+    action_events = []
     call_index = 0
 
     async def stream_fn(messages):
@@ -1127,6 +1471,8 @@ def test_create_goal_loop_forwards_windows_and_focus_window():
     def observer(event, fields):
         if event == "planning":
             planning_events.append(fields)
+        elif event == "action_selected":
+            action_events.append(fields)
 
     app_client = _FakeAppClient()
     planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.05)
@@ -1148,6 +1494,12 @@ def test_create_goal_loop_forwards_windows_and_focus_window():
         assert "Active window: Untitled - Notepad" in seen_prompt_texts[1]
         assert planning_events[0]["active_window"] == "Reddit - Google Chrome"
         assert planning_events[1]["active_window"] == "Untitled - Notepad"
+        assert action_events[0]["frame_id"] == planning_events[0]["frame_id"]
+        assert action_events[0]["active_window"] == "Reddit - Google Chrome"
+        assert action_events[0]["windows"] == [
+            "Reddit - Google Chrome",
+            "Untitled - Notepad",
+        ]
     finally:
         planner.reset()
 
@@ -1366,7 +1718,9 @@ def test_incremental_json_extractor_flushes_truncated_array_to_recover_complete_
 def test_incremental_json_extractor_unwraps_single_element_action_array():
     extractor = IncrementalJsonExtractor(normalizer=_normalize_action_object)
     text = '[{"type":"scroll","direction":"down","amount":6}]'
-    assert extractor.feed(text) == [{"type": "scroll", "direction": "down", "amount": 6}]
+    assert extractor.feed(text) == [
+        {"type": "move", "then": "scroll", "direction": "down", "amount": 6}
+    ]
 
 
 def test_goal_loop_prefetches_mid_batch_before_trailing_wait():
@@ -1414,11 +1768,7 @@ def test_goal_loop_prefetches_mid_batch_before_trailing_wait():
     )
     result = loop.run(GoalRequest(goal="launch app", success_criteria="done", max_steps=4))
     assert result.status == "completed"
-    # Pre-batch prefetch uses f1 ("batch"); mid-batch prefetch refreshes before trailing "wait".
-    assert prefetch_calls[0] == ("f1", "batch")
-    assert any(
-        action_type == "wait" and frame_id != "f1" for frame_id, action_type in prefetch_calls
-    )
+    assert prefetch_calls == []
 
 
 def test_goal_loop_reuses_settled_wait_frame_without_extra_observe():
@@ -1500,132 +1850,6 @@ def test_observe_with_windows_runs_concurrently_and_reuses_existing_frame():
     assert active2 == "Notepad"
 
 
-def test_lalc_locator_uses_native_crop_for_downscaled_frame():
-    from cecli.helpers.computer_use.goal_loop import _frame_point
-
-    scale = 1280 / 1920
-    frame_img = Image.new("RGB", (1280, 800), (20, 30, 40))
-    frame_buf = io.BytesIO()
-    frame_img.save(frame_buf, format="PNG")
-    frame = ScreenFrame(
-        frame_id="downscaled-1",
-        png=frame_buf.getvalue(),
-        width=1280,
-        height=800,
-        origin_x=0,
-        origin_y=0,
-        scale=scale,
-    )
-
-    crop_boxes = []
-
-    def fake_crop_fn(box):
-        crop_boxes.append(box)
-        left, top, right, bottom = box
-        crop_img = Image.new("RGB", (right - left, bottom - top), (90, 90, 90))
-        crop_buf = io.BytesIO()
-        crop_img.save(crop_buf, format="PNG")
-        return ScreenFrame(
-            frame_id="crop-1",
-            png=crop_buf.getvalue(),
-            width=right - left,
-            height=bottom - top,
-            origin_x=left,
-            origin_y=top,
-            scale=1.0,
-        )
-
-    calls = []
-
-    class _FakeLalc:
-        mode_family = "distribution"
-        config = SimpleNamespace(canvas_margin_px=0)
-
-        async def locate(self, image, _description, auto_probe=True, max_guesses=None):
-            calls.append((image.size, max_guesses))
-
-            if len(calls) == 1:
-                return SimpleNamespace(
-                    x=640.0,
-                    y=400.0,
-                    confidence=0.8,
-                    step1_xy=(640.0, 400.0),
-                    guesses_executed=1,
-                    gate_triggered=False,
-                    gate_reasons=(),
-                    input_tokens=100,
-                    output_tokens=0,
-                    mode_family="distribution",
-                )
-
-            return SimpleNamespace(
-                x=330.0,
-                y=305.0,
-                confidence=0.95,
-                step1_xy=(330.0, 305.0),
-                guesses_executed=1,
-                gate_triggered=False,
-                gate_reasons=(),
-                input_tokens=120,
-                output_tokens=0,
-                mode_family="distribution",
-            )
-
-    locator = LalcLocator(lalc=_FakeLalc(), refine_crop_side=640, crop_fn=fake_crop_fn)
-    located = locator.locate(frame, "Save button")
-
-    assert crop_boxes == [(640, 280, 1280, 920)]
-    assert calls == [((1280, 800), 1), ((640, 640), None)]
-    assert _frame_point(frame, located.x, located.y) == Point(970, 585)
-    assert located.raw["native"] is True
-    assert located.guesses_executed == 2
-    assert located.input_tokens == 220
-
-
-def test_lalc_locator_falls_back_to_coarse_when_native_crop_fails():
-    from cecli.helpers.computer_use.goal_loop import _frame_point
-
-    scale = 1280 / 1920
-    frame_img = Image.new("RGB", (1280, 800), (20, 30, 40))
-    frame_buf = io.BytesIO()
-    frame_img.save(frame_buf, format="PNG")
-    frame = ScreenFrame(
-        frame_id="downscaled-2",
-        png=frame_buf.getvalue(),
-        width=1280,
-        height=800,
-        origin_x=0,
-        origin_y=0,
-        scale=scale,
-    )
-
-    class _FakeLalc:
-        mode_family = "distribution"
-        config = SimpleNamespace(canvas_margin_px=0)
-
-        async def locate(self, _image, _description, auto_probe=True, max_guesses=None):
-            return SimpleNamespace(
-                x=640.0,
-                y=400.0,
-                confidence=0.8,
-                step1_xy=(640.0, 400.0),
-                guesses_executed=1,
-                gate_triggered=False,
-                gate_reasons=(),
-                input_tokens=100,
-                output_tokens=0,
-                mode_family="distribution",
-            )
-
-    def broken_crop(_box):
-        raise RuntimeError("bridge unavailable")
-
-    locator = LalcLocator(lalc=_FakeLalc(), refine_crop_side=640, crop_fn=broken_crop)
-    located = locator.locate(frame, "Save button")
-
-    assert _frame_point(frame, located.x, located.y) == Point(960, 600)
-
-
 def test_normalize_action_object_unwraps_nested_action_dict():
     nested = {
         "action": {
@@ -1668,49 +1892,6 @@ def test_goal_loop_replans_on_unknown_action_type():
     assert result.steps[1].status == "done"
 
 
-def test_goal_loop_inspect_uses_single_coarse_guess_without_refinement():
-    backend = FakeScreenBackend(width=1280, height=800)
-    seen_calls = []
-
-    class _RecordingLalc:
-        mode_family = "distribution"
-        config = SimpleNamespace(canvas_margin_px=0)
-
-        async def locate(self, image, _description, auto_probe=True, max_guesses=None):
-            seen_calls.append((image.size, max_guesses))
-            return SimpleNamespace(
-                x=640.0,
-                y=400.0,
-                confidence=0.8,
-                step1_xy=(640.0, 400.0),
-                guesses_executed=1,
-                gate_triggered=False,
-                gate_reasons=(),
-                input_tokens=100,
-                output_tokens=0,
-                mode_family="distribution",
-            )
-
-    def planner(state):
-        if state.step == 1:
-            return {"type": "inspect", "target": "top comments section"}
-
-        return {"type": "done", "summary": "inspected"}
-
-    crop_calls = []
-    locator = LalcLocator(
-        lalc=_RecordingLalc(),
-        refine_crop_side=640,
-        crop_fn=lambda box: crop_calls.append(box),
-    )
-    loop = GoalLoop(backend=backend, planner=planner, locator=locator)
-    result = loop.run(GoalRequest(goal="inspect", success_criteria="done", max_steps=4))
-
-    assert result.status == "completed"
-    assert seen_calls == [((1280, 800), 1)]
-    assert crop_calls == []
-
-
 def test_goal_loop_skips_prefetch_for_batch_containing_scroll_until():
     prefetch_calls = []
 
@@ -1746,3 +1927,239 @@ def test_goal_loop_skips_prefetch_for_batch_containing_scroll_until():
 
     assert result.status == "completed"
     assert prefetch_calls == []
+
+
+def test_stream_unpacks_batch_without_expect_into_individual_actions():
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield '{"actions":[{"type":"click","target":"OK"},{"type":"key","keys":"{ENTER}"}]}'
+
+    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn)
+
+    try:
+        first = planner.next_action(_state(1))
+        second = planner.next_action(_state(2))
+        assert first == {"type": "click", "target": "OK"}
+        assert second == {"type": "key", "keys": "{ENTER}"}
+    finally:
+        planner.reset()
+
+
+def test_stream_stuck_guard_retires_repeated_action_after_no_progress():
+    coder = _FakeCoder()
+    stream_calls = 0
+
+    async def stream_fn(_messages):
+        nonlocal stream_calls
+        stream_calls += 1
+
+        if stream_calls == 1:
+            yield '{"type":"wait","duration_ms":500}{"type":"wait","duration_ms":500}'
+        else:
+            yield '{"type":"key","keys":"{ENTER}"}'
+
+    planner = ComputerCoderPlanner(coder, stream_fn=stream_fn)
+
+    try:
+        first = planner.next_action(_state(1))
+        assert first == {"type": "wait", "duration_ms": 500}
+
+        from dataclasses import replace as _replace
+
+        stuck_state = _replace(
+            _state(2),
+            last_action={
+                "action": "wait",
+                "status": "ok",
+                "skipped": True,
+                "message": "skipped redundant wait",
+            },
+        )
+        second = planner.next_action(stuck_state)
+        assert second == {"type": "key", "keys": "{ENTER}"}
+        assert stream_calls == 2
+        assert planner.stream_stats["a_stale_cancelled"] == 1
+    finally:
+        planner.reset()
+
+
+def test_start_lookahead_includes_queued_chain_and_cancels_on_diff():
+    coder = _FakeCoder()
+    seen_prompts = []
+
+    async def stream_fn(messages):
+        seen_prompts.append(str(messages[-1]["content"]))
+        yield '{"type":"key","keys":"^s"}'
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        lookahead_after_first_action=True,
+        lookahead_diff_threshold=10.0,
+    )
+
+    try:
+        frame_a = _frame((20, 20, 20), "fa")
+        frame_same = _frame((22, 22, 22), "fs")
+        frame_big = _frame((220, 220, 220), "fb")
+
+        started = planner.start_lookahead(
+            _state(1, frame=frame_a),
+            executing_action={"type": "key", "keys": "^a"},
+            queued_actions=[{"type": "type_text", "text": "hello"}],
+        )
+        assert started is True
+        assert planner.stream_stats["a_prefetched"] == 1
+        assert planner.check_lookahead_frame(frame_same.png) is False
+
+        action = planner.next_action(_state(2, frame=frame_same))
+        assert action == {"type": "key", "keys": "^s"}
+        assert planner.stream_stats["lookahead_hits"] == 1
+        assert "Queued actions about to execute" in seen_prompts[0]
+        assert '"text": "hello"' in seen_prompts[0]
+
+        started_2 = planner.start_lookahead(
+            _state(3, frame=frame_a),
+            executing_action={"type": "click", "target": "Link"},
+            queued_actions=[],
+        )
+        assert started_2 is True
+        assert planner.check_lookahead_frame(frame_big.png) is True
+        assert planner.stream_stats["lookahead_cancelled_diff"] == 1
+        assert planner.stream_stats["a_stale_cancelled"] == 1
+        assert planner.last_lookahead_cancel["trigger"] == "global_diff"
+        assert planner.last_lookahead_cancel["action_type"] == "click"
+    finally:
+        planner.reset()
+
+
+def test_check_lookahead_frame_cancels_on_cursor_roi_change():
+    import io
+
+    from PIL import Image, ImageDraw
+
+    def make_png(rect=None):
+        img = Image.new("RGB", (200, 200), (10, 10, 10))
+        if rect is not None:
+            ImageDraw.Draw(img).rectangle(rect, fill=(250, 250, 250))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    base_png = make_png(None)
+    changed_png = make_png((10, 10, 40, 40))
+
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield '{"type":"wait","duration_ms":200}'
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        lookahead_after_first_action=True,
+        lookahead_diff_threshold=50.0,
+        lookahead_roi_radius_px=30,
+        lookahead_roi_threshold=15.0,
+    )
+
+    try:
+        frame = ScreenFrame(frame_id="f1", width=200, height=200, png=base_png)
+        assert (
+            planner.start_lookahead(
+                _state(1, frame=frame),
+                executing_action={"type": "key", "keys": "a"},
+            )
+            is True
+        )
+        assert (
+            planner.check_lookahead_frame(
+                changed_png,
+                cursor_xy=(180.0, 180.0),
+                frame_size=(200, 200),
+            )
+            is False
+        )
+        assert (
+            planner.check_lookahead_frame(
+                changed_png,
+                cursor_xy=(25.0, 25.0),
+                frame_size=(200, 200),
+            )
+            is True
+        )
+        assert planner.stream_stats["lookahead_cancelled_diff"] == 1
+        assert planner.last_lookahead_cancel["trigger"] == "roi_diff"
+        assert planner.last_lookahead_cancel["action_type"] == "key"
+    finally:
+        planner.reset()
+
+
+def test_start_lookahead_caps_consecutive_hits_and_goal_loop_filters_actions():
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield '{"type":"key","keys":"^s"}'
+
+    planner = ComputerCoderPlanner(
+        coder,
+        stream_fn=stream_fn,
+        lookahead_after_first_action=True,
+    )
+
+    try:
+        planner._consecutive_prospective_hits = 4
+        assert (
+            planner.start_lookahead(
+                _state(1),
+                executing_action={"type": "key", "keys": "a"},
+            )
+            is False
+        )
+    finally:
+        planner.reset()
+
+    calls = []
+
+    class _LookaheadStub:
+        lookahead_after_first_action = True
+
+        def peek_queued_actions(self):
+            return []
+
+        def start_lookahead(self, state, *, executing_action, queued_actions=None):
+            calls.append(executing_action.get("type"))
+            return True
+
+    loop = object.__new__(GoalLoop)
+    loop.planner = _LookaheadStub()
+    from dataclasses import replace as _replace
+
+    base = _replace(_state(1), last_action={"action": "key", "status": "ok"})
+
+    for skipped_type in (
+        "done",
+        "ask",
+        "wait",
+        "launch_app",
+        "focus_window",
+        "scroll",
+        "drag",
+    ):
+        loop._maybe_prefetch(base, skipped_type, {"type": skipped_type})
+
+    unchanged = _replace(
+        _state(2), last_action={"action": "key", "status": "ok", "screen_unchanged": True}
+    )
+    loop._maybe_prefetch(unchanged, "key", {"type": "key", "keys": "a"})
+
+    loop.planner.peek_queued_actions = lambda: [{"type": "focus_window", "window": "Notepad"}]
+    loop._maybe_prefetch(base, "key", {"type": "key", "keys": "^c"})
+    loop.planner.peek_queued_actions = lambda: [{"type": "launch_app", "app": "Notepad"}]
+    loop._maybe_prefetch(base, "key", {"type": "key", "keys": "^c"})
+    loop.planner.peek_queued_actions = lambda: []
+    assert calls == []
+
+    loop._maybe_prefetch(base, "key", {"type": "key", "keys": "a"})
+    assert calls == ["key"]

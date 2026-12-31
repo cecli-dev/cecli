@@ -6,16 +6,11 @@ from cecli.helpers.computer_use.config import (
     resolve_computer_use_settings,
     select_vision_planner_model,
 )
-from cecli.helpers.computer_use.goal_loop import (
-    GoalLoop,
-    LalcLocator,
+from cecli.helpers.computer_use.goal_loop import GoalLoop
+from cecli.helpers.computer_use.grounding.direct_vlm import (
+    DirectVlmLocator,
     LocatedPoint,
-)
-from cecli.helpers.computer_use.grounding.lalc import (
-    LalcConfig,
-    LocateResult,
-    LookAndLookCloser,
-    ProbeResult,
+    parse_norm1000_xy,
 )
 from cecli.helpers.computer_use.grounding.screen import FakeScreenBackend
 from cecli.helpers.computer_use.lease import (
@@ -52,6 +47,7 @@ __all__ = [
     "ComputerUseSettings",
     "ControlBusy",
     "ControlLease",
+    "DirectVlmLocator",
     "FakeScreenBackend",
     "GoalAlreadyRunning",
     "GoalLoop",
@@ -60,17 +56,13 @@ __all__ = [
     "GoalState",
     "GoalStepResult",
     "InMemoryControlLease",
-    "LalcConfig",
-    "LalcLocator",
     "LeaseInfo",
     "LocatedPoint",
-    "LocateResult",
-    "LookAndLookCloser",
     "ManagedGoal",
+    "parse_norm1000_xy",
     "Planner",
     "PlannerCallable",
     "Point",
-    "ProbeResult",
     "ScreenBackend",
     "ScreenFrame",
     "get_goal_manager",

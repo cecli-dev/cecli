@@ -2,6 +2,7 @@ import glob
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import ssl
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from cecli.dump import dump  # noqa: F401
 
@@ -810,6 +812,107 @@ class IncrementalJsonExtractor:
 
         return emitted
 
+    def peek_partial_type_text(self) -> Optional[tuple[str, bool]]:
+        """Extract decoded partial ``type_text`` text from the unclosed buffer, if present."""
+
+        return extract_partial_type_text(self._buffer)
+
+    def peek_closed_target(self) -> Optional[str]:
+        """Return a closed ``target`` string for an in-flight grounded action."""
+
+        return extract_closed_target_description(self._buffer)
+
+
+_SIMPLE_JSON_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_TYPE_TEXT_ACTION_RE = re.compile(r'"type"\s*:\s*"(?:type_text|type)"')
+_TYPE_TEXT_FIELD_RE = re.compile(r'"(?:text|value)"\s*:\s*"')
+_GROUNDED_ACTION_RE = re.compile(
+    r'"type"\s*:\s*"(?:move|hover|click|drag|scroll|(?:left|right|middle|double|triple)(?:[\s_-]*click)?)"'
+)
+_TARGET_FIELD_RE = re.compile(r'"target"\s*:\s*"')
+_SHORTHAND_GROUNDED_RE = re.compile(r'"(?:move|hover|click|double|triple|right|middle)"\s*:\s*"')
+
+
+def extract_partial_type_text(buffer: str) -> Optional[tuple[str, bool]]:
+    """Decode an in-flight JSON ``type_text`` string prefix from ``buffer``.
+
+    Returns ``(decoded_text, is_complete)`` once the ``text``/``value`` string
+    has opened, pausing cleanly before any incomplete escape sequence (such as
+    a trailing backslash or truncated ``\\uXXXX``). Returns ``None`` if the
+    buffer does not contain an active ``type_text`` action object.
+    """
+
+    if not buffer:
+        return None
+
+    obj_start = buffer.find("{")
+
+    if obj_start < 0:
+        return None
+
+    snippet = buffer[obj_start:]
+
+    if not _TYPE_TEXT_ACTION_RE.search(snippet):
+        return None
+
+    match = _TYPE_TEXT_FIELD_RE.search(snippet)
+
+    if match is None:
+        return None
+
+    raw = snippet[match.end() :]
+    out: list[str] = []
+    idx = 0
+    length = len(raw)
+
+    while idx < length:
+        ch = raw[idx]
+
+        if ch == '"':
+            return "".join(out), True
+
+        if ch == "\\":
+            if idx + 1 >= length:
+                break
+
+            esc = raw[idx + 1]
+
+            if esc in _SIMPLE_JSON_ESCAPES:
+                out.append(_SIMPLE_JSON_ESCAPES[esc])
+                idx += 2
+                continue
+
+            if esc == "u":
+                if idx + 6 > length:
+                    break
+
+                hex_digits = raw[idx + 2 : idx + 6]
+
+                try:
+                    codepoint = int(hex_digits, 16)
+                except ValueError:
+                    break
+
+                out.append(chr(codepoint))
+                idx += 6
+                continue
+
+            break
+
+        out.append(ch)
+        idx += 1
+
+    return "".join(out), False
+
 
 def _find_json_object_end(text: str) -> int:
     """Return index of the matching closing brace for ``text[0] == '{'``, or -1."""
@@ -881,3 +984,128 @@ def tool_call_to_dict(tool_call):
     if isinstance(tool_call, dict):
         return tool_call
     return {}
+
+
+def extract_closed_target_description(buffer: str) -> Optional[str]:
+    """Return a decoded, closed ``target`` value for an in-flight grounded action."""
+
+    if not buffer:
+        return None
+
+    search_scope = buffer
+    actions_match = re.search(r'"actions"\s*:\s*\[', buffer)
+    array_start = None
+
+    if actions_match:
+        array_start = actions_match.end()
+    else:
+        stripped_idx = len(buffer) - len(buffer.lstrip())
+        arr_pos = buffer.find("[", stripped_idx)
+        obj_pos = buffer.find("{", stripped_idx)
+
+        if arr_pos >= 0 and (obj_pos < 0 or arr_pos < obj_pos):
+            array_start = arr_pos + 1
+
+    if array_start is not None:
+        after_bracket = buffer[array_start:]
+        first_obj = after_bracket.find("{")
+
+        if first_obj < 0:
+            return None
+
+        candidate = after_bracket[first_obj:]
+        brace_depth = 0
+        in_str = False
+        escaped = False
+        first_end = None
+
+        for idx, ch in enumerate(candidate):
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+
+                if brace_depth == 0:
+                    first_end = idx + 1
+                    break
+
+        search_scope = candidate[:first_end] if first_end is not None else candidate
+
+    action_match = _GROUNDED_ACTION_RE.search(search_scope)
+
+    if action_match:
+        field_match = _TARGET_FIELD_RE.search(search_scope, pos=action_match.end())
+
+        if not field_match:
+            return None
+
+        decoded, is_complete = _decode_json_string_prefix(search_scope[field_match.end() :])
+    else:
+        shorthand_match = _SHORTHAND_GROUNDED_RE.search(search_scope)
+
+        if not shorthand_match:
+            return None
+
+        decoded, is_complete = _decode_json_string_prefix(search_scope[shorthand_match.end() :])
+
+    if not is_complete:
+        return None
+
+    cleaned = decoded.strip()
+    return cleaned or None
+
+
+def _decode_json_string_prefix(raw: str) -> tuple[str, bool]:
+    out: list[str] = []
+    idx = 0
+    length = len(raw)
+
+    while idx < length:
+        ch = raw[idx]
+
+        if ch == '"':
+            return "".join(out), True
+
+        if ch == "\\":
+            if idx + 1 >= length:
+                break
+
+            esc = raw[idx + 1]
+
+            if esc in _SIMPLE_JSON_ESCAPES:
+                out.append(_SIMPLE_JSON_ESCAPES[esc])
+                idx += 2
+                continue
+
+            if esc == "u":
+                if idx + 6 > length:
+                    break
+
+                hex_digits = raw[idx + 2 : idx + 6]
+
+                try:
+                    codepoint = int(hex_digits, 16)
+                except ValueError:
+                    break
+
+                out.append(chr(codepoint))
+                idx += 6
+                continue
+
+            out.append(esc)
+            idx += 2
+            continue
+
+        out.append(ch)
+        idx += 1
+
+    return "".join(out), False

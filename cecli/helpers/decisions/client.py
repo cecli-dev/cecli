@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import weakref
 from typing import Any, Dict, Mapping, Optional
 
 from cecli.helpers.decisions.config import DecisionsConfig, get_config
@@ -49,6 +50,9 @@ class DecisionsClient:
 
     def __init__(self, config: Optional[DecisionsConfig] = None) -> None:
         self.config = config or get_config()
+        self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Any] = (
+            weakref.WeakKeyDictionary()
+        )
 
     def questions_for(
         self,
@@ -83,7 +87,6 @@ class DecisionsClient:
         return await self._post(dict(payload))
 
     async def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        from cecli.http import httpx
 
         headers = self.config.build_headers(payload)
         url = self.config.endpoint_url
@@ -95,8 +98,8 @@ class DecisionsClient:
                 await asyncio.sleep(_backoff_delay(attempt - 1))
 
             try:
-                async with httpx.AsyncClient(timeout=self.config.timeout) as client:
-                    response = await client.post(url, json=payload, headers=headers)
+                client = self._get_client()
+                response = await client.post(url, json=payload, headers=headers)
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
                 last_status = None
@@ -117,6 +120,32 @@ class DecisionsClient:
             f"{last_error}",
             status_code=last_status,
         )
+
+    async def aclose(self) -> None:
+        """Close the cached HTTP client for the current running event loop."""
+
+        loop = asyncio.get_running_loop()
+        client = self._clients.pop(loop, None)
+
+        if client is not None and not getattr(client, "is_closed", False):
+            await client.aclose()
+
+    def _get_client(self) -> Any:
+        from cecli.http import httpx
+
+        loop = asyncio.get_running_loop()
+        client = self._clients.get(loop)
+
+        if client is None or getattr(client, "is_closed", False):
+            limits = httpx.Limits(
+                max_connections=16,
+                max_keepalive_connections=8,
+                keepalive_expiry=60.0,
+            )
+            client = httpx.AsyncClient(timeout=self.config.timeout, limits=limits)
+            self._clients[loop] = client
+
+        return client
 
 
 def _decode_body(response: Any) -> Dict[str, Any]:

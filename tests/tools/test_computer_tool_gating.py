@@ -259,3 +259,39 @@ async def test_computer_tool_dispatch_forwards_structured_goal_fields(monkeypatc
         assert manager.status()["active"]["usage"]["total_tokens"] == 7
     finally:
         manager.close()
+
+
+@pytest.mark.asyncio
+async def test_computer_tool_steer_queues_message_to_active_goal(monkeypatch):
+    started = threading.Event()
+    coder = _coder(computer_use=True)
+    settings = _settings()
+    manager = ComputerGoalManager(
+        coder,
+        settings,
+        loop_factory=lambda record, observer: BlockingLoop(started),
+    )
+    coder._computer_goal_manager = manager
+    monkeypatch.setattr(computer_tool, "resolve_computer_use_settings", lambda _coder: settings)
+
+    try:
+        await computer_tool.Tool.execute(coder, goal="open calculator")
+        assert started.wait(1.0)
+
+        response = await computer_tool.Tool.execute(
+            coder, action="steer", goal="skip the calculator, open notepad"
+        )
+        payload = json.loads(str(response))
+
+        assert not payload["errors"]
+        result = json.loads(payload["result"][0]["content"])
+        assert result["steered"] is True
+        assert result["message"] == "skip the calculator, open notepad"
+        assert result["active"]["steering"] == ["skip the calculator, open notepad"]
+
+        missing = await computer_tool.Tool.execute(coder, action="steer")
+        missing_payload = json.loads(str(missing))
+        assert missing_payload["errors"]
+        assert "requires a non-empty goal" in missing_payload["errors"][0]
+    finally:
+        manager.close()

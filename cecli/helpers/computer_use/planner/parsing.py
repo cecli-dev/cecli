@@ -16,8 +16,35 @@ _ACTION_ALIASES = {
     "hover": "move",
     "sleep": "wait",
     "finish": "done",
+    "launch": "launch_app",
+    "focus": "focus_window",
+    "text": "type_text",
+    "press_key": "key",
+    "get_screenshot": "inspect",
+    "screenshot": "inspect",
     "complete": "done",
     "yield": "done",
+    "compact": "clear",
+    "clear_history": "clear",
+}
+_MOVE_THEN_ALIASES = {
+    "double": "double_click",
+    "double_click": "double_click",
+    "dbl_click": "double_click",
+    "dblclick": "double_click",
+    "triple": "triple_click",
+    "triple_click": "triple_click",
+    "right": "right_click",
+    "right_click": "right_click",
+    "context_click": "right_click",
+    "middle": "middle_click",
+    "middle_click": "middle_click",
+    "left": "click",
+    "left_click": "click",
+    "leftclick": "click",
+    "single_click": "click",
+    "none": "none",
+    "hover": "none",
 }
 
 
@@ -124,6 +151,14 @@ def parse_planner_action(content: Any) -> Dict[str, Any]:
     candidate = _extract_json_object(text)
     action = json.loads(candidate)
 
+    if isinstance(action, list) and action:
+        normalized_batch = [_normalize_single_action(item) for item in action[:5]]
+        return (
+            normalized_batch[0]
+            if len(normalized_batch) == 1
+            else {"type": "batch", "actions": normalized_batch}
+        )
+
     if not isinstance(action, dict):
         raise ValueError(f"Planner action must be a JSON object: {action!r}")
 
@@ -151,10 +186,31 @@ def _normalize_single_action(action: Any) -> Dict[str, Any]:
         return _normalize_single_action(dict(raw_type))
 
     if raw_type is None:
-        raise ValueError(f"Planner action is missing a type: {action!r}")
+        expanded = _expand_shorthand_action(action)
 
-    action_type = str(raw_type).strip().lower()
-    action_type = _ACTION_ALIASES.get(action_type, action_type)
+        if expanded is None:
+            raise ValueError(f"Planner action is missing a type: {action!r}")
+
+        action = expanded
+        raw_type = action.get("type")
+
+    action_type = _normalize_token(raw_type)
+
+    if (
+        len(action) == 1
+        and "type" in action
+        and isinstance(raw_type, str)
+        and any(ch.isspace() for ch in raw_type)
+        and action_type not in _ACTION_ALIASES
+        and action_type not in _MOVE_THEN_ALIASES
+    ):
+        return {"type": "type_text", "text": raw_type}
+    inferred_then = _MOVE_THEN_ALIASES.get(action_type)
+
+    if inferred_then is not None and action_type != "hover":
+        action_type = "move"
+    else:
+        action_type = _ACTION_ALIASES.get(action_type, action_type)
 
     if action_type == "done":
         summary = (
@@ -166,7 +222,48 @@ def _normalize_single_action(action: Any) -> Dict[str, Any]:
         return {"type": "done", "summary": str(summary)}
 
     normalized = dict(action)
+    if action_type == "scroll":
+        action_type = "move"
+        normalized.setdefault("then", "scroll")
+
     normalized["type"] = action_type
+
+    for coord_key in ("xy", "pos"):
+        coords = normalized.pop(coord_key, None)
+
+        if isinstance(coords, (list, tuple)) and len(coords) == 2:
+            normalized.setdefault("x", coords[0])
+            normalized.setdefault("y", coords[1])
+
+    end_spec = normalized.get("end")
+
+    if isinstance(end_spec, Mapping):
+        end_copy = dict(end_spec)
+
+        for coord_key in ("xy", "pos"):
+            end_coords = end_copy.pop(coord_key, None)
+
+            if isinstance(end_coords, (list, tuple)) and len(end_coords) == 2:
+                end_copy.setdefault("x", end_coords[0])
+                end_copy.setdefault("y", end_coords[1])
+
+        normalized["end"] = end_copy
+
+    if action_type == "move":
+        raw_then = normalized.get("then")
+
+        if raw_then is not None:
+            then_key = _normalize_token(raw_then)
+            if then_key == "drag":
+                normalized["type"] = "drag"
+                normalized.pop("then", None)
+
+                if "start" not in normalized and "target" in normalized:
+                    normalized["start"] = normalized.pop("target")
+            else:
+                normalized["then"] = _MOVE_THEN_ALIASES.get(then_key, then_key)
+        elif inferred_then is not None and inferred_then != "none":
+            normalized["then"] = inferred_then
 
     return normalized
 
@@ -215,7 +312,11 @@ def _normalize_action_object(obj: Any) -> Optional[Dict[str, Any]]:
 
         return batch
 
-    if obj.get("type") is None and obj.get("action") is None:
+    if (
+        obj.get("type") is None
+        and obj.get("action") is None
+        and _expand_shorthand_action(obj) is None
+    ):
         return None
 
     try:
@@ -225,15 +326,19 @@ def _normalize_action_object(obj: Any) -> Optional[Dict[str, Any]]:
 
 
 def _extract_json_object(text: str) -> str:
-    code_fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE)
+    code_fence = re.search(r"```(?:json)?\s*([\[{].*?[\]}])\s*```", text, re.DOTALL | re.IGNORECASE)
 
     if code_fence:
         return code_fence.group(1)
 
-    start = text.find("{")
+    obj_start = text.find("{")
+    arr_start = text.find("[")
+    candidates = [pos for pos in (obj_start, arr_start) if pos >= 0]
 
-    if start < 0:
+    if not candidates:
         raise ValueError(f"Planner response did not contain a JSON object: {text[:200]!r}")
+
+    start = min(candidates)
 
     decoder = json.JSONDecoder()
     try:
@@ -261,3 +366,176 @@ normalize_single_action = _normalize_single_action
 normalize_action_object = _normalize_action_object
 extract_json_object = _extract_json_object
 compact_json = _compact_json
+
+
+def _normalize_token(value: Any) -> str:
+    return re.sub(r"[\s\-]+", "_", str(value or "").strip().lower())
+
+
+_SHORTHAND_MOVE_THEN = {
+    "click": "click",
+    "double": "double_click",
+    "triple": "triple_click",
+    "right": "right_click",
+    "middle": "middle_click",
+    "hover": "none",
+}
+
+
+def _expand_shorthand_action(action: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Expand compact single-verb JSON objects into canonical action dicts."""
+
+    for key, then_val in _SHORTHAND_MOVE_THEN.items():
+        if key in action:
+            expanded = dict(action)
+            target = expanded.pop(key)
+            expanded["type"] = "move"
+
+            if isinstance(target, Mapping):
+                for key_name, value in target.items():
+                    expanded.setdefault(key_name, value)
+            elif isinstance(target, (list, tuple)) and len(target) == 2:
+                expanded.setdefault("x", target[0])
+                expanded.setdefault("y", target[1])
+            elif target is not None and str(target).strip():
+                expanded.setdefault("target", target)
+            expanded.setdefault("then", then_val)
+            return expanded
+
+    if "select" in action:
+        expanded = dict(action)
+        sel_value = expanded.pop("select")
+        expanded["type"] = "select"
+
+        if isinstance(sel_value, Mapping):
+            for key_name, value in sel_value.items():
+                expanded.setdefault(key_name, value)
+        elif isinstance(sel_value, (list, tuple)) and len(sel_value) == 4:
+            expanded.setdefault("box", list(sel_value))
+        elif sel_value is not None and str(sel_value).strip():
+            expanded.setdefault("target", sel_value)
+
+        return expanded
+
+    if "move" in action:
+        expanded = dict(action)
+        target = expanded.pop("move")
+        expanded["type"] = "move"
+
+        if isinstance(target, Mapping):
+            for key_name, value in target.items():
+                expanded.setdefault(key_name, value)
+        elif isinstance(target, (list, tuple)) and len(target) == 2:
+            expanded.setdefault("x", target[0])
+            expanded.setdefault("y", target[1])
+        elif target is not None and str(target).strip():
+            expanded.setdefault("target", target)
+
+        return expanded
+
+    if "key" in action:
+        expanded = dict(action)
+        keys = expanded.pop("key")
+        expanded["type"] = "key"
+        expanded["keys"] = keys
+        return expanded
+
+    if "text" in action:
+        expanded = dict(action)
+        text_val = expanded.pop("text")
+        expanded["type"] = "type_text"
+        expanded["text"] = text_val
+        return expanded
+
+    if "wait" in action:
+        expanded = dict(action)
+        duration = expanded.pop("wait")
+        expanded["type"] = "wait"
+        expanded["duration_ms"] = duration
+        return expanded
+
+    if "focus" in action:
+        expanded = dict(action)
+        window = expanded.pop("focus")
+        expanded["type"] = "focus_window"
+        expanded["window"] = window
+        return expanded
+
+    if "launch" in action:
+        expanded = dict(action)
+        app = expanded.pop("launch")
+        expanded["type"] = "launch_app"
+        expanded["app"] = app
+        return expanded
+
+    if "scroll" in action:
+        expanded = dict(action)
+        scroll_val = expanded.pop("scroll")
+        expanded["type"] = "move"
+        expanded.setdefault("then", "scroll")
+
+        if isinstance(scroll_val, Mapping):
+            for k, v in scroll_val.items():
+                expanded.setdefault(k, v)
+        elif isinstance(scroll_val, (int, float)) and not isinstance(scroll_val, bool):
+            expanded.setdefault("amount", scroll_val)
+        elif isinstance(scroll_val, (list, tuple)) and len(scroll_val) >= 2:
+            if not (scroll_val[0] == 0 and scroll_val[1] == 0):
+                expanded.setdefault("x", scroll_val[0])
+                expanded.setdefault("y", scroll_val[1])
+
+            if len(scroll_val) >= 3 and isinstance(scroll_val[2], str) and scroll_val[2].strip():
+                expanded.setdefault("direction", scroll_val[2])
+
+            if (
+                len(scroll_val) >= 4
+                and isinstance(scroll_val[3], (int, float))
+                and not isinstance(scroll_val[3], bool)
+            ):
+                expanded.setdefault("amount", scroll_val[3])
+        elif isinstance(scroll_val, str) and scroll_val.strip():
+            expanded.setdefault("direction", scroll_val)
+
+        return expanded
+
+    if "then" in action:
+        expanded = dict(action)
+        expanded["type"] = "move"
+        return expanded
+
+    if "drag" in action:
+        expanded = dict(action)
+        spec = expanded.pop("drag")
+        expanded["type"] = "drag"
+
+        if isinstance(spec, (list, tuple)) and len(spec) >= 2:
+            expanded.setdefault("start", spec[0])
+            expanded.setdefault("end", spec[1])
+        elif isinstance(spec, Mapping):
+            for k, v in spec.items():
+                expanded.setdefault(k, v)
+
+        return expanded
+
+    if "note" in action:
+        expanded = dict(action)
+        text_val = expanded.pop("note")
+        expanded["type"] = "note"
+        expanded["text"] = text_val
+        return expanded
+
+    if "msg" in action or "message" in action:
+        expanded = dict(action)
+        text_val = expanded.pop("msg", expanded.pop("message", ""))
+        expanded["type"] = "message"
+        expanded["text"] = text_val
+        return expanded
+
+    if "done" in action:
+        expanded = dict(action)
+        summary = expanded.pop("done")
+        expanded["type"] = "done"
+        expanded["summary"] = summary
+        return expanded
+
+    return None

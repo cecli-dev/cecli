@@ -108,6 +108,16 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Optional direct JPEG capture hook that skips intermediate RGBA/PNG copies.
+    fn screenshot_jpeg(
+        &self,
+        _request: &ScreenshotRequest,
+        _max_side: Option<u32>,
+        _quality: u8,
+    ) -> Option<Result<Vec<u8>, ErrorInfo>> {
+        None
+    }
+
     /// Coordinate metadata for a full-screen capture.
     fn screenshot_metadata(
         &self,

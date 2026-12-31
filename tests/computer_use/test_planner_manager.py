@@ -131,6 +131,29 @@ def test_parse_computer_use_config_accepts_nested_settings_and_decisions():
     assert parsed["decisions"]["api"] == "gemini"
 
 
+def test_parse_computer_use_config_preserves_settings_after_bool_normalization():
+    raw = {
+        "computer_use": {
+            "enabled": True,
+            "model": "vllm/gemma-4-e4b-it",
+            "max_steps": 12,
+            "debug": True,
+        }
+    }
+    first = parse_computer_use_config(raw)
+    normalized = {
+        "computer_use": first["enabled"],
+        "computer_use_settings": first["settings"],
+        "computer_use_decisions": first["decisions"],
+    }
+
+    second = parse_computer_use_config(normalized)
+    assert second["enabled"] is True
+    assert second["model"] == "vllm/gemma-4-e4b-it"
+    assert second["max_steps"] == 12
+    assert second["debug"] is True
+
+
 def test_resolve_computer_use_settings_with_override_checks_vision(monkeypatch):
     main = FakeModel("main", True)
     coder = type(
@@ -378,7 +401,8 @@ def test_parse_planner_response_extracts_unified_computer_actions_tool():
         ]
     }
     assert parse_planner_response(None, unified_single) == {
-        "type": "scroll",
+        "type": "move",
+        "then": "scroll",
         "direction": "down",
         "amount": 5,
         "until": "comments",
@@ -428,8 +452,11 @@ def test_resolve_computer_use_settings_defaults_to_model_reasoning_and_allows_ov
     )()
     default_settings = resolve_computer_use_settings(default_coder)
     assert default_settings.planner_model is not main
-    assert default_settings.reasoning_effort is None
-    assert default_settings.planner_model.extra_params["extra_body"] == {"reasoning_effort": "high"}
+    assert default_settings.reasoning_effort == "none"
+    assert default_settings.planner_model.use_temperature is False
+    assert default_settings.planner_model.extra_params["extra_body"] == {
+        "thinking": {"type": "disabled"}
+    }
     assert main.extra_params == {"extra_body": {"reasoning_effort": "high"}}
 
     override_coder = type(
@@ -537,3 +564,79 @@ def test_create_app_client_falls_back_when_windows_bridge_unreachable(monkeypatc
     assert result.bridge is None
     assert len(created) == 2
     assert created[0].closed is True
+
+
+def test_goal_manager_steers_active_goal_and_asks_primary(monkeypatch):
+    from types import SimpleNamespace
+
+    from cecli.helpers.agents.service import AgentService
+    from cecli.helpers.computer_use.manager import ManagedGoal
+    from cecli.helpers.computer_use.types import GoalRequest
+
+    started = threading.Event()
+    manager = ComputerGoalManager(
+        coder=SimpleNamespace(uuid="primary-uuid"),
+        settings=_settings(),
+        loop_factory=lambda record, observer: BlockingLoop(started, observer),
+    )
+    captured = {}
+
+    class FakeService:
+        def wake_primary(self, coder, message):
+            captured["coder"] = coder
+            captured["message"] = message
+            return "started"
+
+    monkeypatch.setattr(AgentService, "get_instance", classmethod(lambda cls, coder: FakeService()))
+
+    try:
+        dispatched = manager.start_goal("open the app")
+        assert started.wait(1.0)
+
+        steered = manager.steer("use the keyboard shortcut")
+        assert steered["steered"] is True
+        assert steered["active"]["steering"] == ["use the keyboard shortcut"]
+
+        record = ManagedGoal(
+            goal_id=dispatched["dispatched"]["goal_id"],
+            request=GoalRequest(goal="open the app", success_criteria=""),
+        )
+        assert manager._ask_primary(record, "Which window?") == "started"
+        assert captured["coder"] is manager.coder
+        assert "Which window?" in captured["message"]
+        assert "action='steer'" in captured["message"]
+    finally:
+        manager.close()
+
+
+def test_resolve_computer_use_settings_enables_debug_logging_and_transcripts():
+    from types import SimpleNamespace
+
+    def resolve(settings, *, cli_debug=False):
+        coder = type(
+            "Coder",
+            (),
+            {
+                "agent_config": {"computer_use": {"enabled": True, **settings}},
+                "main_model": FakeModel("main", True),
+                "args": SimpleNamespace(debug=cli_debug),
+            },
+        )()
+
+        return resolve_computer_use_settings(coder)
+
+    default = resolve({})
+    assert default.debug is False
+    assert default.save_transcript is False
+
+    transcript_only = resolve({"debug_transcript": True})
+    assert transcript_only.debug is False
+    assert transcript_only.save_transcript is True
+
+    debug_settings = resolve({"debug": True})
+    assert debug_settings.debug is True
+    assert debug_settings.save_transcript is True
+
+    cli_debug = resolve({}, cli_debug=True)
+    assert cli_debug.debug is True
+    assert cli_debug.save_transcript is True

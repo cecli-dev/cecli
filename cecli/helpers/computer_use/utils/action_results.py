@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Mapping, Optional
 
-from cecli.helpers.computer_use.grounding.locator import LocatedPoint
+from cecli.helpers.computer_use.grounding.direct_vlm import LocatedPoint
 from cecli.helpers.computer_use.types import (
     BackendResult,
     GoalStepResult,
@@ -15,10 +15,11 @@ from cecli.helpers.computer_use.types import (
 
 _SCRATCH_TEXT_LIMIT = 160
 _COPY_SHORTCUTS = frozenset({"^c", "^x", "~c", "~x"})
+_CLICK_LIKE_THEN = frozenset({"click", "double_click", "triple_click", "right_click", "select"})
 
 
 def _needs_fresh_subframe(sub_type: str, sub_action: Mapping[str, Any]) -> bool:
-    if sub_type in {"type_text", "click"}:
+    if sub_type in {"type_text", "click", "key"}:
         return True
 
     if sub_type not in {"click", "move", "drag", "scroll"}:
@@ -48,6 +49,18 @@ def _batch_change_exempt(
 ) -> bool:
     if prev_sub_type in {None, "wait", "click"}:
         return True
+
+    if prev_sub_type == "move":
+        prev_then = (
+            str((prev_sub_action or {}).get("then") or "")
+            .strip()
+            .lower()
+            .replace("-", "_")
+            .replace(" ", "_")
+        )
+
+        if prev_then in _CLICK_LIKE_THEN:
+            return True
 
     if prev_sub_type == "key":
         return _is_launch_or_nav_key(prev_sub_action or {})
@@ -112,6 +125,8 @@ def _action_type(action: Mapping[str, Any]) -> Optional[str]:
         "click_target": "click",
         "click_point": "click",
         "hover": "move",
+        "compact": "clear",
+        "clear_history": "clear",
     }.get(action_type, action_type)
 
 
@@ -175,10 +190,29 @@ def _step_from_result(
 def _should_skip_prefetch(action_type: str, action: Mapping[str, Any]) -> bool:
     """Return True when the outcome of ``action`` is too indeterminate to prefetch."""
 
-    if action_type in ("done", "ask_user", "plan", "wait", "inspect", "focus_window"):
+    if action_type in (
+        "done",
+        "ask",
+        "message",
+        "note",
+        "clear",
+        "plan",
+        "wait",
+        "inspect",
+        "focus_window",
+        "click",
+        "launch_app",
+    ):
         return True
 
-    if action_type == "scroll" and bool(action.get("until")):
+    if (
+        action_type == "scroll"
+        or (
+            action_type == "move"
+            and str(action.get("then") or "").strip().lower().replace("-", "_").replace(" ", "_")
+            == "scroll"
+        )
+    ) and bool(action.get("until")):
         return True
 
     if action_type == "batch":
@@ -300,11 +334,23 @@ def _append_clipboard_feedback(
     if not callable(reader):
         return previous_clipboard
 
-    sleep(0.08)
+    text: Optional[str] = None
+    saw_error = False
 
-    try:
-        text = reader()
-    except Exception:
+    for delay in (0.015, 0.025, 0.04):
+        sleep(delay)
+
+        try:
+            text = reader()
+        except Exception:
+            saw_error = True
+            text = None
+            break
+
+        if text and (previous_clipboard is None or text != previous_clipboard):
+            break
+
+    if saw_error:
         _append_step_message(step_result, "clipboard: unavailable")
         return previous_clipboard
 
@@ -316,7 +362,7 @@ def _append_clipboard_feedback(
         _append_step_message(step_result, "clipboard: EMPTY (nothing copied)")
         return ""
 
-    preview = _text_preview(text.strip(), limit=60)
+    preview = _clipboard_head_tail_preview(text.strip(), edge=80)
 
     if previous_clipboard is not None and text == previous_clipboard:
         _append_step_message(
@@ -652,3 +698,16 @@ def _is_non_json_planner_error(exc: BaseException) -> bool:
         or "not valid json" in text
         or "empty response" in text
     )
+
+
+def _clipboard_head_tail_preview(text: str, edge: int = 80) -> str:
+    """Return a single-line preview showing the first and last ``edge`` chars."""
+
+    escaped = (
+        text.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    )
+
+    if len(escaped) <= edge * 2:
+        return escaped
+
+    return f"{escaped[:edge]} ... {escaped[-edge:]}"

@@ -2451,6 +2451,25 @@ class TUI(App):
                     text = str(result)
 
                     if text.strip():
+                        from cecli.helpers.computer_use.voice_router import (
+                            maybe_route_voice_to_computer,
+                        )
+
+                        primary_coder = (
+                            getattr(getattr(self, "worker", None), "coder", None) or coder
+                        )
+                        routed = await maybe_route_voice_to_computer(primary_coder, text)
+
+                        if routed is not None:
+                            mode = routed.get("mode") or "dispatch"
+                            goal_id = routed.get("goal_id") or ""
+                            self.set_voice_hint(f"computer {mode} {goal_id}".strip())
+
+                            if not self._voice_stopping and not getattr(self, "_quitting", False):
+                                continue
+
+                            break
+
                         interrupt_fn = getattr(self, "_interrupt_active_generation_for_voice", None)
 
                         if callable(interrupt_fn):

@@ -150,15 +150,32 @@ pub(super) fn paste_text_via_clipboard(text: &str) -> Result<bool, ErrorInfo> {
         base: parse::KeyBase::Character('v'),
     };
     let mut events = Vec::new();
-    input::push_step(&mut events, &paste_step)?;
-    input::send_global(&events)?;
-    sleep(PASTE_SETTLE_DELAY);
+    let send_result = (|| -> Result<(), ErrorInfo> {
+        input::push_step(&mut events, &paste_step)?;
+        input::send_global(&events)?;
+        Ok(())
+    })();
 
-    if let Some(saved) = previous {
-        if let Some(_guard) = open_clipboard_with_retry() {
-            let _ = write_clipboard_unicode(&saved);
-        }
+    if send_result.is_ok() {
+        sleep(PASTE_SETTLE_DELAY);
     }
 
+    restore_clipboard(previous);
+    send_result?;
+
     Ok(true)
+}
+
+fn restore_clipboard(previous: Option<Vec<u16>>) {
+    let Some(_guard) = open_clipboard_with_retry() else {
+        return;
+    };
+
+    if let Some(saved) = previous {
+        let _ = write_clipboard_unicode(&saved);
+    } else {
+        unsafe {
+            let _ = EmptyClipboard();
+        }
+    }
 }

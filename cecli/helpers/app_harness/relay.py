@@ -316,6 +316,12 @@ class WindowsBridgeRelay:
                     "timeout", f"the Windows relay timed out on {method} {path}"
                 ) from None
 
+            if event == "frame":
+                if value.get("id") != wanted_id:
+                    continue
+
+                return value
+
             if event == "line":
                 response = _decode_line(value, method, path)
 
@@ -389,10 +395,37 @@ def _read_stream(stream: Any, responses: queue.Queue[tuple[str, Any]]) -> None:
             if not line:
                 break
 
-            if isinstance(line, bytes):
-                line = line.decode("utf-8", errors="replace")
+            raw_line = line if isinstance(line, bytes) else line.encode("utf-8", errors="replace")
 
-            responses.put(("line", line))
+            if b'"body_len":' in raw_line:
+                try:
+                    header = json.loads(raw_line.decode("utf-8"))
+                    body_len = int(header.get("body_len") or 0) if isinstance(header, dict) else 0
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
+                    header = None
+                    body_len = 0
+
+                if isinstance(header, dict) and body_len > 0:
+                    chunks: list[bytes] = []
+                    remaining = body_len
+
+                    while remaining > 0:
+                        chunk = stream.read(remaining)
+
+                        if not chunk:
+                            responses.put(
+                                ("error", RuntimeError("truncated binary relay response"))
+                            )
+                            return
+
+                        chunks.append(chunk)
+                        remaining -= len(chunk)
+
+                    header["_raw_body"] = b"".join(chunks)
+                    responses.put(("frame", header))
+                    continue
+
+            responses.put(("line", raw_line.decode("utf-8", errors="replace")))
     finally:
         responses.put(("eof", None))
 
@@ -420,7 +453,8 @@ def _parse_response(response: dict[str, Any], method: str, path: str) -> RelayRe
 
     if response.get("ok"):
         status = _as_int(response.get("status"), default=200)
-        body = _decode_body(response)
+        raw_body = response.get("_raw_body")
+        body = raw_body if isinstance(raw_body, (bytes, bytearray)) else _decode_body(response)
         reason = str(response.get("reason") or "")
 
         if status >= 400:

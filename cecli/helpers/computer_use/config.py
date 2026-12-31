@@ -12,10 +12,19 @@ from cecli.helpers.llms.media import supports_media
 DEFAULT_MAX_STEPS = 4096
 DEFAULT_LEASE_TTL_MS = 60000
 DEFAULT_TIMEOUT_S: Optional[float] = None
-DEFAULT_POST_ACTION_DELAY_MS = 100
+DEFAULT_POST_ACTION_DELAY_MS = 50
 DEFAULT_STUCK_REPEAT_LIMIT = 3
-DEFAULT_REASONING_EFFORT = None
+DEFAULT_REASONING_EFFORT = "none"
 DEFAULT_SAVE_TRANSCRIPT = False
+DEFAULT_GROUNDING_MODE = "direct_vlm"
+DEFAULT_CLICK_REFINE = True
+DEFAULT_CLICK_REFINE_WINDOW = 10
+DEFAULT_SINGLE_VLM = True
+DEFAULT_STREAMING = True
+DEFAULT_LOOKAHEAD_AFTER_FIRST_ACTION = True
+DEFAULT_ENABLE_SLOT_B_RACE = False
+DEFAULT_SCREEN_CHANGE_THRESHOLD = 18.0
+DEFAULT_VERIFY_DONE = True
 
 
 class ComputerUseConfigError(ValueError):
@@ -41,6 +50,18 @@ class ComputerUseSettings:
     planner_model_name: Optional[str] = None
     reasoning_effort: Optional[str] = DEFAULT_REASONING_EFFORT
     thinking_tokens: Optional[Any] = None
+    grounding_mode: str = DEFAULT_GROUNDING_MODE
+    grounding_model: Optional[Any] = None
+    capture_max_side: Optional[int] = None
+    capture_quality: Optional[int] = None
+    click_refine: bool = DEFAULT_CLICK_REFINE
+    click_refine_window: int = DEFAULT_CLICK_REFINE_WINDOW
+    single_vlm: bool = DEFAULT_SINGLE_VLM
+    streaming: bool = DEFAULT_STREAMING
+    lookahead_after_first_action: bool = DEFAULT_LOOKAHEAD_AFTER_FIRST_ACTION
+    enable_slot_b_race: bool = DEFAULT_ENABLE_SLOT_B_RACE
+    screen_change_threshold: float = DEFAULT_SCREEN_CHANGE_THRESHOLD
+    verify_done: bool = DEFAULT_VERIFY_DONE
 
 
 def parse_computer_use_config(agent_config: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -53,7 +74,8 @@ def parse_computer_use_config(agent_config: Optional[Mapping[str, Any]]) -> Dict
         settings = dict(raw)
         enabled = bool(settings.get("enabled", settings.get("enable", True)))
     else:
-        settings = {}
+        prior_settings = nested.getter(config, "computer_use_settings", None)
+        settings = dict(prior_settings) if isinstance(prior_settings, Mapping) else {}
         enabled = bool(raw)
 
     decisions = _first_alias(
@@ -153,6 +175,76 @@ def parse_computer_use_config(agent_config: Optional[Mapping[str, Any]]) -> Dict
         "model": model,
         "reasoning_effort": reasoning_effort,
         "thinking_tokens": thinking_tokens,
+        "capture_max_side": (
+            _positive_int(
+                _first_alias(
+                    settings,
+                    "capture_max_side",
+                    "capture-max-side",
+                    "screenshot_max_side",
+                    default=None,
+                ),
+                0,
+            )
+            or None
+        ),
+        "capture_quality": (
+            _positive_int(
+                _first_alias(
+                    settings,
+                    "capture_quality",
+                    "capture-quality",
+                    "screenshot_quality",
+                    default=None,
+                ),
+                0,
+            )
+            or None
+        ),
+        "grounding_model": _first_alias(
+            settings,
+            "grounding_model",
+            "grounding-model",
+            "locator_model",
+            "locator-model",
+            default=None,
+        ),
+        "grounding_mode": DEFAULT_GROUNDING_MODE,
+        "click_refine": bool(
+            _first_alias(settings, "click_refine", "click-refine", default=DEFAULT_CLICK_REFINE)
+        ),
+        "click_refine_window": _positive_int(
+            _first_alias(
+                settings,
+                "click_refine_window",
+                "click-refine-window",
+                default=DEFAULT_CLICK_REFINE_WINDOW,
+            ),
+            DEFAULT_CLICK_REFINE_WINDOW,
+        ),
+        "single_vlm": True,
+        "streaming": True,
+        "lookahead_after_first_action": True,
+        "enable_slot_b_race": _bool_value(
+            _first_alias(
+                settings,
+                "enable_slot_b_race",
+                "slot_b_race",
+                "slot-b-race",
+                default=DEFAULT_ENABLE_SLOT_B_RACE,
+            ),
+            DEFAULT_ENABLE_SLOT_B_RACE,
+        ),
+        "screen_change_threshold": _non_negative_float(
+            _first_alias(
+                settings,
+                "screen_change_threshold",
+                "screen-change-threshold",
+                default=DEFAULT_SCREEN_CHANGE_THRESHOLD,
+            ),
+            DEFAULT_SCREEN_CHANGE_THRESHOLD,
+        ),
+        "verify_done": True,
     }
 
 
@@ -175,7 +267,14 @@ def resolve_computer_use_settings(coder: Any) -> ComputerUseSettings:
         reasoning_effort=parsed["reasoning_effort"],
         thinking_tokens=parsed["thinking_tokens"],
     )
-    decisions_config = resolve_decisions_config(parsed["decisions"])
+    single_vlm = True
+    decisions_config = None
+    grounding_model_override = parsed.get("grounding_model")
+    grounding_model = (
+        _resolve_planner_model_override(grounding_model_override, main_model)
+        if grounding_model_override
+        else None
+    )
 
     return ComputerUseSettings(
         enabled=bool(parsed["enabled"]),
@@ -189,10 +288,24 @@ def resolve_computer_use_settings(coder: Any) -> ComputerUseSettings:
         timeout_s=parsed["timeout_s"],
         post_action_delay_ms=parsed["post_action_delay_ms"],
         stuck_repeat_limit=parsed["stuck_repeat_limit"],
-        debug=parsed["debug"],
-        save_transcript=bool(nested.getter(coder, "args.debug")),
+        debug=bool(parsed["debug"] or nested.getter(coder, "args.debug")),
+        save_transcript=bool(
+            parsed["save_transcript"] or parsed["debug"] or nested.getter(coder, "args.debug")
+        ),
         reasoning_effort=parsed["reasoning_effort"],
         thinking_tokens=parsed["thinking_tokens"],
+        grounding_mode=parsed["grounding_mode"],
+        grounding_model=grounding_model,
+        capture_max_side=parsed["capture_max_side"],
+        capture_quality=parsed["capture_quality"],
+        click_refine=bool(parsed["click_refine"]),
+        click_refine_window=parsed["click_refine_window"],
+        single_vlm=single_vlm,
+        streaming=True,
+        lookahead_after_first_action=True,
+        enable_slot_b_race=parsed["enable_slot_b_race"],
+        screen_change_threshold=parsed["screen_change_threshold"],
+        verify_done=True,
     )
 
 
@@ -415,6 +528,36 @@ def _non_negative_int(value: Any, default: int) -> int:
         return default
 
     return parsed if parsed >= 0 else default
+
+
+def _non_negative_float(value: Any, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+
+    return parsed if parsed >= 0 else default
+
+
+def _bool_value(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+
+    if isinstance(value, (int, float)):
+        return bool(value)
+
+    if value is None:
+        return default
+
+    text = str(value).strip().lower()
+
+    if text in {"1", "true", "yes", "on", "enable", "enabled"}:
+        return True
+
+    if text in {"0", "false", "no", "off", "disable", "disabled", ""}:
+        return False
+
+    return default
 
 
 def _positive_float(value: Any, default: float) -> float:

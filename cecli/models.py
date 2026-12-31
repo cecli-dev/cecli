@@ -1158,10 +1158,24 @@ class Model(ModelSettings):
         if not self.extra_params:
             self.extra_params = {}
 
-        extra_body = self.extra_params.setdefault("extra_body", {})
+        self._apply_reasoning_effort(self.extra_params, effort)
 
-        if effort is None or effort == "none":
-            # Unset any previously applied effort (flat and nested forms).
+    def build_reasoning_kwargs(self, effort) -> dict:
+        """Return provider-formatted reasoning kwargs without mutating this model."""
+        params = {}
+        self._apply_reasoning_effort(params, effort)
+
+        if not params.get("extra_body"):
+            params.pop("extra_body", None)
+
+        return params
+
+    def _apply_reasoning_effort(self, params: dict, effort) -> None:
+        extra_body = params.setdefault("extra_body", {})
+        mode = nested.getter(self.model_config_defaults, "llm.mode") or self.info.get("mode")
+        uses_nested = self.name.startswith("openrouter/") or mode == "responses"
+
+        if effort is None or (effort == "none" and not uses_nested):
             extra_body.pop("reasoning_effort", None)
             reasoning = extra_body.get("reasoning")
             if (
@@ -1170,22 +1184,14 @@ class Model(ModelSettings):
                 and "max_tokens" not in reasoning
             ):
                 extra_body.pop("reasoning", None)
+        elif uses_nested:
+            extra_body["reasoning"] = {"effort": effort}
         else:
-            # Response mode comes from the model config pipeline's metadata-derived
-            # llm block (litellm's own info can disagree, e.g. gpt-5).
-            mode = nested.getter(self.model_config_defaults, "llm.mode") or self.info.get("mode")
-            if self.name.startswith("openrouter/") or mode == "responses":
-                # store/include for responses-mode reasoning are injected by the
-                # model config pipeline (deep-merged into extra_body).
-                extra_body["reasoning"] = {"effort": effort}
-            else:
-                extra_body["reasoning_effort"] = effort
+            extra_body["reasoning_effort"] = effort
 
-        # Let the model config pipeline rewrite the generic reasoning shape
-        # onto the provider-specific litellm param (noop by default).
         format_reasoning = nested.getter(self.model_config_defaults, "helpers.format_reasoning")
         if callable(format_reasoning):
-            format_reasoning(self.extra_params)
+            format_reasoning(params)
 
     def get_reasoning_effort(self):
         """Get reasoning effort value if available"""

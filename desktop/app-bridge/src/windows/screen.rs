@@ -28,6 +28,7 @@ pub fn perform(request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
         "click" | "double_click" | "right_click" => click(request),
         "hover" => hover(request),
         "drag" => drag(request),
+        "select" => select(request),
         "scroll" => scroll(request),
         "keys" => keys(request),
         "type_text" | "text" => type_text(request),
@@ -86,6 +87,38 @@ fn hover(request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
         format!(
             "pointer moved to ({}, {}); pointer left at target; hover is not verifiable",
             point.x, point.y
+        ),
+        outcome::POINTER,
+    ))
+}
+
+fn select(request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+    let from = input::require_point(request, "select")?;
+    let to = required_to_point(&request.args)?;
+    let (down, up) = input::button_flags(PointerButton::Left);
+
+    let mut inputs = Vec::with_capacity(8);
+    inputs.push(input::pointer_position_input(from.x, from.y));
+    inputs.push(input::mouse_input(down, 0));
+    inputs.push(input::mouse_input(up, 0));
+    input::send_global(&inputs)?;
+
+    sleep(Duration::from_millis(35));
+
+    let mut shift_click = Vec::with_capacity(5);
+    input::push_virtual_key(&mut shift_click, parse::vk::SHIFT, false)?;
+    shift_click.push(input::pointer_position_input(to.x, to.y));
+    shift_click.push(input::mouse_input(down, 0));
+    shift_click.push(input::mouse_input(up, 0));
+    input::push_virtual_key(&mut shift_click, parse::vk::SHIFT, true)?;
+    input::send_global(&shift_click)?;
+
+    Ok(completed(
+        request,
+        None,
+        format!(
+            "selected from ({}, {}) to ({}, {}) via click + Shift+Click; synthetic pointer input is not verifiable",
+            from.x, from.y, to.x, to.y
         ),
         outcome::POINTER,
     ))

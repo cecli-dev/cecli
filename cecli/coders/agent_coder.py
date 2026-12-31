@@ -1884,7 +1884,9 @@ class AgentCoder(Coder):
             "Use the `Computer` tool with action='dispatch' to start a natural-language "
             "desktop goal asynchronously. It drives whole-screen control through a decision "
             "model and planner and returns immediately. Use the same tool with action='status', "
-            "'cancel', or 'replace' to inspect or steer the active goal."
+            "'cancel', 'replace', or 'steer' to inspect, replace, stop, or send mid-run "
+            "guidance to the active goal. When the goal loop asks for input, respond with "
+            "action='steer'."
         )
 
     def get_servers_context(self):

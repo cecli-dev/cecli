@@ -28,6 +28,14 @@ from cecli.helpers.computer_use.planner.content import (  # noqa: F401
     text_only_content,
     text_only_message,
 )
+from cecli.helpers.computer_use.planner.critic import (  # noqa: F401
+    CRITIC_STATUSES,
+    CRITIC_SYSTEM_PROMPT,
+    CriticFeedback,
+    build_critic_messages,
+    parse_critic_response,
+    should_run_critic,
+)
 from cecli.helpers.computer_use.planner.parsing import (  # noqa: F401
     _ACTION_ALIASES,
     _compact_json,

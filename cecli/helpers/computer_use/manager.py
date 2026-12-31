@@ -43,6 +43,7 @@ class ManagedGoal:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     debug: bool = False
+    steering: collections.deque[str] = field(default_factory=collections.deque)
 
     def snapshot(self) -> dict[str, Any]:
         """Return a compact JSON-serializable status snapshot."""
@@ -61,6 +62,7 @@ class ManagedGoal:
             "last_action": self.last_action,
             "summary": self.summary,
             "error": self.error,
+            "steering": list(self.steering),
             "usage": dict(self.usage),
             "final_frame_path": self.final_frame_path,
             "created_at": self.created_at,
@@ -157,6 +159,41 @@ class ComputerGoalManager:
         return {
             "dispatched": record.snapshot(),
             "active": active_snapshot,
+        }
+
+    def steer(
+        self,
+        message: Optional[str] = None,
+        *,
+        goal_id: Optional[str] = None,
+        command: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Queue a steering command for the active goal loop."""
+
+        message = str(message or command or "").strip()
+
+        if not message:
+            raise ValueError("steering message must be a non-empty string")
+
+        with self._condition:
+            active = self._active
+
+            if active is None or active.status not in ACTIVE_STATUSES:
+                raise ValueError("No active goal loop to steer")
+
+            if goal_id is not None and active.goal_id != str(goal_id):
+                raise ValueError(f"Active goal is {active.goal_id}, not {goal_id}")
+
+            active.steering.append(message)
+            active.updated_at = time.time()
+            self._condition.notify_all()
+            snapshot = active.snapshot()
+
+        return {
+            "steered": True,
+            "goal_id": active.goal_id,
+            "message": message,
+            "active": snapshot,
         }
 
     def status(self) -> dict[str, Any]:
@@ -335,6 +372,8 @@ class ComputerGoalManager:
                 self._locator = None
 
     def _observer(self, record: ManagedGoal) -> Callable[[str, dict[str, Any]], None]:
+        last_logged_critic: list[Any] = [None]
+
         def observe(event: str, fields: Optional[dict[str, Any]] = None, **extra: Any) -> None:
             merged = dict(fields or {})
             merged.update(extra)
@@ -362,7 +401,22 @@ class ComputerGoalManager:
                 if last_resp:
                     payload["planner_response"] = last_resp
 
+                reasoning = getattr(self._computer_planner, "last_reasoning", None)
+
+                if reasoning:
+                    payload["planner_reasoning"] = reasoning
+
                 stats = getattr(self._computer_planner, "stream_stats", None)
+
+                critic_feedback = getattr(self._computer_planner, "last_critic", None)
+
+                if critic_feedback is not None and critic_feedback is not last_logged_critic[0]:
+                    last_logged_critic[0] = critic_feedback
+
+                    if hasattr(critic_feedback, "to_dict"):
+                        payload["critic_feedback"] = critic_feedback.to_dict()
+                    elif isinstance(critic_feedback, Mapping):
+                        payload["critic_feedback"] = dict(critic_feedback)
 
                 if isinstance(stats, Mapping):
                     payload["planner_stream_stats"] = dict(stats)
@@ -380,37 +434,17 @@ class ComputerGoalManager:
             return self._loop_factory(record, observer)
 
         from cecli.helpers.app_harness.computer import create_goal_loop
-        from cecli.helpers.computer_use.goal_loop import LalcLocator
-        from cecli.helpers.computer_use.grounding.lalc import LookAndLookCloser
-        from cecli.helpers.computer_use.grounding.probe_cache import (
-            load_cached_mode_family,
-        )
-        from cecli.helpers.decisions import DecisionsClient
+        from cecli.helpers.computer_use.grounding.direct_vlm import DirectVlmLocator
 
         if self.settings is None:
             raise ValueError("computer-use settings are not resolved")
 
         if self._locator is None:
-            client = DecisionsClient(self.settings.decisions_config)
-            api = getattr(self.settings.decisions_config, "api", None)
-            model_name = getattr(self.settings.decisions_config, "model_name", None)
-            cached = load_cached_mode_family(api, model_name)
-            lalc = (
-                LookAndLookCloser(client=client, mode_family=cached)
-                if cached is not None
-                else LookAndLookCloser(client=client)
+            self._locator = DirectVlmLocator(
+                model=self.settings.grounding_model or self.settings.planner_model,
+                decision_client=None,
+                reasoning_effort=getattr(self.settings, "reasoning_effort", "none"),
             )
-            locator_kwargs = {
-                "lalc": lalc,
-                "session_id": "computer-use",
-                "probe_cache_key": (api, model_name),
-            }
-
-            try:
-                self._locator = LalcLocator(**locator_kwargs)
-            except TypeError:
-                locator_kwargs.pop("probe_cache_key")
-                self._locator = LalcLocator(**locator_kwargs)
 
         planner = self._get_planner()
         app_client = _create_app_client()
@@ -426,6 +460,13 @@ class ComputerGoalManager:
             stuck_repeat_limit=self.settings.stuck_repeat_limit,
             debug=self.settings.debug,
             observer=observer,
+            steering_fn=self._steering_reader(record),
+            ask_fn=self._ask_callback(record),
+            capture_max_side=getattr(self.settings, "capture_max_side", None),
+            capture_quality=getattr(self.settings, "capture_quality", None),
+            click_refine=getattr(self.settings, "click_refine", True),
+            click_refine_window=getattr(self.settings, "click_refine_window", 10),
+            single_vlm=True,
         )
 
         return loop, app_client.close_transport
@@ -439,6 +480,11 @@ class ComputerGoalManager:
         key = self._planner_key_value()
 
         if self._computer_planner is not None and self._planner_key == key:
+            reset = getattr(self._computer_planner, "reset", None)
+
+            if callable(reset):
+                reset()
+
             return self._computer_planner
 
         if self._computer_planner is not None:
@@ -452,7 +498,19 @@ class ComputerGoalManager:
         try:
             coder = self._build_computer_coder()
             self._computer_coder = coder
-            self._computer_planner = ComputerCoderPlanner(coder)
+            self._computer_planner = ComputerCoderPlanner(
+                coder,
+                critic_fn=self._build_critic_fn(coder),
+                single_vlm=True,
+                enable_background_critic=False,
+                reasoning_effort=getattr(self.settings, "reasoning_effort", "none"),
+                use_streaming=True,
+                lookahead_after_first_action=True,
+                enable_slot_b_race=bool(getattr(self.settings, "enable_slot_b_race", False)),
+                screen_change_threshold=float(
+                    getattr(self.settings, "screen_change_threshold", 18.0)
+                ),
+            )
             self._planner_key = key
 
             return self._computer_planner
@@ -471,7 +529,49 @@ class ComputerGoalManager:
             getattr(self.settings, "planner_role", None),
             getattr(self.settings, "reasoning_effort", None),
             getattr(self.settings, "thinking_tokens", None),
+            getattr(self.settings, "enable_slot_b_race", False),
+            getattr(self.settings, "screen_change_threshold", 18.0),
         )
+
+    def _build_critic_fn(self, coder: Any) -> Optional[Any]:
+        """Build a lightweight background critic callable backed by *coder*'s model."""
+
+        if getattr(coder, "main_model", None) is None:
+            return None
+
+        from cecli.helpers.computer_use.planner.critic import build_critic_messages
+        from cecli.helpers.computer_use.utils.async_utils import run_awaitable_sync
+        from cecli.hooks.helpers import HookHelpers
+
+        def _critic(state: Any) -> Any:
+            planner = self._computer_planner
+            ctx = (
+                planner.critic_context(state)
+                if planner is not None and hasattr(planner, "critic_context")
+                else {}
+            )
+            messages = build_critic_messages(
+                state,
+                clear_countdown=ctx.get("clear_countdown"),
+                window_state=ctx.get("window_state"),
+                input_tokens=ctx.get("input_tokens"),
+                steps_since_clear=ctx.get("steps_since_clear"),
+                clear_threshold=ctx.get("clear_threshold"),
+                grader_note=ctx.get("grader_note"),
+                recent_actions=ctx.get("recent_actions"),
+                challenges=ctx.get("challenges"),
+                is_done_review=bool(ctx.get("grader_note")),
+            )
+            content, _response = run_awaitable_sync(
+                HookHelpers.call(
+                    coder,
+                    messages=messages,
+                    return_response=True,
+                )
+            )
+            return str(content or "").strip()
+
+        return _critic
 
     def _can_build_computer_coder(self) -> bool:
         from cecli.coders.base_coder import Coder
@@ -550,6 +650,67 @@ class ComputerGoalManager:
             except Exception:
                 pass
 
+    def _steering_reader(self, record: ManagedGoal) -> Callable[[], list[str]]:
+        def drain() -> list[str]:
+            with self._condition:
+                if not record.steering:
+                    return []
+
+                messages = list(record.steering)
+                record.steering.clear()
+                record.updated_at = time.time()
+                return messages
+
+        return drain
+
+    def _ask_callback(self, record: ManagedGoal) -> Callable[[str], str]:
+        def ask(question: str) -> str:
+            return self._ask_primary(record, question)
+
+        return ask
+
+    def _ask_primary(self, record: ManagedGoal, question: str) -> str:
+        """Queue a goal loop question into the primary agent's message queue."""
+
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.conversation import (
+            ConversationService,
+            MessageTag,
+            wrap_context,
+        )
+
+        coder = self.coder
+
+        if coder is None:
+            return "unavailable"
+
+        message = wrap_context(
+            "message",
+            (
+                f"Computer goal loop {record.goal_id} message:\n{question}\n\n"
+                "[Reply with the `Computer` tool action='steer' to send guidance "
+                "to the goal loop]"
+            ),
+            from_source=f"computer goal loop ({record.goal_id})",
+        )
+
+        try:
+            return AgentService.get_instance(coder).wake_primary(coder, message)
+        except Exception:
+            try:
+                ConversationService.get_manager(coder).queue_message(
+                    message_dict={"role": "user", "content": message},
+                    tag=MessageTag.CUR,
+                    hash_key=(
+                        "computer_ask",
+                        str(getattr(coder, "uuid", "")),
+                        str(time.monotonic_ns()),
+                    ),
+                )
+                return "queued"
+            except Exception:
+                return "unavailable"
+
     def _artifact_path(self, record: ManagedGoal, filename: str) -> Path:
         relative = f"computer_use/{record.goal_id}/{filename}"
 
@@ -562,7 +723,11 @@ class ComputerGoalManager:
         if self.settings is None:
             return bool(getattr(getattr(self.coder, "args", None), "debug", False))
 
-        return bool(getattr(self.settings, "save_transcript", False))
+        return bool(
+            getattr(self.settings, "save_transcript", False)
+            or getattr(self.settings, "debug", False)
+            or getattr(getattr(self.coder, "args", None), "debug", False)
+        )
 
     def _append_transcript(
         self, record: ManagedGoal, event: str, fields: Mapping[str, Any]
@@ -617,7 +782,11 @@ def get_goal_manager(
         previous = manager.settings
         manager.settings = settings
 
-        if previous is None or previous.decisions_config != settings.decisions_config:
+        if (
+            previous is None
+            or previous.decisions_config != settings.decisions_config
+            or previous.grounding_model != settings.grounding_model
+        ):
             manager._locator = None
 
     return manager

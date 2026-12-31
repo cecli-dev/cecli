@@ -1,8 +1,8 @@
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -834,7 +834,9 @@ fn spawn_bridge_managed(
     }
 
     configure_bridge(&mut command, workspace, port, Some(&runtime.cecli));
-    command.spawn()
+    let mut child = command.spawn()?;
+    attach_log_pump(&mut child);
+    Ok(child)
 }
 
 fn spawn_bridge_script(script: &Path, workspace: &Path, port: u16) -> io::Result<Child> {
@@ -855,7 +857,10 @@ fn spawn_bridge_script(script: &Path, workspace: &Path, port: u16) -> io::Result
         configure_bridge(&mut command, workspace, port, None);
 
         match command.spawn() {
-            Ok(child) => return Ok(child),
+            Ok(mut child) => {
+                attach_log_pump(&mut child);
+                return Ok(child);
+            }
             Err(err) => last_error = Some(err),
         }
     }
@@ -879,6 +884,7 @@ fn configure_bridge(command: &mut Command, workspace: &Path, port: u16, cecli: O
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH")
         .env("PYTHONIOENCODING", "utf-8")
+        .env("CECLI_DESKTOP_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(bridge_stderr());
@@ -1654,8 +1660,20 @@ fn force_kill(child: &mut Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
 
+    #[cfg(windows)]
+    kill_process_tree(child.id());
+
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn kill_process_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Append a startup diagnostic to stderr and to the desktop log.
@@ -1688,6 +1706,7 @@ fn fail_startup(error: &(dyn std::error::Error + 'static)) -> ! {
     std::process::exit(1);
 }
 
+const MAX_DESKTOP_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// Startup log inside the app data directory, with a home fallback for failures
 /// that happen before Tauri resolves its paths.
 fn startup_log_path() -> Option<PathBuf> {
@@ -1712,6 +1731,13 @@ fn startup_log_file() -> Option<std::fs::File> {
         let _ = std::fs::create_dir_all(parent);
     }
 
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_DESKTOP_LOG_BYTES) {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path);
+    }
+
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1728,9 +1754,49 @@ fn bridge_stderr() -> Stdio {
         return Stdio::inherit();
     }
 
-    startup_log_file()
-        .map(Stdio::from)
-        .unwrap_or_else(Stdio::inherit)
+    Stdio::piped()
+}
+
+fn attach_log_pump(child: &mut Child) {
+    let Some(stderr) = child.stderr.take() else {
+        return;
+    };
+
+    let _ = thread::Builder::new()
+        .name("cecli-desktop-log".to_string())
+        .spawn(move || pump_log(stderr));
+}
+
+fn pump_log(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut file = startup_log_file();
+    let mut written = startup_log_path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+
+        if let Some(log) = file.as_mut() {
+            let _ = log.write_all(line.as_bytes());
+            let _ = log.flush();
+        }
+
+        written = written.saturating_add(line.len() as u64);
+
+        if written > MAX_DESKTOP_LOG_BYTES {
+            file.take();
+            file = startup_log_file();
+            written = 0;
+        }
+    }
 }
 
 fn unix_seconds() -> u64 {

@@ -34,7 +34,7 @@ class ScreenControlLease:
         """Renew the bridge lease."""
 
         try:
-            return self.screen.renew(_lease_key(lease_id))
+            return self.screen.renew(_lease_key(lease_id), ttl_ms=ttl_ms)
         except AppHarnessError as exc:
             raise _as_lease_error(exc) from exc
 
@@ -87,6 +87,11 @@ class AppHarnessScreenBackend:
 
         return self._call_backend("drag", self.screen.drag, start, end, duration_ms=duration_ms)
 
+    def select(self, start: Point, end: Point) -> BackendResult:
+        """Select from ``start`` to ``end`` via click + Shift+Click through the bridge."""
+
+        return self._call_backend("select", self.screen.select, start, end)
+
     def scroll(self, direction: str, amount: Any, point: Optional[Point] = None) -> BackendResult:
         """Scroll through the bridge, optionally anchored at ``point``."""
 
@@ -111,6 +116,16 @@ class AppHarnessScreenBackend:
         """Return the system clipboard text when available."""
 
         return self.screen.clipboard_text()
+
+    def set_clipboard_text(self, text: str) -> bool:
+        """Write ``text`` to the system clipboard when available."""
+
+        setter = getattr(self.screen, "set_clipboard_text", None)
+
+        if not callable(setter):
+            return False
+
+        return bool(setter(text))
 
     def windows(self) -> list[Any]:
         """Return visible top-level windows from the underlying screen."""
@@ -145,6 +160,8 @@ def create_goal_loop(
     lease_ttl_ms: int = 60000,
     debug: bool = False,
     record: Optional[Callable[[Any], Any]] = None,
+    capture_max_side: Optional[int] = None,
+    capture_quality: Optional[int] = None,
     **goal_loop_kwargs: Any,
 ) -> GoalLoop:
     """Create a ``GoalLoop`` wired to an app-harness ``Screen`` and its lease."""
@@ -153,8 +170,14 @@ def create_goal_loop(
         if client is None:
             raise ValueError("create_goal_loop requires a client or a screen")
 
-        screen = Screen(client, record=record)
+        screen = Screen(
+            client,
+            record=record,
+            capture_max_side=capture_max_side,
+            capture_quality=capture_quality,
+        )
 
+    goal_loop_kwargs.setdefault("async_observe", True)
     return GoalLoop(
         backend=AppHarnessScreenBackend(screen),
         planner=planner,

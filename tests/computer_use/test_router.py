@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from cecli.helpers.computer_use import (
+from cecli.helpers.computer_use import (  # LalcLocator removed
     FakeScreenBackend,
     GoalLoop,
     GoalRequest,
     GoalState,
-    LalcLocator,
     Point,
     ScreenFrame,
 )
 from cecli.helpers.computer_use.planner import _normalize_action_object
 from cecli.helpers.computer_use.router import ActivePlan, PlanRouter, RouteDecision
 from cecli.utils import IncrementalJsonExtractor
+from tests.computer_use._fake_locator import FakeLocator as LalcLocator
 
 
 def test_extractor_normalizes_plan_objects_with_or_without_type():
@@ -230,9 +230,12 @@ def test_streaming_last_usage_resets_every_step_no_triangular_accumulation():
     coder = _TokenCoder()
 
     async def stream_fn(_messages):
-        coder.total_tokens_sent += 100
-        coder.total_tokens_received += 10
-        yield '{"type":"click","target":"Next"}'
+        coder.total_tokens_sent += 999
+        coder.total_tokens_received += 2000
+        yield (
+            '{"type":"click","target":"Next"}',
+            SimpleNamespace(usage=SimpleNamespace(prompt_tokens=100, completion_tokens=10)),
+        )
 
     planner = ComputerCoderPlanner(coder, stream_fn=stream_fn, next_action_timeout_s=0.05)
 
@@ -331,13 +334,33 @@ def test_goal_manager_saves_transcript_jsonl_by_default_and_respects_flag(tmp_pa
         goal_id="goal-tx-on",
         request=GoalRequest(goal="test", success_criteria="ok"),
     )
+    mgr_on._computer_planner = SimpleNamespace(
+        last_response='{"type":"click"}',
+        last_reasoning="I see the OK button and will click it.",
+        stream_stats={},
+    )
     observe_on = mgr_on._observer(rec_on)
-    observe_on("action_selected", {"step": 1, "action": "click", "payload": {"target": "OK"}})
+    observe_on(
+        "action_selected",
+        {
+            "step": 1,
+            "frame_id": "frame-1",
+            "active_window": "Untitled - Notepad",
+            "windows": ["Untitled - Notepad"],
+            "action": "click",
+            "payload": {"target": "OK"},
+        },
+    )
     transcript_path = tmp_path / "computer_use" / "goal-tx-on" / "transcript.jsonl"
     assert transcript_path.exists()
     row = json.loads(transcript_path.read_text(encoding="utf-8").strip())
     assert row["event"] == "action_selected"
     assert row["action"] == "click"
+    assert row["frame_id"] == "frame-1"
+    assert row["active_window"] == "Untitled - Notepad"
+    assert row["windows"] == ["Untitled - Notepad"]
+    assert row["planner_response"] == '{"type":"click"}'
+    assert row["planner_reasoning"] == "I see the OK button and will click it."
 
     settings_off = ComputerUseSettings(
         enabled=True,
@@ -354,3 +377,20 @@ def test_goal_manager_saves_transcript_jsonl_by_default_and_respects_flag(tmp_pa
     observe_off = mgr_off._observer(rec_off)
     observe_off("action_selected", {"step": 1, "action": "click", "payload": {"target": "OK"}})
     assert not (tmp_path / "computer_use" / "goal-tx-off" / "transcript.jsonl").exists()
+
+    settings_debug = ComputerUseSettings(
+        enabled=True,
+        planner_model=None,
+        planner_role="model",
+        decisions_config=None,
+        debug=True,
+        save_transcript=False,
+    )
+    mgr_debug = ComputerGoalManager(coder=_TmpCoder(), settings=settings_debug)
+    rec_debug = ManagedGoal(
+        goal_id="goal-tx-debug",
+        request=GoalRequest(goal="test", success_criteria="ok"),
+    )
+    observe_debug = mgr_debug._observer(rec_debug)
+    observe_debug("action_selected", {"step": 1, "action": "click", "payload": {"target": "OK"}})
+    assert (tmp_path / "computer_use" / "goal-tx-debug" / "transcript.jsonl").exists()

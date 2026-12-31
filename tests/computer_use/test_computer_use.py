@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import io
 import logging
 import threading
@@ -10,19 +9,18 @@ import threading
 import pytest
 from PIL import Image
 
-from cecli.helpers.computer_use import (
+from cecli.helpers.computer_use import (  # LalcLocator removed
     BackendResult,
     ControlBusy,
     FakeScreenBackend,
     GoalLoop,
     GoalRequest,
     InMemoryControlLease,
-    LalcLocator,
-    LocateResult,
     Point,
     ScreenFrame,
 )
 from cecli.helpers.computer_use.config import DEFAULT_POST_ACTION_DELAY_MS
+from tests.computer_use._fake_locator import FakeLocator as LalcLocator
 
 
 class SequencePlanner:
@@ -137,40 +135,6 @@ def test_lease_blocks_second_owner_and_releases():
     assert lease.acquire("carol", "task-3", 1000).owner == "carol"
 
 
-def test_lalc_locator_caches_probe_and_supports_fake_locate():
-    fake_lalc = FakeLalc()
-    locator = LalcLocator(lalc=fake_lalc, session_id="s1")
-    frame = FakeScreenBackend(width=20, height=20).observe()
-
-    first = locator.locate(frame, "Save button")
-    second = locator.locate(frame, "Cancel button")
-
-    assert first.x == 42
-    assert first.y == 84
-    assert first.confidence == 0.8
-    assert second.y == 84
-    assert fake_lalc.probe_calls == 1
-    assert fake_lalc.locate_calls == 2
-    assert locator.probed_sessions == {"s1"}
-
-    locator.locate(frame, "Other", session_id="s2")
-    assert fake_lalc.probe_calls == 2
-
-    calls = []
-
-    def locate_fn(current_frame, description):
-        calls.append((current_frame.frame_id, description))
-
-        return Point(3, 4)
-
-    fake_only = LalcLocator(locate_fn=locate_fn)
-    located = fake_only.locate(frame, "target")
-
-    assert located.x == 3
-    assert located.y == 4
-    assert calls == [(frame.frame_id, "target")]
-
-
 def test_goal_loop_resolves_target_just_in_time_and_dispatches():
     backend = FakeScreenBackend(width=200, height=200)
     planner = SequencePlanner(
@@ -178,7 +142,7 @@ def test_goal_loop_resolves_target_just_in_time_and_dispatches():
             {"type": "click", "target": "Save button", "button": "left", "count": 1},
             {"type": "type_text", "text": "done"},
             {"type": "drag", "start": {"x": 1, "y": 2}, "end": [3, 4], "duration_ms": 50},
-            {"type": "scroll", "direction": "up", "amount": 2, "point": {"x": 9, "y": 8}},
+            {"type": "scroll", "direction": "up", "amount": 2, "target": "document body"},
             {"type": "key", "keys": "enter"},
             {"type": "wait", "duration_ms": 25},
             {"type": "done", "summary": "Saved"},
@@ -221,7 +185,7 @@ def test_goal_loop_resolves_target_just_in_time_and_dispatches():
             "end": {"x": 3, "y": 4},
             "duration_ms": 50,
         },
-        {"type": "scroll", "direction": "up", "amount": 2, "point": {"x": 9, "y": 8}},
+        {"type": "scroll", "direction": "up", "amount": 2, "point": {"x": 30, "y": 40}},
         {"type": "key", "keys": "enter"},
     ]
     assert sleeps == [0.025]
@@ -387,15 +351,36 @@ def test_goal_loop_max_steps_budget():
     assert lease.current is None
 
 
-def test_goal_loop_ask_user_and_unknown_action():
+def test_goal_loop_ask_delivers_message_and_continues():
     backend = FakeScreenBackend(width=40, height=40)
+    asked = []
     result = GoalLoop(
         backend=backend,
-        planner=SequencePlanner([{"type": "ask_user", "question": "Which file?"}]),
-    ).run(GoalRequest(goal="g", success_criteria="c"))
+        planner=SequencePlanner([{"type": "ask", "question": "Which file?"}]),
+        ask_fn=lambda question: asked.append(question) or "queued",
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=3))
 
-    assert result.status == "needs_user"
-    assert result.summary == "Which file?"
+    assert result.status == "completed"
+    assert asked == ["Which file?"]
+    assert result.steps[0].action == "ask"
+    assert result.steps[0].status == "ok"
+    assert result.steps[0].message == "Which file?"
+    assert result.steps[0].result == {"delivered": "queued"}
+
+    messaged = []
+    msg_result = GoalLoop(
+        backend=backend,
+        planner=SequencePlanner([{"type": "message", "text": "Finished downloading"}]),
+        ask_fn=lambda msg: messaged.append(msg) or "queued",
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=3))
+
+    assert msg_result.status == "completed"
+    assert messaged == ["Finished downloading"]
+    assert msg_result.steps[0].action == "message"
+    assert msg_result.steps[0].status == "ok"
+    assert msg_result.steps[0].message == "Finished downloading"
+    assert msg_result.steps[0].action_input == {"message": "Finished downloading"}
+    assert msg_result.steps[0].result == {"delivered": "queued"}
 
     unknown = GoalLoop(
         backend=backend,
@@ -404,6 +389,55 @@ def test_goal_loop_ask_user_and_unknown_action():
 
     assert unknown.status == "completed"
     assert unknown.steps[0].status == "error"
+
+
+def test_goal_loop_clear_reports_rejection_and_success():
+    backend = FakeScreenBackend(width=40, height=40)
+    outcomes = [
+        {"cleared": False, "status": "too_early", "message": "wait longer"},
+        {"cleared": True, "status": "cleared", "message": "cleared"},
+    ]
+    planner = SequencePlanner(
+        [
+            {"type": "clear"},
+            {"type": "clear"},
+            {"type": "done", "summary": "saved"},
+        ]
+    )
+    planner.clear_history = lambda: outcomes.pop(0)
+
+    result = GoalLoop(backend=backend, planner=planner).run(
+        GoalRequest(goal="g", success_criteria="c", max_steps=3)
+    )
+
+    assert result.status == "completed"
+    assert result.steps[0].action == "clear"
+    assert result.steps[0].status == "rejected"
+    assert result.steps[0].message == "wait longer"
+    assert result.steps[1].action == "clear"
+    assert result.steps[1].status == "ok"
+    assert result.steps[1].result["cleared"] is True
+
+
+def test_goal_loop_steering_is_included_in_next_planner_state():
+    backend = FakeScreenBackend(width=40, height=40)
+    steering = [["Stop and save the file instead"]]
+    planner = SequencePlanner(
+        [
+            {"type": "click", "target": "Save"},
+            {"type": "done", "summary": "saved"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        locator=LalcLocator(locate_fn=lambda frame, description: Point(5, 6)),
+        steering_fn=lambda: steering.pop(0) if steering else [],
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert result.status == "completed"
+    assert planner.states[0].steering == ["Stop and save the file instead"]
+    assert planner.states[1].steering == []
 
 
 def test_debug_logging_off_by_default_and_on_when_enabled(caplog):
@@ -521,19 +555,27 @@ def test_goal_loop_logs_action_inputs_and_post_action_delay():
     )
     locator = LalcLocator(locate_fn=lambda frame, description: Point(5, 6))
     sleeps = []
-    result = GoalLoop(
+    now = [0.0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    loop = GoalLoop(
         backend=backend,
         planner=planner,
         locator=locator,
-        sleep=sleeps.append,
+        sleep=fake_sleep,
         post_action_delay_ms=100,
-    ).run(GoalRequest(goal="g", success_criteria="c"))
+    )
+    loop._clock = lambda: now[0]
+    result = loop.run(GoalRequest(goal="g", success_criteria="c"))
 
     assert result.status == "completed"
     assert result.steps[0].action_input == {"target": "Save", "button": "left", "count": 1}
     assert result.steps[1].action_input == {"text": "hello\\nworld", "length": 11}
     assert result.steps[2].action_input == {"keys": "{BACKSPACE}", "repeat": 2}
-    assert sleeps == [0.1, 0.1, 0.1]
+    assert sleeps == [0.1, 0.05, 0.05]
     assert sum(1 for action in backend.actions if action["type"] == "key") == 2
     assert any(
         entry.endswith("-> ok: " + result.steps[2].message)
@@ -563,10 +605,124 @@ def test_goal_loop_stops_repeated_action_on_unchanged_screen():
         stuck_repeat_limit=2,
     ).run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
 
-    assert result.status == "needs_user"
+    assert result.status == "message"
     assert "Repeated action" in result.summary
     assert len(backend.actions) == 1
-    assert result.steps[-1].status == "needs_user"
+    assert result.steps[-1].status == "message"
+
+
+def test_perceptual_frame_digest_ignores_tiny_pixel_noise():
+    from PIL import ImageDraw
+
+    from cecli.helpers.computer_use.utils.frame_bundle import (
+        frame_fingerprints_match,
+        frame_perceptual_digest,
+    )
+
+    frames = []
+
+    for offset in (1, 2):
+        image = Image.new("RGB", (320, 240), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, 150, 240), fill=(20, 20, 20))
+        draw.rectangle((180, 30, 300, 60), fill=(60, 120, 200))
+        draw.rectangle((50, 100, 250, 180), fill=(230, 220, 100))
+        image.putpixel((10 + offset, 10), (255, 0, 0))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        frames.append(buffer.getvalue())
+
+    assert frames[0] != frames[1]
+    first = frame_perceptual_digest(frames[0])
+    second = frame_perceptual_digest(frames[1])
+    assert frame_fingerprints_match(first, second)
+
+    changed = Image.new("RGB", (320, 240), "black")
+    buffer = io.BytesIO()
+    changed.save(buffer, format="PNG")
+
+    assert not frame_fingerprints_match(first, frame_perceptual_digest(buffer.getvalue()))
+
+
+def test_goal_loop_stops_repeated_action_on_perceptually_unchanged_frames():
+    from PIL import ImageDraw
+
+    class NoisyFrameBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=320, height=240)
+            self.counter = 0
+
+        def observe(self):
+            self.counter += 1
+            image = Image.new("RGB", (320, 240), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((0, 0, 150, 240), fill=(20, 20, 20))
+            draw.rectangle((180, 30, 300, 60), fill=(60, 120, 200))
+            draw.rectangle((50, 100, 250, 180), fill=(230, 220, 100))
+            image.putpixel((10 + self.counter, 10), (255, 0, 0))
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+
+            return ScreenFrame(
+                frame_id=f"noisy-{self.counter}",
+                png=buffer.getvalue(),
+                width=320,
+                height=240,
+            )
+
+    backend = NoisyFrameBackend()
+    planner = SequencePlanner([{"type": "type_text", "text": "x"}] * 5)
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        stuck_repeat_limit=2,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
+
+    assert result.status == "message"
+    assert "Repeated action" in result.summary
+    assert len(backend.actions) == 1
+    assert any(
+        state.last_action and state.last_action.get("screen_unchanged") for state in planner.states
+    )
+
+
+def test_goal_loop_allows_paste_after_clipboard_changes():
+    class ClipboardBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.clipboard = ""
+
+        def key(self, keys):
+            result = super().key(keys)
+
+            if str(keys).strip().lower() == "^c":
+                self.clipboard = "comment text"
+
+            return result
+
+        def clipboard_text(self):
+            return self.clipboard
+
+    backend = ClipboardBackend()
+    planner = SequencePlanner(
+        [
+            {"type": "key", "keys": "^v"},
+            {"type": "key", "keys": "^v"},
+            {"type": "key", "keys": "^c"},
+            {"type": "key", "keys": "^v"},
+            {"type": "done", "summary": "pasted"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        stuck_repeat_limit=3,
+        sleep=lambda _seconds: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=6))
+
+    assert result.status == "completed"
+    assert result.steps[-1].status == "done"
+    assert len([action for action in backend.actions if action["type"] == "key"]) == 4
 
 
 def test_goal_loop_times_out_before_action():
@@ -581,83 +737,6 @@ def test_goal_loop_times_out_before_action():
     assert result.status == "timeout"
     assert result.steps[-1].status == "timeout"
     assert backend.actions == []
-
-
-def test_goal_loop_propagates_lalc_metadata_and_usage():
-    backend = FakeScreenBackend(width=40, height=40)
-    planner = SequencePlanner(
-        [
-            {"type": "click", "target": "Save"},
-            {"type": "done"},
-        ]
-    )
-    locator = LalcLocator(
-        locate_fn=lambda frame, description: {
-            "x": 5,
-            "y": 6,
-            "confidence": 0.8,
-            "step1_xy": [4, 5],
-            "guesses_executed": 2,
-            "gate_triggered": True,
-            "gate_reasons": ["low_confidence"],
-            "input_tokens": 100,
-            "output_tokens": 40,
-            "mode_family": "choice",
-        }
-    )
-    result = GoalLoop(backend=backend, planner=planner, locator=locator).run(
-        GoalRequest(goal="g", success_criteria="c")
-    )
-
-    location = result.steps[0].location
-    assert location == {
-        "confidence": 0.8,
-        "step1_xy": [4.0, 5.0],
-        "guesses_executed": 2,
-        "gate_triggered": True,
-        "gate_reasons": ["low_confidence"],
-        "input_tokens": 100,
-        "output_tokens": 40,
-        "mode_family": "choice",
-    }
-    assert result.usage["input_tokens"] == 100
-    assert result.usage["output_tokens"] == 40
-    assert result.usage["total_tokens"] == 140
-    assert result.usage["locator_calls"] == 1
-    assert result.usage["guesses_executed"] == 2
-
-
-def test_lalc_locator_rescales_coordinates_and_preserves_metadata():
-    class MetadataLalc(FakeLalc):
-        async def locate(self, image, description, *, auto_probe=True):
-            self.locate_calls += 1
-
-            return LocateResult(
-                x=1000.0,
-                y=400.0,
-                step1_xy=(800.0, 300.0),
-                guesses_executed=2,
-                gate_triggered=True,
-                gate_reasons=["low_confidence"],
-                input_tokens=12,
-                output_tokens=8,
-                mode_family="choice",
-            )
-
-    frame = FakeScreenBackend(width=1600, height=800).observe()
-    located = LalcLocator(lalc=MetadataLalc()).locate(frame, "target")
-    scale_x = 1600 / 1560
-    scale_y = 800 / 780
-
-    assert located.x == pytest.approx(1000.0 * scale_x)
-    assert located.y == pytest.approx(400.0 * scale_y)
-    assert located.step1_xy == pytest.approx((800.0 * scale_x, 300.0 * scale_y))
-    assert located.guesses_executed == 2
-    assert located.gate_triggered is True
-    assert located.gate_reasons == ("low_confidence",)
-    assert located.input_tokens == 12
-    assert located.output_tokens == 8
-    assert located.mode_family == "choice"
 
 
 def test_goal_loop_does_not_trip_stuck_detection_on_waits():
@@ -691,40 +770,6 @@ def test_goal_loop_does_not_trip_stuck_detection_on_waits():
     assert result.steps[-1].status == "done"
 
 
-def test_goal_loop_drag_preserves_both_target_locations():
-    backend = FakeScreenBackend(width=80, height=80)
-    planner = SequencePlanner(
-        [
-            {"type": "drag", "start": "source item", "end": "dest item"},
-            {"type": "done"},
-        ]
-    )
-
-    def locate(frame, description):
-        return {
-            "x": 5,
-            "y": 6,
-            "confidence": 0.6,
-            "guesses_executed": 1,
-            "input_tokens": 10 if description == "source item" else 11,
-            "output_tokens": 1,
-        }
-
-    result = GoalLoop(
-        backend=backend,
-        planner=planner,
-        locator=LalcLocator(locate_fn=locate),
-    ).run(GoalRequest(goal="g", success_criteria="c"))
-
-    location = result.steps[0].location
-    assert location["locator_calls"] == 2
-    assert location["guesses_executed"] == 2
-    assert location["input_tokens"] == 21
-    assert location["output_tokens"] == 2
-    assert result.usage["locator_calls"] == 2
-    assert result.usage["input_tokens"] == 21
-
-
 def test_goal_loop_key_repeat_stops_after_failed_backend_result():
     class FailingKeyBackend(FakeScreenBackend):
         def key(self, keys):
@@ -753,108 +798,6 @@ def test_goal_loop_key_repeat_stops_after_failed_backend_result():
     assert result.steps[0].action_input == {"keys": "{BACKSPACE}", "repeat": 5}
 
 
-def test_lalc_locator_refines_high_res_frames_with_full_res_crop():
-    class TwoPassLalc(FakeLalc):
-        def __init__(self):
-            super().__init__()
-            self.seen_sizes = []
-
-        async def locate(self, image, description, *, auto_probe=True):
-            self.locate_calls += 1
-            self.seen_sizes.append(image.size)
-
-            if self.locate_calls == 1:
-                return LocateResult(
-                    x=780.0,
-                    y=80.0,
-                    step1_xy=(760.0, 75.0),
-                    guesses_executed=1,
-                    gate_triggered=False,
-                    gate_reasons=[],
-                    input_tokens=100,
-                    output_tokens=20,
-                    mode_family="choice",
-                )
-
-            return LocateResult(
-                x=332.0,
-                y=96.0,
-                step1_xy=(320.0, 90.0),
-                guesses_executed=2,
-                gate_triggered=True,
-                gate_reasons=["near_edge"],
-                input_tokens=80,
-                output_tokens=15,
-                mode_family="choice",
-            )
-
-    fake_lalc = TwoPassLalc()
-    frame = FakeScreenBackend(width=1920, height=1080).observe()
-    located = LalcLocator(lalc=fake_lalc).locate(frame, "Insert Line Chart icon")
-
-    assert fake_lalc.probe_calls == 1
-    assert fake_lalc.locate_calls == 2
-    assert fake_lalc.seen_sizes[0] == (1560, 878)
-    assert fake_lalc.seen_sizes[1] == (640, 640)
-
-    coarse_x = 780.0 * (1920 / 1560)
-    coarse_y = 80.0 * (1080 / 878)
-    expected_left = round(coarse_x - 320.0)
-    expected_top = 0
-
-    assert located.x == pytest.approx(expected_left + 332.0)
-    assert located.y == pytest.approx(expected_top + 96.0)
-    assert located.step1_xy == pytest.approx((coarse_x, coarse_y))
-    assert located.guesses_executed == 3
-    assert located.gate_triggered is True
-    assert located.gate_reasons == ("near_edge",)
-    assert located.input_tokens == 180
-    assert located.output_tokens == 35
-    assert located.mode_family == "choice"
-
-
-def test_lalc_locator_skips_refinement_when_disabled():
-    fake_lalc = FakeLalc()
-    frame = FakeScreenBackend(width=1920, height=1080).observe()
-
-    LalcLocator(lalc=fake_lalc, refine_crop_side=0).locate(frame, "Save button")
-
-    assert fake_lalc.locate_calls == 1
-
-
-def test_goal_loop_inspect_attaches_ephemeral_zoom_crop_only_for_next_step():
-    backend = FakeScreenBackend(width=800, height=600)
-    planner = SequencePlanner(
-        [
-            {"type": "inspect", "target": "Charts group", "size": 200},
-            {"type": "click", "target": "Line chart icon"},
-            {"type": "done", "summary": "clicked"},
-        ]
-    )
-    locator = LalcLocator(
-        locate_fn=lambda frame, description: {
-            "x": 400,
-            "y": 100,
-            "input_tokens": 25,
-            "output_tokens": 5,
-            "guesses_executed": 1,
-        }
-    )
-    result = GoalLoop(backend=backend, planner=planner, locator=locator).run(
-        GoalRequest(goal="insert line chart", success_criteria="chart inserted")
-    )
-
-    assert result.status == "completed"
-    assert planner.states[0].inspect_frame is None
-    assert planner.states[1].inspect_frame is not None
-    assert planner.states[1].inspect_frame.width == 200
-    assert planner.states[1].inspect_frame.height == 200
-    assert "Charts group" in (planner.states[1].inspect_label or "")
-    assert planner.states[2].inspect_frame is None
-    assert result.usage["locator_calls"] == 2
-    assert result.usage["locator_input_tokens"] == 50
-
-
 def test_goal_loop_stops_repeating_multi_step_cycle():
     backend = FakeScreenBackend(width=40, height=40)
     cycle = [
@@ -866,49 +809,9 @@ def test_goal_loop_stops_repeating_multi_step_cycle():
         GoalRequest(goal="edit text", success_criteria="edited", max_steps=10)
     )
 
-    assert result.status == "needs_user"
+    assert result.status == "message"
     assert "2-step action cycle" in result.summary
     assert len(result.steps) == 4
-
-
-def test_goal_loop_aggregates_planner_and_locator_usage():
-    class MeteredPlanner(SequencePlanner):
-        def __init__(self, actions):
-            super().__init__(actions)
-            self.last_usage = {}
-
-        def next_action(self, state):
-            self.last_usage = {"input_tokens": 50, "output_tokens": 12}
-            return super().next_action(state)
-
-    backend = FakeScreenBackend(width=80, height=80)
-    planner = MeteredPlanner(
-        [
-            {"type": "click", "target": "Save"},
-            {"type": "done"},
-        ]
-    )
-    locator = LalcLocator(
-        locate_fn=lambda frame, description: {
-            "x": 10,
-            "y": 10,
-            "input_tokens": 100,
-            "output_tokens": 20,
-            "guesses_executed": 1,
-        }
-    )
-    result = GoalLoop(backend=backend, planner=planner, locator=locator).run(
-        GoalRequest(goal="save", success_criteria="saved")
-    )
-
-    assert result.usage["planner_calls"] == 2
-    assert result.usage["planner_input_tokens"] == 100
-    assert result.usage["planner_output_tokens"] == 24
-    assert result.usage["locator_input_tokens"] == 100
-    assert result.usage["locator_output_tokens"] == 20
-    assert result.usage["input_tokens"] == 200
-    assert result.usage["output_tokens"] == 44
-    assert result.usage["total_tokens"] == 244
 
 
 def test_goal_loop_reports_clipboard_feedback_after_copy():
@@ -932,7 +835,7 @@ def test_goal_loop_reports_clipboard_feedback_after_copy():
 
     assert result.status == "completed"
     assert backend.clipboard_reads == 1
-    assert sleeps == [0.08]
+    assert sleeps == [0.015]
     assert result.steps[0].message == (
         "pressed ^c; clipboard: 41 chars (That's actually a good point.\\nSecond line)"
     )
@@ -1020,99 +923,6 @@ def test_goal_loop_move_tracks_cursor_and_allows_targetless_click():
     assert result.steps[1].action_input == {"at_cursor": True, "button": "left", "count": 1}
 
 
-def test_goal_loop_near_cursor_refines_in_tight_crop_around_cursor():
-    class CursorCropLalc(FakeLalc):
-        def __init__(self):
-            super().__init__()
-            self.seen_sizes = []
-
-        async def locate(self, image, description, *, auto_probe=True):
-            self.locate_calls += 1
-            self.seen_sizes.append(image.size)
-
-            if self.locate_calls == 1:
-                return LocateResult(
-                    x=400.0,
-                    y=200.0,
-                    step1_xy=(390.0, 195.0),
-                    guesses_executed=1,
-                    gate_triggered=False,
-                    gate_reasons=[],
-                    input_tokens=50,
-                    output_tokens=10,
-                    mode_family="choice",
-                )
-
-            return LocateResult(
-                x=172.0,
-                y=155.0,
-                step1_xy=(170.0, 150.0),
-                guesses_executed=1,
-                gate_triggered=False,
-                gate_reasons=[],
-                input_tokens=40,
-                output_tokens=8,
-                mode_family="choice",
-            )
-
-    fake_lalc = CursorCropLalc()
-    backend = FakeScreenBackend(width=1000, height=800)
-    planner = SequencePlanner(
-        [
-            {"type": "move", "target": "Charts group"},
-            {"type": "click", "target": "Insert Line Chart icon", "near_cursor": True},
-            {"type": "done"},
-        ]
-    )
-    result = GoalLoop(
-        backend=backend,
-        planner=planner,
-        locator=LalcLocator(lalc=fake_lalc),
-    ).run(GoalRequest(goal="refine click", success_criteria="clicked"))
-
-    assert result.status == "completed"
-    assert fake_lalc.locate_calls == 2
-    assert fake_lalc.seen_sizes == [(1000, 800), (320, 320)]
-    # Crop around (400, 200) with side 320 -> left=240, top=40
-    assert backend.actions[1]["point"] == {"x": 240 + 172, "y": 40 + 155}
-    assert result.steps[1].action_input["near_cursor"] is True
-
-
-def test_lalc_locator_draws_cursor_marker_on_locate_and_near_point_images():
-    class ImageCapturingLalc(FakeLalc):
-        def __init__(self):
-            super().__init__()
-            self.probe_images = []
-            self.locate_images = []
-
-        async def probe(self, image):
-            self.probe_images.append(image.copy())
-            return await super().probe(image)
-
-        async def locate(self, image, description, *, auto_probe=True):
-            self.locate_images.append(image.copy())
-            return await super().locate(image, description, auto_probe=auto_probe)
-
-    raw_img = Image.new("RGB", (200, 200), (255, 255, 255))
-    buf = io.BytesIO()
-    raw_img.save(buf, format="PNG")
-    frame = ScreenFrame(frame_id="f-white", png=buf.getvalue(), width=200, height=200)
-
-    fake_lalc = ImageCapturingLalc()
-    locator = LalcLocator(lalc=fake_lalc)
-    locator.locate(frame, "button", cursor_xy=(100.0, 100.0))
-
-    assert fake_lalc.probe_images[0].getpixel((110, 100)) == (255, 255, 255)
-    assert fake_lalc.locate_images[0].getpixel((100, 100)) == (255, 255, 255)
-    assert fake_lalc.locate_images[0].getpixel((110, 100)) != (255, 255, 255)
-
-    locator.locate_near_point(frame, "button", (100.0, 100.0), crop_side=100)
-    near_img = fake_lalc.locate_images[1]
-    assert near_img.size == (100, 100)
-    assert near_img.getpixel((50, 50)) == (255, 255, 255)
-    assert near_img.getpixel((60, 50)) != (255, 255, 255)
-
-
 def test_goal_loop_executes_micro_batch_and_reports_unchanged_clipboard():
     class StaticClipboardBackend(FakeScreenBackend):
         def clipboard_text(self):
@@ -1155,25 +965,6 @@ def test_goal_loop_executes_micro_batch_and_reports_unchanged_clipboard():
     assert backend.actions[1] == {"type": "key", "keys": "^c"}
 
 
-def test_goal_loop_scroll_target_skips_high_res_refinement():
-    fake_lalc = FakeLalc()
-    backend = FakeScreenBackend(width=1920, height=1080)
-    planner = SequencePlanner(
-        [
-            {"type": "scroll", "direction": "down", "amount": 5, "point": "main feed"},
-            {"type": "done"},
-        ]
-    )
-    result = GoalLoop(
-        backend=backend,
-        planner=planner,
-        locator=LalcLocator(lalc=fake_lalc),
-    ).run(GoalRequest(goal="scroll", success_criteria="scrolled"))
-
-    assert result.status == "completed"
-    assert fake_lalc.locate_calls == 1
-
-
 def test_goal_loop_scroll_until_stops_when_visible_and_on_boundary():
     backend = FakeScreenBackend(width=80, height=80)
     sleeps = []
@@ -1190,6 +981,7 @@ def test_goal_loop_scroll_until_stops_when_visible_and_on_boundary():
                 "direction": "down",
                 "amount": 5,
                 "until": "comments section",
+                "target": "post body",
                 "max_scrolls": 5,
             },
             {"type": "done"},
@@ -1200,6 +992,7 @@ def test_goal_loop_scroll_until_stops_when_visible_and_on_boundary():
         planner=planner,
         sleep=sleeps.append,
         visibility_fn=visibility,
+        locator=LalcLocator(locate_fn=lambda frame, description: Point(10, 20)),
     ).run(GoalRequest(goal="find comments", success_criteria="comments visible"))
 
     assert result.status == "completed"
@@ -1232,6 +1025,7 @@ def test_goal_loop_scroll_until_stops_when_visible_and_on_boundary():
                     "direction": "down",
                     "amount": 5,
                     "until": "bottom footer",
+                    "target": "page content",
                     "max_scrolls": 5,
                 },
                 {"type": "done"},
@@ -1239,6 +1033,7 @@ def test_goal_loop_scroll_until_stops_when_visible_and_on_boundary():
         ),
         sleep=lambda _s: None,
         visibility_fn=lambda _frame, _desc: False,
+        locator=LalcLocator(locate_fn=lambda frame, description: Point(10, 20)),
     ).run(GoalRequest(goal="scroll", success_criteria="done"))
 
     assert boundary_result.status == "completed"
@@ -1284,44 +1079,18 @@ def test_goal_loop_marks_last_action_screen_unchanged():
 
     planner = SequencePlanner(
         [
-            {"type": "scroll", "direction": "down", "amount": 5},
+            {"type": "scroll", "direction": "down", "amount": 5, "target": "main pane"},
             {"type": "done"},
         ]
     )
-    result = GoalLoop(backend=StaticBackend(), planner=planner).run(
-        GoalRequest(goal="g", success_criteria="c")
-    )
+    result = GoalLoop(
+        backend=StaticBackend(),
+        planner=planner,
+        locator=LalcLocator(locate_fn=lambda frame, description: Point(10, 20)),
+    ).run(GoalRequest(goal="g", success_criteria="c"))
 
     assert result.status == "completed"
     assert planner.states[1].last_action["screen_unchanged"] is True
-
-
-def test_lalc_locator_caps_coarse_guess_when_refining():
-    class RecordingLalc:
-        def __init__(self):
-            self.calls = []
-            self.mode_family = None
-
-        async def probe(self, image):
-            return object()
-
-        async def locate(self, image, description, *, auto_probe=True, max_guesses=None):
-            self.calls.append((image.size, max_guesses))
-
-            if len(self.calls) == 1:
-                return {"x": 800, "y": 450}
-
-            return {"x": 320, "y": 320}
-
-    lalc = RecordingLalc()
-    frame = FakeScreenBackend(width=1600, height=900).observe()
-    located = LalcLocator(lalc=lalc).locate(frame, "target")
-
-    assert len(lalc.calls) == 2
-    assert lalc.calls[0][1] == 1
-    assert lalc.calls[1][1] is None
-    assert located.x > 0
-    assert located.y > 0
 
 
 def test_goal_loop_wait_until_changed_returns_early_on_change():
@@ -1366,11 +1135,11 @@ def test_goal_loop_wait_until_changed_returns_early_on_change():
     wait_result = result.steps[0]
     assert wait_result.result["until_changed"] is True
     assert wait_result.result["changed"] is True
-    assert wait_result.result["waited_ms"] == pytest.approx(400.0)
+    assert wait_result.result["waited_ms"] == pytest.approx(500.0)
     assert wait_result.action_input["changed"] is True
-    assert wait_result.action_input["waited_ms"] == pytest.approx(400.0)
+    assert wait_result.action_input["waited_ms"] == pytest.approx(500.0)
     assert kinds_changed(wait_result.message)
-    assert sleeps == pytest.approx([0.2, 0.2])
+    assert sleeps == pytest.approx([0.25, 0.25])
 
 
 def test_goal_loop_wait_until_changed_times_out_when_unchanged():
@@ -1411,11 +1180,11 @@ def test_goal_loop_wait_until_changed_times_out_when_unchanged():
     assert wait_result.result["waited_ms"] == pytest.approx(600.0)
     assert wait_result.action_input["changed"] is False
     assert "screen unchanged" in (wait_result.message or "")
-    assert sleeps == pytest.approx([0.2, 0.2, 0.2])
+    assert sleeps == pytest.approx([0.25, 0.25, 0.1])
 
 
-def test_default_post_action_delay_is_100():
-    assert DEFAULT_POST_ACTION_DELAY_MS == 100
+def test_default_post_action_delay_is_50():
+    assert DEFAULT_POST_ACTION_DELAY_MS == 50
 
 
 def kinds_changed(message):
@@ -1466,11 +1235,12 @@ def test_goal_loop_wait_settles_early_after_change():
     assert wait_result.status == "ok"
     assert wait_result.result["settle"] is True
     assert wait_result.result["changed"] is True
-    assert wait_result.result["waited_ms"] == pytest.approx(200.0)
+    expected_ms = (1000.0 / 3.0) + 250.0
+    assert wait_result.result["waited_ms"] == pytest.approx(expected_ms)
     assert wait_result.action_input["changed"] is True
-    assert wait_result.action_input["waited_ms"] == pytest.approx(200.0)
+    assert wait_result.action_input["waited_ms"] == pytest.approx(expected_ms)
     assert kinds_changed(wait_result.message)
-    assert sleeps == pytest.approx([0.2])
+    assert sleeps == pytest.approx([1.0 / 3.0, 0.25])
 
 
 def test_goal_loop_wait_settle_times_out_when_unchanged():
@@ -1508,9 +1278,9 @@ def test_goal_loop_wait_settle_times_out_when_unchanged():
     assert wait_result.status == "ok"
     assert wait_result.result["settle"] is True
     assert wait_result.result["changed"] is False
-    assert wait_result.result["waited_ms"] == pytest.approx(400.0)
+    assert wait_result.result["waited_ms"] == pytest.approx(600.0)
     assert "screen unchanged" in (wait_result.message or "")
-    assert sleeps == pytest.approx([0.2, 0.2])
+    assert sleeps == pytest.approx([0.2, 0.25, 0.15])
 
 
 def test_goal_loop_skips_redundant_back_to_back_wait():
@@ -1545,11 +1315,57 @@ def test_goal_loop_skips_redundant_back_to_back_wait():
 
     result = loop.run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
 
-    assert result.steps[0].result["waited_ms"] == pytest.approx(400.0)
+    assert result.steps[0].result["waited_ms"] == pytest.approx(600.0)
     assert result.steps[1].result["skipped"] is True
     assert result.steps[1].result["waited_ms"] == pytest.approx(0.0)
     assert "skipped redundant wait" in (result.steps[1].message or "")
-    assert sleeps == pytest.approx([0.2, 0.2])
+    assert sleeps == pytest.approx([0.2, 0.25, 0.15])
+
+
+def test_goal_loop_skips_redundant_wait_after_settled_window_change():
+    class WindowChangingBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.initial = _solid_frame("static", (255, 255, 255))
+            self.window_calls = 0
+
+        def observe(self):
+            return self.initial
+
+        def windows(self):
+            self.window_calls += 1
+            title = (
+                "New Tab - Google Chrome" if self.window_calls == 1 else "Reddit - Google Chrome"
+            )
+            return [{"title": title, "foreground": True}]
+
+    now = [0.0]
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    planner = SequencePlanner(
+        [
+            {"type": "wait", "duration_ms": 600},
+            {"type": "wait", "duration_ms": 1500},
+            {"type": "done", "summary": "done"},
+        ]
+    )
+    loop = GoalLoop(
+        backend=WindowChangingBackend(),
+        planner=planner,
+        sleep=fake_sleep,
+    )
+    loop._clock = lambda: now[0]
+
+    result = loop.run(GoalRequest(goal="g", success_criteria="c", max_steps=5))
+
+    assert result.steps[0].result["waited_ms"] == pytest.approx(600.0)
+    assert result.steps[1].result["skipped"] is True
+    assert result.steps[1].result["waited_ms"] == pytest.approx(0.0)
+    assert sleeps == pytest.approx([0.2, 0.25, 0.15])
 
 
 def test_goal_loop_wait_fixed_true_disables_settle():
@@ -1649,94 +1465,6 @@ def test_goal_loop_batch_interrupts_on_unexpected_screen_change():
     assert result.final_frame.frame_id == "black"
 
 
-def test_goal_loop_drag_grounds_descriptions_concurrently():
-    class ConcurrentLalc(FakeLalc):
-        def __init__(self):
-            super().__init__()
-            self.active = 0
-            self.max_active = 0
-
-        async def locate(self, image, description, *, auto_probe=True):
-            self.active += 1
-            self.max_active = max(self.max_active, self.active)
-            await asyncio.sleep(0.01)
-            self.active -= 1
-            self.locate_calls += 1
-
-            return {
-                "x": 10 if description == "source item" else 60,
-                "y": 20,
-                "confidence": 0.9,
-            }
-
-    lalc = ConcurrentLalc()
-    backend = FakeScreenBackend(width=80, height=80)
-    planner = SequencePlanner(
-        [
-            {"type": "drag", "start": "source item", "end": "dest item"},
-            {"type": "done", "summary": "dragged"},
-        ]
-    )
-    result = GoalLoop(
-        backend=backend,
-        planner=planner,
-        locator=LalcLocator(lalc=lalc),
-    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
-
-    assert result.status == "completed"
-    assert lalc.probe_calls == 1
-    assert lalc.locate_calls == 2
-    assert lalc.max_active == 2
-    assert backend.actions[0]["start"] == {"x": 10, "y": 20}
-    assert backend.actions[0]["end"] == {"x": 60, "y": 20}
-
-
-def test_lalc_locator_saves_probe_cache_after_fresh_probe(monkeypatch, tmp_path):
-    import cecli.helpers.computer_use.grounding.probe_cache as probe_cache
-
-    saved = []
-
-    def fake_save(api, model_name, mode_family, *, cache_path=None):
-        saved.append((api, model_name, mode_family, cache_path))
-
-    monkeypatch.setattr(probe_cache, "save_cached_mode_family", fake_save)
-    cache_path = tmp_path / "probe_cache.json"
-    frame = FakeScreenBackend(width=20, height=20).observe()
-
-    fake_lalc = FakeLalc()
-    locator = LalcLocator(
-        lalc=fake_lalc,
-        probe_cache_key=("system_one", "von-latest"),
-        probe_cache_path=cache_path,
-    )
-    located = locator.locate(frame, "button")
-
-    assert located.x == 42
-    assert saved == [("system_one", "von-latest", "choice", cache_path)]
-
-    locator.locate(frame, "cancel")
-    assert len(saved) == 1
-
-    preset_lalc = FakeLalc()
-    preset_lalc.mode_family = "choice"
-    preset_locator = LalcLocator(
-        lalc=preset_lalc,
-        probe_cache_key=("other", "model"),
-        probe_cache_path=cache_path,
-    )
-    preset_locator.locate(frame, "button")
-    assert len(saved) == 1
-
-    near_lalc = FakeLalc()
-    near_locator = LalcLocator(
-        lalc=near_lalc,
-        probe_cache_key=("api", "model"),
-        probe_cache_path=cache_path,
-    )
-    near_locator.locate_near_point(frame, "button", (10.0, 10.0), crop_side=20)
-    assert saved[-1] == ("api", "model", "choice", cache_path)
-
-
 def _solid_frame(frame_id, color):
     image = Image.new("RGB", (40, 40), color)
     buffer = io.BytesIO()
@@ -1748,3 +1476,415 @@ def _solid_frame(frame_id, color):
         width=40,
         height=40,
     )
+
+
+def test_goal_loop_batch_assertion_fast_fails_remaining_actions():
+    class WindowBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.frame_a = _solid_frame("fa", (255, 255, 255))
+            self.frame_b = _solid_frame("fb", (0, 0, 0))
+            self.active_window = "Google Chrome"
+            self.keys_sent = []
+            self.current = self.frame_a
+
+        def observe(self):
+            return self.current
+
+        def windows(self):
+            return [{"title": self.active_window, "foreground": True}]
+
+        def key(self, keys, repeat=1):
+            self.keys_sent.append(keys)
+
+            return {"ok": True}
+
+    backend = WindowBackend()
+    planner = SequencePlanner(
+        [
+            {
+                "actions": [
+                    {"type": "key", "keys": "~r", "expect": "window_changed"},
+                    {"type": "key", "keys": "{ENTER}"},
+                ]
+            },
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    loop = GoalLoop(backend=backend, planner=planner, sleep=lambda _s: None)
+    loop._last_active_window = "Google Chrome"
+    request = GoalRequest(goal="g", success_criteria="c", max_steps=4)
+    step_res, _terminal = loop._execute_batch(
+        1,
+        "batch",
+        {
+            "actions": [
+                {"type": "key", "keys": "~r", "expect": "window_changed"},
+                {"type": "key", "keys": "{ENTER}"},
+            ]
+        },
+        backend.frame_a,
+        request,
+        stop_check=lambda: None,
+    )
+
+    assert step_res.status == "failed"
+    assert "batch assertion failed: expected window_changed" in step_res.message
+    assert "skipped 1 remaining action" in step_res.message
+    assert backend.keys_sent == ["~r"]
+
+
+def test_goal_loop_batch_assertion_passes_and_continues():
+    class WindowBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.frame_a = _solid_frame("fa", (255, 255, 255))
+            self.frame_b = _solid_frame("fb", (0, 0, 0))
+            self.active_window = "Google Chrome"
+            self.keys_sent = []
+            self.current = self.frame_a
+
+        def observe(self):
+            return self.current
+
+        def windows(self):
+            return [{"title": self.active_window, "foreground": True}]
+
+        def key(self, keys, repeat=1):
+            self.keys_sent.append(keys)
+
+            if keys == "~r":
+                self.active_window = "Run"
+                self.current = self.frame_b
+
+            return {"ok": True}
+
+    backend = WindowBackend()
+    planner = SequencePlanner([])
+    loop = GoalLoop(backend=backend, planner=planner, sleep=lambda _s: None)
+    loop._last_active_window = "Google Chrome"
+    request = GoalRequest(goal="g", success_criteria="c", max_steps=4)
+    step_res, _terminal = loop._execute_batch(
+        1,
+        "batch",
+        {
+            "actions": [
+                {
+                    "type": "key",
+                    "keys": "~r",
+                    "expect": {
+                        "window_changed": True,
+                        "screen_changed": True,
+                        "active_window_contains": "run",
+                    },
+                },
+                {"type": "key", "keys": "{ENTER}"},
+            ]
+        },
+        backend.frame_a,
+        request,
+        stop_check=lambda: None,
+    )
+
+    assert step_res.status == "ok"
+    assert backend.keys_sent == ["~r", "{ENTER}"]
+
+
+def test_goal_loop_skips_full_screen_and_repeat_inspect():
+    from cecli.helpers.computer_use.grounding.direct_vlm import LocatedPoint
+
+    locator_calls = []
+
+    class CountingLocator:
+        def locate(self, frame, description, **_kwargs):
+            locator_calls.append((frame.frame_id, description))
+            return LocatedPoint(x=20.0, y=20.0, confidence=0.9)
+
+    class StaticBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.initial = _solid_frame("static", (255, 255, 255))
+
+        def observe(self):
+            return self.initial
+
+    backend = StaticBackend()
+    planner = SequencePlanner(
+        [
+            {"type": "inspect", "target": "current desktop screenshot", "size": 800},
+            {"type": "inspect", "target": "Save button icon", "size": 200},
+            {"type": "inspect", "target": "Save button icon", "size": 200},
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    loop = GoalLoop(
+        backend=backend, planner=planner, locator=CountingLocator(), sleep=lambda _s: None
+    )
+    request = GoalRequest(goal="g", success_criteria="c", max_steps=6)
+
+    result = loop.run(request)
+
+    assert result.status == "completed"
+    assert result.steps[0].result["skipped"] is True
+    assert "full desktop screenshot" in (result.steps[0].message or "")
+    assert result.steps[2].result["skipped"] is True
+    assert "already inspected" in (result.steps[2].message or "")
+    assert len(locator_calls) == 1
+
+
+def test_goal_loop_redirects_taskbar_click_to_focus_window():
+    locator_calls = []
+
+    class WindowBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.focused = []
+
+        def windows(self):
+            return [
+                {"title": "Untitled - Notepad", "process": "notepad.exe", "hwnd": 1},
+                {"title": "Google Chrome", "process": "chrome.exe", "hwnd": 2},
+            ]
+
+        def activate(self, window=None, **_kwargs):
+            self.focused.append(window)
+            return {"ok": True, "message": f"focused {window}"}
+
+    class CountingLocator:
+        def locate(self, frame, description, **_kwargs):
+            locator_calls.append(description)
+            return Point(10, 10)
+
+    backend = WindowBackend()
+    planner = SequencePlanner(
+        [
+            {"type": "click", "target": "Notepad icon in taskbar"},
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        locator=CountingLocator(),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert result.status == "completed"
+    assert result.steps[0].action == "focus_window"
+    assert backend.focused == ["Untitled - Notepad"]
+    assert locator_calls == []
+    assert not any(action["type"] == "click" for action in backend.actions)
+
+
+def test_goal_loop_scroll_target_optional():
+    backend = FakeScreenBackend(width=40, height=40)
+    locate_calls = []
+
+    def tracking_locate(frame, description):
+        locate_calls.append(description)
+        return Point(10, 20)
+
+    planner = SequencePlanner(
+        [
+            {"type": "scroll", "direction": "down", "amount": 5},
+            {"type": "scroll", "direction": "down", "amount": 5, "target": "comments"},
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        locator=LalcLocator(locate_fn=tracking_locate),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert result.status == "completed"
+    assert result.steps[0].status == "ok"
+    assert result.steps[1].status == "ok"
+    assert locate_calls == ["comments"]
+    assert len(backend.actions) == 2
+
+
+def test_goal_loop_skips_focus_window_when_already_active():
+    class WindowBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.activated = []
+
+        def windows(self):
+            return [
+                {
+                    "title": "New Tab - Google Chrome",
+                    "process": "chrome.exe",
+                    "hwnd": 1,
+                    "foreground": True,
+                },
+            ]
+
+        def activate(self, window=None, **_kwargs):
+            self.activated.append(window)
+            return {"ok": True, "message": f"focused {window}"}
+
+    sleeps = []
+    backend = WindowBackend()
+    planner = SequencePlanner(
+        [
+            {"type": "focus_window", "window": "New Tab"},
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        sleep=sleeps.append,
+        post_action_delay_ms=100,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert result.status == "completed"
+    assert result.steps[0].status == "ok"
+    assert result.steps[0].result["skipped"] is True
+    assert "already active" in (result.steps[0].message or "")
+    assert backend.activated == []
+    assert sleeps == []
+
+
+def test_goal_loop_launch_app_focuses_open_or_launches_closed():
+    class WindowBackend(FakeScreenBackend):
+        def __init__(self, entries):
+            super().__init__(width=40, height=40)
+            self._entries = entries
+            self.activated = []
+
+        def windows(self):
+            return list(self._entries)
+
+        def activate(self, window=None, **_kwargs):
+            self.activated.append(window)
+            return {"ok": True, "message": f"focused {window}"}
+
+    open_backend = WindowBackend([{"title": "Google Chrome", "process": "chrome.exe", "hwnd": 1}])
+    res_open = GoalLoop(
+        backend=open_backend,
+        planner=SequencePlanner([{"type": "launch_app", "app": "chrome"}, {"type": "done"}]),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert res_open.status == "completed"
+    assert res_open.steps[0].action == "focus_window"
+    assert open_backend.activated == ["Google Chrome"]
+    assert open_backend.actions == []
+
+    closed_backend = WindowBackend([])
+    res_closed = GoalLoop(
+        backend=closed_backend,
+        planner=SequencePlanner(
+            [
+                {"type": "launch_app"},
+                {"type": "launch_app", "app": "notepad"},
+                {"type": "done"},
+            ]
+        ),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert res_closed.status == "completed"
+    assert res_closed.steps[0].status == "error"
+    assert res_closed.steps[0].message == "launch_app requires an app name"
+    assert res_closed.steps[1].action == "launch_app"
+    assert res_closed.steps[1].status == "ok"
+    assert res_closed.steps[1].message == "launched app notepad"
+    assert closed_backend.actions == [
+        {"type": "key", "keys": "~r"},
+        {"type": "type_text", "text": "notepad"},
+        {"type": "key", "keys": "{ENTER}"},
+    ]
+
+    spaced_backend = WindowBackend([])
+    res_spaced = GoalLoop(
+        backend=spaced_backend,
+        planner=SequencePlanner(
+            [
+                {"type": "launch_app", "app": "Google Chrome"},
+                {"type": "done"},
+            ]
+        ),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=3))
+
+    assert res_spaced.status == "completed"
+    assert spaced_backend.actions == [
+        {"type": "key", "keys": "^{ESC}"},
+        {"type": "type_text", "text": "Google Chrome"},
+        {"type": "key", "keys": "{ENTER}"},
+    ]
+
+    already_quoted_backend = WindowBackend([])
+    GoalLoop(
+        backend=already_quoted_backend,
+        planner=SequencePlanner(
+            [
+                {"type": "launch_app", "app": '"Google Chrome"'},
+                {"type": "done"},
+            ]
+        ),
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=3))
+
+    assert already_quoted_backend.actions[1] == {"type": "type_text", "text": '"Google Chrome"'}
+
+
+def test_should_skip_prefetch_restricts_to_non_visual_continuations():
+    from cecli.helpers.computer_use.utils.action_results import _should_skip_prefetch
+
+    for skipped in ("wait", "click", "launch_app", "focus_window", "done", "ask", "message"):
+        assert _should_skip_prefetch(skipped, {"type": skipped}) is True
+
+    assert _should_skip_prefetch("scroll", {"type": "scroll", "until": "comments"}) is True
+    assert _should_skip_prefetch("key", {"type": "key", "keys": "^c"}) is False
+    assert _should_skip_prefetch("type_text", {"type": "type_text", "text": "hello"}) is False
+
+
+def test_goal_loop_skips_observe_after_skipped_focus_window_with_queued_action():
+    class CountingWindowBackend(FakeScreenBackend):
+        def __init__(self):
+            super().__init__(width=40, height=40)
+            self.observe_calls = 0
+
+        def observe(self):
+            self.observe_calls += 1
+            return super().observe()
+
+        def activate(self, window=None, **_kwargs):
+            return {"ok": True, "message": f"focused {window}"}
+
+        def windows(self):
+            return [
+                {
+                    "title": "New Tab - Google Chrome",
+                    "process": "chrome.exe",
+                    "hwnd": 1,
+                    "foreground": True,
+                },
+            ]
+
+    class QueuedPlanner(SequencePlanner):
+        def has_queued_deterministic_action(self):
+            return len(self._actions) > 0 and self._actions[0].get("type") in ("key", "type_text")
+
+    backend = CountingWindowBackend()
+    planner = QueuedPlanner(
+        [
+            {"type": "focus_window", "window": "New Tab"},
+            {"type": "key", "keys": "^l"},
+            {"type": "done", "summary": "ok"},
+        ]
+    )
+    result = GoalLoop(
+        backend=backend,
+        planner=planner,
+        sleep=lambda _s: None,
+    ).run(GoalRequest(goal="g", success_criteria="c", max_steps=4))
+
+    assert result.status == "completed"
+    assert result.steps[0].result["skipped"] is True
+    assert backend.observe_calls == 2

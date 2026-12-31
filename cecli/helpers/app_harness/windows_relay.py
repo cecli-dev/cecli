@@ -9,6 +9,7 @@ only the standard library so it can run without the rest of cecli on sys.path.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import socket
@@ -16,6 +17,8 @@ import sys
 import urllib.error
 import urllib.request
 from typing import Any
+
+_BRIDGE_CACHE: dict[str, tuple[int, dict[str, Any]]] = {}
 
 DEFAULT_TIMEOUT_MS = 30_000
 _REFUSED_ERRNOS = (111, 10061)
@@ -46,7 +49,14 @@ def main() -> int:
         response = _respond(line)
 
         try:
-            stdout.write(json.dumps(response, ensure_ascii=True).encode("utf-8") + b"\n")
+            raw_body = response.pop("_raw_body", None)
+
+            if isinstance(raw_body, (bytes, bytearray)):
+                response["body_len"] = len(raw_body)
+                stdout.write(json.dumps(response, ensure_ascii=True).encode("utf-8") + b"\n")
+                stdout.write(raw_body)
+            else:
+                stdout.write(json.dumps(response, ensure_ascii=True).encode("utf-8") + b"\n")
             stdout.flush()
         except (BrokenPipeError, OSError):
             break
@@ -92,12 +102,69 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         return _error(request_id, "invalid_request", str(exc))
 
-    url = f"http://{host}:{port}{path}"
     payload = request.get("payload")
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     timeout = _timeout_seconds(request.get("timeout_ms"))
 
-    return _send_request(request_id, url, method, data, token, timeout)
+    return _send_request_fast(request_id, host, port, path, method, data, token, timeout)
+
+
+def _send_request_fast(
+    request_id: Any,
+    host: str,
+    port: int,
+    path: str,
+    method: str,
+    data: bytes | None,
+    token: str,
+    timeout: float,
+) -> dict[str, Any]:
+    headers = {
+        "X-Cecli-Token": token,
+        "Content-Type": "application/json",
+        "Accept": "application/json, image/png",
+        "Connection": "close",
+    }
+    conn: http.client.HTTPConnection | None = None
+
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conn.request(method, path, body=data, headers=headers)
+        response = conn.getresponse()
+        body = response.read()
+        status = int(response.status)
+        reason = str(response.reason or "")
+
+        if status >= 400:
+            return _error(
+                request_id,
+                "http",
+                f"bridge HTTP error {status}: {reason}",
+                status=status,
+                reason=reason,
+                body=body,
+            )
+
+        return {
+            "id": request_id,
+            "ok": True,
+            "status": status,
+            "reason": reason,
+            **({"_raw_body": body} if len(body) > 1024 else {"body_b64": _encode_body(body)}),
+        }
+    except (TimeoutError, socket.timeout) as exc:
+        return _error(request_id, "timeout", str(exc) or "the bridge timed out")
+    except OSError as exc:
+        kind = "connection_refused" if _is_refused(exc) else "connect_failed"
+        return _error(request_id, kind, str(exc))
+    except Exception as exc:
+        return _error(request_id, "internal", f"relay failed: {exc}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
 
 def _send_request(
@@ -191,12 +258,27 @@ def _read_bridge_file(path: str) -> dict[str, Any] | None:
     expanded = os.path.expandvars(os.path.expanduser(path))
 
     try:
+        mtime_ns = os.stat(expanded).st_mtime_ns
+    except OSError:
+        _BRIDGE_CACHE.pop(expanded, None)
+        return None
+
+    cached = _BRIDGE_CACHE.get(expanded)
+
+    if cached is not None and cached[0] == mtime_ns:
+        return cached[1]
+
+    try:
         with open(expanded, "r", encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
 
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+
+    _BRIDGE_CACHE[expanded] = (mtime_ns, data)
+    return data
 
 
 def _read_error_body(exc: urllib.error.HTTPError) -> bytes:

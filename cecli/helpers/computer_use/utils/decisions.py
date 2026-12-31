@@ -17,6 +17,11 @@ from cecli.helpers.computer_use.utils.image_utils import (
 def locator_decision_client(locator: Any) -> tuple[Any, Any]:
     """Return ``(client, lalc)`` from a locator, with either possibly ``None``."""
 
+    direct_client = getattr(locator, "decision_client", None)
+
+    if direct_client is not None:
+        return direct_client, None
+
     lalc = getattr(locator, "_lalc", None)
 
     return getattr(lalc, "client", None), lalc
@@ -38,7 +43,7 @@ def decision_state_from_png(
     text: str,
     image_name: str,
     *,
-    max_side: int = 960,
+    max_side: int = 1280,
 ) -> List[Dict[str, Any]]:
     """Decode RGB PNG bytes, resize for decisions, and build an image state."""
 

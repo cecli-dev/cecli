@@ -142,6 +142,9 @@ def start_desktop_bridge(
 ) -> threading.Thread:
     """Run the HTTP bridge on a daemon thread until the process exits."""
     from cecli.helpers.desktop.bridge import ServerConfig, run_server
+    from cecli.helpers.desktop.parent_death import arm_parent_death
+
+    arm_parent_death()
 
     config = ServerConfig(
         options["host"],
@@ -184,13 +187,17 @@ def _run_bridge_loop(coroutine: Any) -> None:
     workspace session beyond the embedded one would then fail to spawn and sit
     in ``starting`` forever, so the bridge thread gets its own Proactor loop.
     """
-    loop_type = getattr(asyncio, "ProactorEventLoop", None) if os.name == "nt" else None
-
-    if loop_type is None:
+    if os.name != "nt":
         asyncio.run(coroutine)
         return
 
-    loop = loop_type()
+    from cecli.helpers.windows.asyncio_windows import new_proactor_event_loop
+
+    loop = new_proactor_event_loop()
+
+    if loop is None:
+        asyncio.run(coroutine)
+        return
     try:
         asyncio.set_event_loop(loop)
         loop.run_until_complete(coroutine)

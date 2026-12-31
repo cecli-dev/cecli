@@ -103,6 +103,10 @@ class GoalState:
     cursor_xy: Optional[tuple[float, float]] = None
     windows: Optional[list[str]] = None
     active_window: Optional[str] = None
+    active_window_is_dialog: bool = False
+    steering: list[str] = field(default_factory=list)
+    elapsed_since_last_action_ms: Optional[int] = None
+    clipboard_preview: Optional[str] = None
 
     @property
     def frame_id(self) -> Optional[str]:

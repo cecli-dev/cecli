@@ -560,6 +560,31 @@ def test_set_reasoning_effort_unsets():
     assert model.extra_params["extra_body"] == {"reasoning": {"max_tokens": 2048}}
 
 
+def test_set_reasoning_effort_none_preserves_nested_for_responses_and_openrouter():
+    from cecli.models import Model
+
+    or_model = Model("openrouter/deepseek/deepseek-v4.1-flash-1214")
+    or_model.extra_params = {"extra_body": {"reasoning": {"effort": "medium"}, "other": 1}}
+    or_model.set_reasoning_effort("none")
+    assert or_model.extra_params["extra_body"] == {"reasoning": {"effort": "none"}, "other": 1}
+
+    or_model.set_reasoning_effort(None)
+    assert or_model.extra_params["extra_body"] == {"other": 1}
+
+    resp_model = Model("gpt-4")
+    resp_model.model_config_defaults = {"llm": {"mode": "responses"}}
+    resp_model.extra_params = {"extra_body": {"store": False}}
+    assert resp_model.build_reasoning_kwargs("none") == {
+        "extra_body": {"reasoning": {"effort": "none"}}
+    }
+    assert resp_model.extra_params == {"extra_body": {"store": False}}
+    resp_model.set_reasoning_effort("none")
+    assert resp_model.extra_params["extra_body"] == {
+        "store": False,
+        "reasoning": {"effort": "none"},
+    }
+
+
 def test_model_init_override_reasoning_effort_wins(tmp_path, monkeypatch):
     from cecli.models import Model, model_info_manager
 

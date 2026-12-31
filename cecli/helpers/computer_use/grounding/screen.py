@@ -106,6 +106,21 @@ class FakeScreenBackend:
 
         return _ok("drag", f"dragged {start_point.to_dict()} -> {end_point.to_dict()}")
 
+    def select(self, start: PointLike, end: PointLike) -> BackendResult:
+        """Record a click + Shift+Click range selection from ``start`` to ``end``."""
+
+        start_point = _as_point(start)
+        end_point = _as_point(end)
+        self.actions.append(
+            {
+                "type": "select",
+                "start": start_point.to_dict(),
+                "end": end_point.to_dict(),
+            }
+        )
+
+        return _ok("select", f"selected {start_point.to_dict()} -> {end_point.to_dict()}")
+
     def scroll(
         self,
         direction: str,

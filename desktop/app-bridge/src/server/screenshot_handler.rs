@@ -183,6 +183,17 @@ fn capture_image(
     include_metadata: bool,
 ) -> Result<(Vec<u8>, Option<ScreenshotMetadata>), ErrorInfo> {
     if direct_jpeg {
+        if crop_rect.is_none() {
+            if let Some(result) = backend.screenshot_jpeg(capture, max_side, jpeg_quality) {
+                let bytes = result?;
+                let metadata = if include_metadata {
+                    Some(build_metadata(backend, capture, None)?)
+                } else {
+                    None
+                };
+                return Ok((bytes, metadata));
+            }
+        }
         let mut crop_meta: Option<(u32, u32, i32, i32)> = None;
         let bytes = match (backend.screenshot_rgba(capture), crop_rect) {
             (Some(Ok((width, height, rgba))), Some(rect)) => {

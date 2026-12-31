@@ -206,6 +206,19 @@ impl Backend for WindowsBackend {
         Some(screenshot::capture_window_rgba(&window))
     }
 
+    fn screenshot_jpeg(
+        &self,
+        request: &ScreenshotRequest,
+        max_side: Option<u32>,
+        quality: u8,
+    ) -> Option<Result<Vec<u8>, ErrorInfo>> {
+        if request.full_screen {
+            return Some(screenshot::capture_full_screen_jpeg(max_side, quality));
+        }
+
+        None
+    }
+
     fn screenshot_metadata(
         &self,
         request: &ScreenshotRequest,

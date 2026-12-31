@@ -57,7 +57,12 @@ click==8.3.1 ; sys_platform != 'emscripten'
 colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   click
+    #   colorlog
     #   tqdm
+colorlog==6.12.0
+    # via
+    #   -c requirements/common-constraints.txt
+    #   rapidocr
 configargparse==1.7.1
     # via
     #   -c requirements/common-constraints.txt
@@ -205,12 +210,23 @@ numpy==2.3.5
     #   -r requirements/requirements.in
     #   moonshine-voice
     #   onnxruntime
+    #   opencv-python-headless
+    #   rapidocr
     #   rustworkx
+    #   shapely
     #   soundfile
+omegaconf==2.4.0
+    # via
+    #   -c requirements/common-constraints.txt
+    #   rapidocr
 onnxruntime==1.29.0
     # via
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
+opencv-python-headless==5.1.0.95
+    # via
+    #   -c requirements/common-constraints.txt
+    #   rapidocr
 orjson==3.11.9
     # via
     #   -c requirements/common-constraints.txt
@@ -238,6 +254,7 @@ pillow==12.3.0
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
     #   cecli-browser-harness
+    #   rapidocr
 platformdirs==4.5.0
     # via
     #   -c requirements/common-constraints.txt
@@ -263,6 +280,10 @@ py-cymbal==0.2.1
     # via
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
+pyclipper==1.4.0
+    # via
+    #   -c requirements/common-constraints.txt
+    #   rapidocr
 pycparser==2.23 ; implementation_name != 'PyPy'
     # via
     #   -c requirements/common-constraints.txt
@@ -321,7 +342,13 @@ pyyaml==6.0.3
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
     #   huggingface-hub
+    #   omegaconf
+    #   rapidocr
 rapidfuzz==3.14.5
+    # via
+    #   -c requirements/common-constraints.txt
+    #   -r requirements/requirements.in
+rapidocr==3.10.1
     # via
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
@@ -336,6 +363,7 @@ requests==2.32.5
     #   -r requirements/requirements.in
     #   huggingface-hub
     #   moonshine-voice
+    #   rapidocr
 rich==14.2.0
     # via
     #   -c requirements/common-constraints.txt
@@ -350,6 +378,10 @@ rustworkx==0.17.1
     # via
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in
+shapely==2.2.0
+    # via
+    #   -c requirements/common-constraints.txt
+    #   rapidocr
 shtab==1.8.0
     # via
     #   -c requirements/common-constraints.txt
@@ -358,6 +390,7 @@ six==1.17.0
     # via
     #   -c requirements/common-constraints.txt
     #   python-dateutil
+    #   rapidocr
 smmap==5.0.2
     # via
     #   -c requirements/common-constraints.txt
@@ -413,6 +446,7 @@ tqdm==4.67.1
     #   -r requirements/requirements.in
     #   huggingface-hub
     #   moonshine-voice
+    #   rapidocr
     # via
     #   -c requirements/common-constraints.txt
     #   -r requirements/requirements.in

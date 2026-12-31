@@ -31,6 +31,9 @@ class StreamResponseAccumulator:
         if chunk is None or isinstance(chunk, str):
             return ("", "")
 
+        if _field(chunk, "usage") is not None:
+            self.last_usage_chunk = chunk
+
         choice = _first_choice(chunk)
 
         if choice is None:
@@ -40,9 +43,6 @@ class StreamResponseAccumulator:
 
         if reason:
             self.finish_reason = str(reason)
-
-        if _field(chunk, "usage") is not None:
-            self.last_usage_chunk = chunk
 
         delta = _field(choice, "delta")
 

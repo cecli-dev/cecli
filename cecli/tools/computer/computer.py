@@ -16,7 +16,7 @@ from cecli.helpers.computer_use.manager import (
 from cecli.tools.utils.base_tool import BaseTool
 from cecli.tools.utils.responses import ToolResponse
 
-ACTIONS = ("dispatch", "status", "cancel", "replace")
+ACTIONS = ("dispatch", "status", "cancel", "replace", "steer")
 
 
 class Tool(BaseTool):
@@ -31,7 +31,8 @@ class Tool(BaseTool):
                 "Dispatch and steer an asynchronous whole-screen computer-use goal loop. "
                 "action='dispatch' starts a natural-language goal and returns immediately; "
                 "'status' inspects active and queued goals; 'cancel' stops a goal; "
-                "'replace' cancels the current goal and queues a new one."
+                "'replace' cancels the current goal and queues a new one; 'steer' sends a "
+                "mid-run command to the active goal loop."
             ),
             "parameters": {
                 "type": "object",
@@ -42,23 +43,24 @@ class Tool(BaseTool):
                         "description": (
                             "Operation to perform: dispatch starts a new goal, status "
                             "inspects progress, cancel stops a goal, replace swaps the "
-                            "active goal for a new one."
+                            "active goal for a new one, steer sends a mid-run command to "
+                            "the active goal."
                         ),
                     },
                     "goal": {
                         "type": "string",
                         "description": (
-                            "Concise, concrete natural-language computer-use goal (1-2 sentences). "
+                            "Concise, concrete natural-language goal or steering command (1-2 sentences). "
                             "State only the requested outcome; avoid speculative 'if X happens' "
                             "branches, low-level UI instructions, or unrequested formatting/save steps. "
-                            "Required for action='dispatch' and 'replace'."
+                            "Required for action='dispatch', 'replace', and 'steer'."
                         ),
                     },
                     "goal_id": {
                         "type": "string",
                         "description": (
-                            "Optional goal id for targeted cancellation. Only used with "
-                            "action='cancel'."
+                            "Optional goal id for targeted cancellation or steering. "
+                            "Used with action='cancel' or 'steer'."
                         ),
                     },
                     "success_criteria": {
@@ -85,7 +87,7 @@ class Tool(BaseTool):
         success_criteria=None,
         **kwargs,
     ):
-        """Validate config, dispatch a goal, or inspect/cancel/replace active loops."""
+        """Validate config, dispatch, steer, or inspect/cancel/replace active loops."""
 
         response = ToolResponse(cls.NORM_NAME)
         parsed = parse_computer_use_config(getattr(coder, "agent_config", None) or {})
@@ -194,6 +196,17 @@ class Tool(BaseTool):
                 ),
                 True,
             )
+
+        if action_name == "steer":
+            if not str(goal or "").strip():
+                response.append_error("action='steer' requires a non-empty goal.")
+                return None, False
+
+            if manager is None:
+                response.append_error("No active goal loop to steer.")
+                return None, False
+
+            return manager.steer(goal, goal_id=goal_id), True
 
         response.append_error(f"Unknown action '{action_name}'. Use one of: {', '.join(ACTIONS)}.")
         return None, False

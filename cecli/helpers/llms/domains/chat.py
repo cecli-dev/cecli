@@ -98,6 +98,15 @@ def chat_payload(
 
     payload.update(resolved.get("extra_body") or {})
     payload.update(kwargs.get("extra_body") or {})
+
+    # OpenRouter rejects payloads containing both flat reasoning_effort and reasoning.effort.
+    if (
+        isinstance(payload.get("reasoning"), dict)
+        and "effort" in payload["reasoning"]
+        and "reasoning_effort" in payload
+    ):
+        payload.pop("reasoning_effort", None)
+
     return payload
 
 

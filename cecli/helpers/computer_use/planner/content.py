@@ -23,6 +23,17 @@ def _planner_system_prompt() -> str:
     return str(load_planner_prompts().get("main_system", "")).strip()
 
 
+def _single_vlm_system_extra() -> str:
+    return str(
+        load_planner_prompts().get(
+            "single_vlm_system_extra",
+            "Single-VLM fast mode is active. There is no separate locator, critic, "
+            "or decisions model. Every coordinate-bearing action MUST include explicit "
+            "normalized 0..1000 x and y coordinates; act directly on those coordinates.",
+        )
+    ).strip()
+
+
 def _compact_history_prompt() -> str:
     return str(
         load_planner_prompts().get(
@@ -100,7 +111,7 @@ def _encode_planner_frame(
     cursor_xy: Optional[tuple[float, float]],
     max_side: int = 1280,
 ) -> str:
-    """Return a JPEG data URL of ``png``, cursor-marked and downscaled to ``max_side``."""
+    """Return a JPEG data URL of ``png``, downscaled to ``max_side``."""
 
     from cecli.helpers.computer_use.utils.image_utils import (
         decode_rgb_image,
@@ -108,7 +119,7 @@ def _encode_planner_frame(
         resize_image_to_max_side,
     )
 
-    frame_png = _annotate_cursor_png(png, cursor_xy) if cursor_xy is not None else png
+    frame_png = png
 
     try:
         image = decode_rgb_image(frame_png)
@@ -127,6 +138,8 @@ def _build_step_content(
     *,
     include_header: bool = True,
     prior_summary: Optional[str] = None,
+    clear_reminder: Optional[str] = None,
+    critic_note: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     from cecli.helpers.computer_use.utils.image_utils import png_bytes_data_url
 
@@ -161,14 +174,62 @@ def _build_step_content(
         if prior_summary:
             sections.append(f"Prior progress summary:\n{prior_summary}")
 
+    if state.steering:
+        sections.append(
+            "Operator steering (follow these commands over prior instructions):\n"
+            + "\n".join(f"- {item}" for item in state.steering)
+        )
+
+    if state.elapsed_since_last_action_ms is not None:
+        sections.append(f"Time since last action: {state.elapsed_since_last_action_ms} ms")
+
     if state.last_action:
         sections.append(f"Last action: {_compact_json(state.last_action)}")
 
+        if state.last_action.get("screen_unchanged"):
+            sections.append(
+                "Note: the screen has not changed since the last action; consider a short wait instead of repeating it."
+            )
+
+    if clear_reminder:
+        sections.append(clear_reminder)
+
+    if critic_note:
+        sections.append(critic_note)
+
+    if state.clipboard_preview:
+        sections.append(f"Clipboard: {state.clipboard_preview}")
+
     if state.cursor_xy is not None:
-        sections.append(
-            f"Current cursor: ({int(round(state.cursor_xy[0]))}, "
-            f"{int(round(state.cursor_xy[1]))}) (marked with a crosshair on the screenshot)"
-        )
+        if state.frame is not None and state.frame.width > 0 and state.frame.height > 0:
+            nx = int(
+                round(
+                    max(
+                        0.0,
+                        min(
+                            1000.0,
+                            (state.cursor_xy[0] / float(state.frame.width)) * 1000.0,
+                        ),
+                    )
+                )
+            )
+            ny = int(
+                round(
+                    max(
+                        0.0,
+                        min(
+                            1000.0,
+                            (state.cursor_xy[1] / float(state.frame.height)) * 1000.0,
+                        ),
+                    )
+                )
+            )
+            sections.append(f"Current cursor: [{nx}, {ny}] (normalized 0..1000)")
+        else:
+            sections.append(
+                f"Current cursor: ({int(round(state.cursor_xy[0]))}, "
+                f"{int(round(state.cursor_xy[1]))})"
+            )
 
     if state.active_window:
         sections.append(f"Active window: {state.active_window}")
@@ -178,7 +239,7 @@ def _build_step_content(
 
     if state.frame is not None:
         sections.append(
-            f"Current screenshot: {state.frame.width}x{state.frame.height} "
+            f"Current screenshot: normalized 0..1000 coordinates "
             f"frame_id={state.frame.frame_id}"
         )
 
@@ -198,13 +259,6 @@ def _build_step_content(
             f"Zoomed inspection crop ({state.inspect_frame.width}x{state.inspect_frame.height})"
         )
         inspect_png = state.inspect_frame.png
-
-        if state.cursor_xy is not None:
-            rel_x = state.cursor_xy[0] - state.inspect_frame.origin_x
-            rel_y = state.cursor_xy[1] - state.inspect_frame.origin_y
-
-            if 0 <= rel_x < state.inspect_frame.width and 0 <= rel_y < state.inspect_frame.height:
-                inspect_png = _annotate_cursor_png(inspect_png, (rel_x, rel_y))
 
         inspect_url = png_bytes_data_url(inspect_png)
         content.append({"type": "text", "text": inspect_label})
@@ -266,6 +320,7 @@ def _fallback_summary(text_messages: list[dict[str, Any]]) -> str:
 planner_system_prompt = _planner_system_prompt
 compact_history_prompt = _compact_history_prompt
 retry_nudge_message = _retry_nudge_message
+single_vlm_system_extra = _single_vlm_system_extra
 extract_finish_reason = _extract_finish_reason
 annotate_cursor_png = _annotate_cursor_png
 encode_planner_frame = _encode_planner_frame

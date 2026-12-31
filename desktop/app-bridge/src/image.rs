@@ -159,17 +159,58 @@ pub fn encode_jpeg_from_rgba(
     let (out_w, out_h, rgb) = downscale_rgba_to_rgb(width, height, rgba, max_side);
     let clamped_quality = quality.clamp(MIN_JPEG_QUALITY, MAX_JPEG_QUALITY);
     let mut output = Vec::with_capacity((out_w as usize * out_h as usize) / 6);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, clamped_quality);
+    encode_rgb_jpeg(&rgb, out_w, out_h, clamped_quality, &mut output)?;
+
+    Ok(output)
+}
+
+/// Encode top-down 32-bit BGRA/BGRX pixels directly as JPEG bytes, fusing the
+/// B/R channel swap and optional downscale into one pass (no intermediate RGBA copy).
+pub fn encode_jpeg_from_bgra(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    max_side: Option<u32>,
+    quality: u8,
+) -> Result<Vec<u8>, ErrorInfo> {
+    if width == 0 || height == 0 {
+        return Err(ErrorInfo::new(
+            error_kind::INVALID_REQUEST,
+            "cannot encode an empty image as JPEG",
+        ));
+    }
+
+    validate_rgba_buffer(width, height, bgra)?;
+
+    let (out_w, out_h, rgb) = downscale_bgra_to_rgb(width, height, bgra, max_side);
+    let clamped_quality = quality.clamp(MIN_JPEG_QUALITY, MAX_JPEG_QUALITY);
+    let mut output = Vec::with_capacity((out_w as usize * out_h as usize) / 6);
+    encode_rgb_jpeg(&rgb, out_w, out_h, clamped_quality, &mut output)?;
+
+    Ok(output)
+}
+
+fn encode_rgb_jpeg(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    output: &mut Vec<u8>,
+) -> Result<(), ErrorInfo> {
+    let encoder = jpeg_encoder::Encoder::new(output, quality);
     encoder
-        .encode(&rgb, out_w, out_h, image::ExtendedColorType::Rgb8)
+        .encode(
+            rgb,
+            width as u16,
+            height as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
         .map_err(|error| {
             ErrorInfo::new(
                 error_kind::BACKEND_ERROR,
                 format!("could not encode screenshot as JPEG: {error}"),
             )
-        })?;
-
-    Ok(output)
+        })
 }
 
 /// Decode PNG bytes and re-encode them as JPEG, optionally downscaling so the
@@ -286,6 +327,50 @@ fn downscale_rgba_to_rgb(
             rgb.push(rgba[idx]);
             rgb.push(rgba[idx + 1]);
             rgb.push(rgba[idx + 2]);
+        }
+    }
+
+    (out_w, out_h, rgb)
+}
+
+fn downscale_bgra_to_rgb(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    max_side: Option<u32>,
+) -> (u32, u32, Vec<u8>) {
+    let longest = width.max(height);
+    let target_max = max_side.unwrap_or(0);
+
+    if target_max == 0 || longest <= target_max {
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+
+        for chunk in bgra.chunks_exact(4) {
+            rgb.push(chunk[2]);
+            rgb.push(chunk[1]);
+            rgb.push(chunk[0]);
+        }
+
+        return (width, height, rgb);
+    }
+
+    let scale = f64::from(target_max) / f64::from(longest);
+    let out_w = ((f64::from(width) * scale).round() as u32).max(1);
+    let out_h = ((f64::from(height) * scale).round() as u32).max(1);
+    let mut rgb = Vec::with_capacity((out_w as usize) * (out_h as usize) * 3);
+    let x_offsets: Vec<usize> = (0..out_w)
+        .map(|dx| ((u64::from(dx) * u64::from(width) / u64::from(out_w)) as usize) * 4)
+        .collect();
+    let stride = (width as usize) * 4;
+
+    for dy in 0..out_h {
+        let sy = (u64::from(dy) * u64::from(height) / u64::from(out_h)) as usize;
+        let row = &bgra[sy * stride..];
+
+        for &x_off in &x_offsets {
+            rgb.push(row[x_off + 2]);
+            rgb.push(row[x_off + 1]);
+            rgb.push(row[x_off]);
         }
     }
 

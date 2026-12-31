@@ -30,11 +30,15 @@ class Screen:
         self,
         client: Any,
         record: Callable[[ActionResult], Any] | None = None,
+        capture_max_side: int | None = None,
+        capture_quality: int | None = None,
     ) -> None:
         """Store the client and optional action-result recorder."""
 
         self.client = client
         self._record = record
+        self.capture_max_side = capture_max_side
+        self.capture_quality = capture_quality
         self.lease_id: str | None = None
         self.lease: dict[str, Any] = {}
 
@@ -60,11 +64,16 @@ class Screen:
         self.lease_id = str(data["lease_id"])
         return data
 
-    def renew(self, lease_id: str | None = None) -> dict[str, Any]:
+    def renew(
+        self,
+        lease_id: str | None = None,
+        *,
+        ttl_ms: int | None = None,
+    ) -> dict[str, Any]:
         """Renew an active control lease and update the stored metadata."""
 
         resolved = lease_id or self._require_lease_id()
-        data = self.client.control_lease("renew", lease_id=resolved)
+        data = self.client.control_lease("renew", lease_id=resolved, ttl_ms=ttl_ms)
 
         if not isinstance(data, dict):
             data = {}
@@ -159,6 +168,15 @@ class Screen:
             duration_ms=duration_ms,
         )
 
+    def select(self, from_xy: Any, to_xy: Any) -> ActionResult:
+        """Select a range via click at ``from_xy`` followed by Shift+Click at ``to_xy``."""
+
+        return self._act(
+            "select",
+            point=_to_point(from_xy, "from_xy"),
+            to_point=_to_point(to_xy, "to_xy"),
+        )
+
     def scroll(
         self,
         direction: str = "down",
@@ -186,7 +204,9 @@ class Screen:
         if isinstance(keys, (list, tuple)):
             keys = "+".join(str(key) for key in keys)
 
-        return self._act("keys", keys=str(keys))
+        from .keys import canonicalize_sendkeys
+
+        return self._act("keys", keys=canonicalize_sendkeys(str(keys)))
 
     def windows(self) -> list[Any]:
         """Return visible top-level windows from the underlying client."""
@@ -211,6 +231,15 @@ class Screen:
             return clipboard.get_text(timeout=CLIPBOARD_TIMEOUT_SECONDS)
         except clipboard.ClipboardError:
             return None
+
+    def set_clipboard_text(self, text: str) -> bool:
+        """Write ``text`` to the system clipboard, returning False when unavailable."""
+
+        try:
+            clipboard.set_text(str(text), timeout=CLIPBOARD_TIMEOUT_SECONDS)
+            return True
+        except clipboard.ClipboardError:
+            return False
 
     def wait(self, ms: int) -> ActionResult:
         """Pause for ``ms`` milliseconds between actions."""
@@ -260,7 +289,15 @@ class Screen:
 
         if callable(capture):
             if crop_box is None:
-                return capture()
+                kwargs: dict[str, Any] = {}
+
+                if self.capture_max_side is not None:
+                    kwargs["max_side"] = int(self.capture_max_side)
+
+                if self.capture_quality is not None:
+                    kwargs["quality"] = int(self.capture_quality)
+
+                return capture(**kwargs)
 
             return capture(fmt="jpeg", max_side=None, crop=crop_box)
 

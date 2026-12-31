@@ -1676,7 +1676,7 @@ mod platform {
         Some((key, state & 0x01 != 0))
     }
 
-    fn push_virtual_key(inputs: &mut Vec<INPUT>, key: u16, up: bool) -> Result<(), ErrorInfo> {
+    pub(crate) fn push_virtual_key(inputs: &mut Vec<INPUT>, key: u16, up: bool) -> Result<(), ErrorInfo> {
         let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) };
         let scan = u16::try_from(scan)
             .ok()
@@ -1966,7 +1966,7 @@ pub use platform::perform;
 #[cfg(windows)]
 pub(crate) use platform::{
     bring_to_front, button_flags, click_element_fallback, close_window,
-    drag_steps, mouse_input, pointer_position_input, push_step, push_unicode,
+    drag_steps, mouse_input, pointer_position_input, push_step, push_unicode, push_virtual_key,
     requested_button, require_point, scroll_at_element, send_global, wheel_input, ForegroundGuard,
     DEFAULT_SCROLL_AMOUNT, MAX_SCROLL_AMOUNT,
 };
