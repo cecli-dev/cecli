@@ -179,7 +179,7 @@ security-config:
 
 #### How commands are injected
 
-- cecli sets `process.commandLine` so pipes, redirects, and `&&` keep working (`/bin/sh -c ...` on POSIX, `cmd.exe /c ...` on Windows).
+- cecli sets `process.commandLine` so pipes, redirects, and `&&` keep working (`/bin/sh -c ...` on POSIX, `cmd.exe /s /c "..."` on Windows).
 - `process.cwd` defaults to the primary workspace root when omitted.
 - All other request fields are preserved, including `process.env`, `process.inheritDefaultEnv`, `process.timeout`, `filesystem`, and `network`.
 - `{root}` in any string value is replaced with the primary workspace root. This is the only supported templating.
@@ -207,7 +207,7 @@ When `mxc.enabled` is `true`, a missing executor, unreadable or invalid request 
 #### Limitations
 
 - Sandbox policies are not portable across operating systems; author one per platform.
-- Windows wrapping uses `cmd.exe /c`, so PowerShell-specific syntax inside the command is not supported.
+- Windows wrapping uses `cmd.exe /s /c`, so PowerShell-specific syntax inside the command is not supported.
 - The first run with `mxc` enabled needs network access to download the executor unless it is already on `PATH`, cached in `~/.cecli/mxc`, or set via `mxc.executable`. cecli adds no Python dependency.
 - Automatic setup extracts only the executor binary. Non-default backends that require bundled helper daemons or libraries may need a full manual MXC installation.
 

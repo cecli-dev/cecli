@@ -2,6 +2,8 @@
 
 import json
 import shlex
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -152,8 +154,25 @@ def test_injection_uses_cmd_exe_on_windows(monkeypatch):
 
     injected = mxc._inject_command({"version": "1.0.0"}, "echo hi", "/repo")
 
-    assert injected["process"]["commandLine"] == "cmd.exe /c echo hi"
+    assert injected["process"]["commandLine"] == 'cmd.exe /s /c "echo hi"'
     assert injected["process"]["cwd"] == "/repo"
+
+
+def test_injection_adds_env_to_default_environment():
+    injected = mxc._inject_command({"version": "1.0.0"}, "ls", "/repo", env={"B": "2"})
+
+    assert injected["process"]["env"] == ["B=2"]
+    assert injected["process"]["inheritDefaultEnv"] is True
+
+
+def test_injection_merges_env_with_request_env():
+    request = {"version": "1.0.0", "process": {"env": ["A=1", "B=old"]}}
+
+    injected = mxc._inject_command(request, "ls", "/repo", env={"B": "2"})
+
+    assert injected["process"]["env"] == ["A=1", "B=2"]
+    assert "inheritDefaultEnv" not in injected["process"]
+    assert request["process"]["env"] == ["A=1", "B=old"]
 
 
 def test_injection_respects_existing_cwd():
@@ -180,6 +199,16 @@ def test_validation_rejects_request_without_version(monkeypatch):
     coder = DummyCoder({"mxc": {"enabled": True, "request": {"process": {}}}})
 
     with pytest.raises(mxc.MxcError, match="version"):
+        mxc.validate_mxc_config(coder)
+
+
+def test_validation_rejects_env_that_is_not_a_list(monkeypatch):
+    monkeypatch.setattr(mxc.executor.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(mxc.executor.shutil, "which", lambda name: "/usr/local/bin/lxc-exec")
+    request = {"version": "1.0.0", "process": {"env": {"A": "1"}}}
+    coder = DummyCoder({"mxc": {"enabled": True, "request": request}})
+
+    with pytest.raises(mxc.MxcError, match="process.env"):
         mxc.validate_mxc_config(coder)
 
 
@@ -223,7 +252,27 @@ def test_wrap_command_writes_request_and_tracks_file(tmp_path, monkeypatch):
 def test_windows_shell_command_line(monkeypatch):
     monkeypatch.setattr(mxc.executor.platform, "system", lambda: "Windows")
 
-    assert mxc._shell_command_line("dir") == "cmd.exe /c dir"
+    assert mxc._shell_command_line("dir") == 'cmd.exe /s /c "dir"'
+
+
+def test_executor_error_reads_only_mxc_errors():
+    envelope = json.dumps({"error": {"code": "malformed_request", "message": "bad version"}})
+
+    assert mxc.executor_error(f"warning\n{envelope}") == "bad version"
+    assert mxc.executor_error("Traceback: hook failed") is None
+    assert mxc.executor_error('{"error": "from the hook"}') is None
+    assert mxc.executor_error("") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs cmd.exe")
+def test_windows_shell_command_line_keeps_quoted_arguments(tmp_path):
+    script = tmp_path / "a script.py"
+    script.write_text("import sys; print(sys.argv[1])", encoding="utf-8")
+
+    command = mxc._shell_command_line(f'"{sys.executable}" "{script}" "x y"')
+    result = subprocess.run(command, capture_output=True, text=True)
+
+    assert result.stdout.strip() == "x y"
 
 
 def test_posix_quoting_handles_special_characters(monkeypatch):

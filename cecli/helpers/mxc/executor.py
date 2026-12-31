@@ -1,5 +1,6 @@
 """Locating and invoking MXC platform executors."""
 
+import json
 import os
 import platform
 import shutil
@@ -93,9 +94,30 @@ def executor_missing_message(name) -> str:
 
 def shell_command_line(command) -> str:
     if platform.system() == "Windows":
-        return f"cmd.exe /c {command}"
+        # With /s, cmd.exe removes only the outer quotes and leaves the command's own.
+        return f'cmd.exe /s /c "{command}"'
 
     return f"/bin/sh -c {quote(command)}"
+
+
+def executor_error(stderr):
+    """Return MXC's message when it could not run the command, else ``None``.
+
+    The exit code alone cannot tell this apart from the command failing.
+    """
+    for line in reversed((stderr or "").splitlines()):
+        if not line.startswith('{"error":'):
+            continue
+
+        try:
+            error = json.loads(line)["error"]
+        except json.JSONDecodeError:
+            continue
+
+        if isinstance(error, dict) and "code" in error:
+            return error.get("message") or error["code"]
+
+    return None
 
 
 def executor_invocation(executable, request_file) -> str:

@@ -24,6 +24,7 @@ from .command import (
 )
 from .config import MxcConfig, load_security_config, parse_mxc_config
 from .errors import MxcError
+from .executor import executor_error
 from .executor import find_executor as _find_executor  # noqa: F401
 from .executor import shell_command_line as _shell_command_line  # noqa: F401
 from .filesystem import check_read, check_write
@@ -38,6 +39,7 @@ __all__ = [
     "check_read",
     "check_write",
     "cleanup_request_file",
+    "executor_error",
     "load_security_config",
     "parse_mxc_config",
     "take_request_file",
