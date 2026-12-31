@@ -798,9 +798,12 @@ class TestHookMxcGuards:
         self, mock_coder, tmp_path, python_cmd
     ):
         marker = tmp_path / "captured_anthropic_request.json"
+        stdin_marker = tmp_path / "captured_anthropic_stdin.json"
         fake_exec = tmp_path / "fake_mxc_anthropic.py"
         fake_exec.write_text(
-            "import json, shutil, sys\n" f"shutil.copyfile(sys.argv[1], {str(marker)!r})\n",
+            "import json, shutil, sys\n"
+            f"shutil.copyfile(sys.argv[1], {str(marker)!r})\n"
+            f"open({str(stdin_marker)!r}, 'wb').write(sys.stdin.buffer.read())\n",
             encoding="utf-8",
         )
         wrapper_bin = self._write_fake_mxc_wrapper(
@@ -828,9 +831,14 @@ class TestHookMxcGuards:
         captured = json.loads(marker.read_text(encoding="utf-8"))
         cmd_str = captured["process"]["commandLine"]
         assert "echo from-anthropic" in cmd_str
-        assert "PreToolUse" in cmd_str
-        assert captured["process"]["env"]["CLAUDE_PROJECT_DIR"] == str(mock_coder.root)
-        assert captured["process"]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
+        if sys.platform == "win32":
+            envelope = json.loads(stdin_marker.read_text(encoding="utf-8"))
+            assert envelope["hook_event_name"] == "PreToolUse"
+        else:
+            assert "PreToolUse" in cmd_str
+        assert f"CLAUDE_PROJECT_DIR={mock_coder.root}" in captured["process"]["env"]
+        assert f"CLAUDE_PLUGIN_ROOT={tmp_path / 'plugin'}" in captured["process"]["env"]
+        assert captured["process"]["inheritDefaultEnv"] is True
 
         mxc_dir = Path(mock_coder.root) / ".cecli" / "temp" / "mxc"
         if mxc_dir.exists():
@@ -855,6 +863,34 @@ class TestHookMxcGuards:
         assert result is False
         assert not sentinel.exists()
         assert any("MXC policy error" in err for err in mock_coder.io.errors)
+
+    async def test_anthropic_hook_blocks_when_mxc_cannot_run_the_command(
+        self, mock_coder, tmp_path, python_cmd
+    ):
+        fake_exec = tmp_path / "fake_mxc_failure.py"
+        fake_exec.write_text(
+            "import json, sys\n"
+            "error = {'code': 'malformed_request', 'message': 'bad request'}\n"
+            "print(json.dumps({'error': error}, separators=(',', ':')), file=sys.stderr)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        wrapper_bin = self._write_fake_mxc_wrapper(
+            tmp_path, "fake-mxc-failure", python_cmd, fake_exec
+        )
+        mock_coder.security_config = {
+            "mxc": {
+                "enabled": True,
+                "executable": str(wrapper_bin),
+                "request": {"version": "1", "process": {}},
+            }
+        }
+
+        hook = AnthropicCommandHook(command="echo hi", hook_type=HookType.PRE_TOOL)
+        result = await hook.execute(mock_coder, {"tool_name": "Bash"})
+
+        assert result is False
+        assert any("bad request" in err for err in mock_coder.io.errors)
 
     @staticmethod
     def _write_fake_mxc_wrapper(tmp_path: Path, name: str, python_cmd: str, script: Path) -> Path:

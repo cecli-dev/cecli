@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import platform
 import re
 import shlex
 from pathlib import Path
@@ -123,13 +124,19 @@ class AnthropicCommandHook(BaseHook):
             mxc_config = mxc.parse_mxc_config(getattr(coder, "security_config", None))
 
             if mxc_config is not None:
-                # Pipe stdin inside the sandboxed shell command because the MXC
-                # executor does not guarantee forwarding host stdin.
-                inner_cmd = f"printf %s {shlex.quote(stdin_data)} | {formatted_cmd}"
+                if platform.system() == "Windows":
+                    # cmd.exe has no printf or POSIX quoting; wxc-exec forwards stdin.
+                    inner_cmd = formatted_cmd
+                    stdin_bytes = stdin_data.encode("utf-8")
+                else:
+                    # Pipe stdin inside the sandboxed shell command because the MXC
+                    # executor does not guarantee forwarding host stdin.
+                    inner_cmd = f"printf %s {shlex.quote(stdin_data)} | {formatted_cmd}"
+                    stdin_bytes = None
+
                 run_cmd_str, request_file = mxc.wrap_command_with_request(
                     coder, inner_cmd, interactive=False, env=claude_env
                 )
-                stdin_bytes = None
             else:
                 run_cmd_str = formatted_cmd
                 stdin_bytes = stdin_data.encode("utf-8")
@@ -150,6 +157,12 @@ class AnthropicCommandHook(BaseHook):
 
                 if stderr_str:
                     print(f"Stderr: {stderr_str}")
+
+            if mxc_config is not None and exit_code != 0:
+                launch_error = mxc.executor_error(stderr_str)
+
+                if launch_error:
+                    raise mxc.MxcError(launch_error)
 
             if exit_code == 2:
                 return self._handle_exit_two(coder, stderr_str)

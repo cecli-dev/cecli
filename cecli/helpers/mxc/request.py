@@ -68,6 +68,11 @@ def validate_request(request):
     if process is not None and not isinstance(process, Mapping):
         raise MxcError("MXC request field 'process' must be an object.")
 
+    process_env = (process or {}).get("env")
+
+    if process_env is not None and not isinstance(process_env, list):
+        raise MxcError("MXC request field 'process.env' must be a list of 'KEY=VALUE' strings.")
+
     filesystem = request.get("filesystem")
 
     if filesystem is not None and not isinstance(filesystem, Mapping):
@@ -102,9 +107,14 @@ def inject_command(request, command, root, env=None) -> dict:
 
     if env:
         process_env = process.get("env")
-        merged_env = dict(process_env) if isinstance(process_env, Mapping) else {}
-        merged_env.update(env)
-        process["env"] = merged_env
+
+        if process_env is None:
+            # MXC uses ``env`` verbatim unless told to add it to the default environment.
+            process["inheritDefaultEnv"] = True
+            process_env = []
+
+        kept = [entry for entry in process_env if str(entry).partition("=")[0] not in env]
+        process["env"] = kept + [f"{key}={value}" for key, value in env.items()]
 
     return injected
 
