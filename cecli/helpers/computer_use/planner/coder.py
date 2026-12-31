@@ -373,6 +373,11 @@ class ComputerCoderPlanner(StreamingPlannerMixin):
         if not drop_indices:
             return 0
 
+        min_chunk = max(1, self.max_cached_images - self.keep_cached_images)
+
+        if self.stream_stats["image_trims"] > 0 and len(drop_indices) < min_chunk:
+            return 0
+
         from cecli.helpers.conversation.service import ConversationService
         from cecli.helpers.conversation.tags import MessageTag
 

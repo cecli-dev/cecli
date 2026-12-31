@@ -640,6 +640,44 @@ def test_trim_old_screenshots_preserves_last_fullres_per_background_window():
         planner.reset()
 
 
+def test_trim_old_screenshots_waits_for_full_chunk_after_window_anchors():
+    coder = _FakeCoder()
+
+    async def stream_fn(_messages):
+        yield '{"type":"click","target":"Next"}'
+
+    planner = ComputerCoderPlanner(
+        coder=coder,
+        stream_fn=stream_fn,
+        compaction_step_limit=999,
+        max_cached_images=4,
+        keep_cached_images=2,
+        next_action_timeout_s=0.05,
+    )
+
+    try:
+        from dataclasses import replace
+
+        steps = [
+            (1, "WinA"),
+            (2, "WinB"),
+            (3, "WinC"),
+            (4, "WinD"),
+            (5, "WinD"),
+            (6, "WinD"),
+            (7, "WinD"),
+        ]
+
+        for idx, win in steps:
+            state = replace(_state(idx, frame=_frame((10, 10, 10), f"f{idx}")), active_window=win)
+            planner.next_action(state)
+
+        # Should not re-trim on every step once WinA/WinB/WinC anchors remain pinned.
+        assert planner.stream_stats["image_trims"] == 1
+    finally:
+        planner.reset()
+
+
 def test_compact_prefix_interleaves_segments_with_open_app_images():
     from cecli.helpers.computer_use.planner.coder import (
         _COMPACT_SEGMENT_SEP,
