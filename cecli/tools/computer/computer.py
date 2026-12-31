@@ -127,6 +127,9 @@ class Tool(BaseTool):
             response.append_error(f"{type(exc).__name__}: {exc}")
             return response
 
+        if action_name in ("dispatch", "replace") and isinstance(result, dict):
+            result = _compact_dispatch_result(result)
+
         response.append_result(json.dumps(result, ensure_ascii=False))
         return response
 
@@ -210,6 +213,28 @@ class Tool(BaseTool):
 
         response.append_error(f"Unknown action '{action_name}'. Use one of: {', '.join(ACTIONS)}.")
         return None, False
+
+
+def _compact_dispatch_result(result):
+    """Strip internal/previous-goal fields from dispatch and replace tool replies."""
+
+    dispatched = result.get("dispatched") or {}
+    payload = {
+        "dispatched": {
+            key: dispatched[key]
+            for key in ("goal_id", "status", "goal", "success_criteria", "app")
+            if dispatched.get(key) not in (None, "")
+        }
+    }
+    active = result.get("active")
+
+    if isinstance(active, dict) and active.get("goal_id"):
+        payload["replacing"] = {
+            "goal_id": active["goal_id"],
+            "status": active.get("status"),
+        }
+
+    return payload
 
 
 def _status_result(manager):

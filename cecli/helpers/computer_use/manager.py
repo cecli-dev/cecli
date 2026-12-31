@@ -154,7 +154,7 @@ class ComputerGoalManager:
             self._pending.append(record)
             self._ensure_worker_locked()
             self._condition.notify_all()
-            active_snapshot = active.snapshot() if active is not None else None
+            active_snapshot = active.snapshot() if active_running else None
 
         return {
             "dispatched": record.snapshot(),
