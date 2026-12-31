@@ -72,6 +72,10 @@ class _StreamSlot:
     input_tokens: int = 0
     output_tokens: int = 0
     usage_recorded: bool = False
+    started_at: Optional[float] = None
+    first_token_at: Optional[float] = None
+    first_action_at: Optional[float] = None
+    ended_at: Optional[float] = None
 
 
 class StreamingPlannerMixin:
@@ -679,6 +683,7 @@ class StreamingPlannerMixin:
 
     async def _produce_slot_stream(self, slot: _StreamSlot) -> None:
         try:
+            slot.started_at = time.monotonic()
             stream = self._open_stream(slot.messages, prospective=slot.prospective)
 
             if inspect.isawaitable(stream):
@@ -703,9 +708,33 @@ class StreamingPlannerMixin:
                     for item in _expand_streamed_action(action):
                         await slot.queue.put(("action", item))
 
+            slot.ended_at = time.monotonic()
             slot.done = True
+            self._record_slot_timing(slot)
             self._record_slot_usage(slot)
             await slot.queue.put(("end", None))
+
+    def _record_slot_timing(self, slot: _StreamSlot) -> None:
+        if slot.started_at is None:
+            return
+
+        ended = slot.ended_at if slot.ended_at is not None else time.monotonic()
+        ttft_ms: Optional[float] = None
+        decode_ms: Optional[float] = None
+        first_action_ms: Optional[float] = None
+
+        if slot.first_token_at is not None:
+            ttft_ms = round(max(0.0, (slot.first_token_at - slot.started_at) * 1000.0), 2)
+            decode_ms = round(max(0.0, (ended - slot.first_token_at) * 1000.0), 2)
+
+        if slot.first_action_at is not None:
+            first_action_ms = round(max(0.0, (slot.first_action_at - slot.started_at) * 1000.0), 2)
+
+        self.last_stream_timing = {
+            "ttft_ms": ttft_ms,
+            "first_action_ms": first_action_ms,
+            "decode_ms": decode_ms,
+        }
 
     def _record_slot_usage(self, slot: _StreamSlot) -> None:
         if slot.usage_recorded:
@@ -773,6 +802,11 @@ class StreamingPlannerMixin:
             if slot.accumulator.finish_reason:
                 slot.finish_reason = slot.accumulator.finish_reason
 
+        if slot.first_token_at is None and (
+            delta_text or (raw_chunk is not None and _reasoning_delta)
+        ):
+            slot.first_token_at = time.monotonic()
+
         if not delta_text:
             return
 
@@ -794,6 +828,9 @@ class StreamingPlannerMixin:
 
                         if cleaned_target:
                             prefetched_candidates.append(cleaned_target)
+
+                if slot.first_action_at is None:
+                    slot.first_action_at = time.monotonic()
 
                 emitted_count += 1
                 await slot.queue.put(("action", item))

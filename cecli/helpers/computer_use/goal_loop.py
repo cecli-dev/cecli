@@ -3938,6 +3938,18 @@ class GoalLoop:
                 0, grounding_after["misses"] - grounding_before["misses"]
             )
 
+        stream_timing = getattr(self.planner, "last_stream_timing", None)
+
+        if isinstance(stream_timing, Mapping):
+            for key in ("ttft_ms", "first_action_ms", "decode_ms"):
+                if stream_timing.get(key) is not None:
+                    fields[key] = stream_timing[key]
+
+            try:
+                self.planner.last_stream_timing = None
+            except Exception:
+                pass
+
         planner_stats = getattr(self.planner, "stream_stats", None)
 
         if isinstance(planner_stats, Mapping):
