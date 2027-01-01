@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from datetime import datetime
 
 from rich.console import Console
 
@@ -34,9 +35,6 @@ class TextualInputOutput(InputOutput):
         # Current task tracking
         self.current_task_id = None
 
-        # LLM response streaming state
-        # LLM response streaming state — per-coder tracking
-        # Dict keyed by coder_uuid to support simultaneous multi-coder streaming
         self._streaming_response: dict[str, bool] = {}
 
         # Disable fallback spinner so it doesn't clutter terminal output
@@ -59,8 +57,17 @@ class TextualInputOutput(InputOutput):
         self._in_tool_call: dict[str, bool] = {}
         self._expect_tool_result: dict[str, bool] = {}
 
-    def rule(self):
-        pass
+    def get_confirmation_acknowledgement(self) -> bool:
+        """Return whether the user has acknowledged the confirmation."""
+        return bool(getattr(self, "confirmation_acknowledgement", False))
+
+    def set_confirmation_acknowledgement(self, acknowledged: bool = True) -> None:
+        """Mark the confirmation acknowledgement as set or cleared."""
+        self.confirmation_acknowledgement = acknowledged
+
+    def _timestamp_prefix(self):
+        """Return the formatted timestamp prefix, or None when disabled."""
+        return datetime.now().isoformat(timespec="seconds")
 
     def get_bottom_toolbar(self):
         pass
@@ -434,6 +441,24 @@ class TextualInputOutput(InputOutput):
 
     def interrupt_input(self):
         self.interrupted = True
+
+    def user_input(self, inp, log_only=True):
+        """Log user input to the chat history; the TUI echoes typed input itself."""
+        if not inp:
+            return
+
+        self.log_user_input(inp)
+
+    def ai_output(self, message, pretty=None, **kwargs):
+        """Record the assistant's reply in the chat history transcript.
+
+        The TUI renders the reply live through ``assistant_output`` /
+        ``stream_output``, so re-rendering here would duplicate it.
+        """
+        if not message:
+            return
+
+        self.append_chat_history(message, linebreak=True, blockquote=True)
 
     async def get_input(
         self,

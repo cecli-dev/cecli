@@ -2,6 +2,7 @@
 
 import re
 import textwrap
+from datetime import datetime
 
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -74,6 +75,11 @@ class OutputContainer(SelectableRichLog):
         # Insert blank line between consecutive assistant responses
         if self._last_write_type == "assistant":
             self.output("")
+
+        # Left-aligned dim timestamp at the top of the response block
+        timestamp = self._timestamp_line()
+        if timestamp:
+            self.output(Text(timestamp, style="dim"))
 
         # Clear the line buffer for new response
         self._line_buffer = ""
@@ -173,11 +179,34 @@ class OutputContainer(SelectableRichLog):
                     self.output(wrapped, render_markdown=True)
             self._line_buffer = ""
 
+    def _timestamp_line(self):
+        """Return the formatted timestamp for a message block, or None when disabled."""
+        try:
+            args = self.app.args
+        except Exception:
+            # Unmounted widget or app without args: timestamps stay off.
+            return None
+
+        if not getattr(args, "timestamps", False):
+            return None
+
+        fmt = getattr(args, "timestamp_format", None) or "%Y-%m-%dT%H:%M:%S"
+        try:
+            return datetime.now().strftime(fmt)
+        except (ValueError, TypeError):
+            # Invalid strftime format: fall back to ISO 8601.
+            return datetime.now().isoformat(timespec="seconds")
+
     def add_user_message(self, text: str):
         """Add a user message (displayed differently from LLM output)."""
         # User messages shown with > prefix in green color
         self.auto_scroll = True
         self.set_last_write_type("user")
+
+        # Left-aligned dim timestamp above the "> " prefixed message block
+        timestamp = self._timestamp_line()
+        if timestamp:
+            self.output(Text(timestamp, style="dim"))
 
         # Split text by newlines and process each line individually
         lines = text.split("\n")

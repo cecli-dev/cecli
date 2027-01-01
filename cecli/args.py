@@ -705,6 +705,24 @@ def get_parser(default_config_files, git_root):
         default=default_chat_history_file,
         help=f"Specify the chat history file (default: {default_chat_history_file})",
     ).complete = shtab.FILE
+    group.add_argument(
+        "--timestamps",
+        action="store_true",
+        default=False,
+        help=(
+            "Prefix timestamps to user inputs and AI responses in the TUI and"
+            " history files (default: False)"
+        ),
+    )
+    group.add_argument(
+        "--timestamp-format",
+        metavar="FORMAT",
+        default="%Y-%m-%dT%H:%M:%S",
+        help=(
+            "strftime format for timestamps when --timestamps is enabled"
+            " (default: %Y-%m-%dT%H:%M:%S)"
+        ),
+    )
     #########
     group = parser.add_argument_group("Input settings")
     group.add_argument(

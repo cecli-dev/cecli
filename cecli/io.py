@@ -356,6 +356,8 @@ class InputOutput:
     def __init__(
         self,
         pretty=True,
+        timestamps=False,
+        timestamp_format="%Y-%m-%dT%H:%M:%S",
         yes=None,
         input_history_file=None,
         chat_history_file=None,
@@ -388,6 +390,8 @@ class InputOutput:
     ):
         self.console = Console()
         self.pretty = pretty
+        self.timestamps = timestamps
+        self.timestamp_format = timestamp_format
         self.render_markdown_enabled = render_markdown
         if chat_history_file is not None:
             self.chat_history_file = Path(chat_history_file)
@@ -472,6 +476,8 @@ class InputOutput:
         self.output = output
 
         self.pretty = pretty
+        self.timestamps = timestamps
+        self.timestamp_format = timestamp_format
         if self.output:
             self.pretty = False
 
@@ -506,12 +512,9 @@ class InputOutput:
             else "\n" if line_endings == "lf" else "\r\n"
         )
         self.dry_run = dry_run
-
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
+        current_time = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
         self.is_dumb_terminal = is_dumb_terminal()
         self.is_tty = sys.stdout.isatty()
-
         if self.is_dumb_terminal:
             self.pretty = False
             fancy_input = False
@@ -527,9 +530,7 @@ class InputOutput:
         self.unicode_palette = "░█"
         self.fallback_spinner = None
         self.fallback_spinner_enabled = show_spinner
-
         self.interruptible_input = None
-
         if fancy_input:
             # If unicode is supported, use the rich 'dots2' spinner, otherwise an ascii fallback
             if self._spinner_supports_unicode():
@@ -537,10 +538,8 @@ class InputOutput:
             else:
                 # A simple ascii spinner
                 self.spinner_frames = SPINNERS["line"]["frames"]
-
             from prompt_toolkit.lexers import PygmentsLexer
             from pygments.lexers import MarkdownLexer
-
             # Initialize PromptSession only if we have a capable terminal
             session_kwargs = {
                 "input": self.input,
@@ -566,12 +565,20 @@ class InputOutput:
 
         self.file_watcher = file_watcher
         self.root = root
-
         # Validate color settings after console is initialized
         self._validate_color_settings()
         self.append_chat_history(f"\n# cecli chat started at {current_time}\n\n")
 
+    def get_confirmation_acknowledgement(self) -> bool:
+        """Return whether a confirmation acknowledgement is pending."""
+        return bool(self.confirmation_acknowledgement)
+
+    def set_confirmation_acknowledgement(self, acknowledged: bool = True) -> None:
+        """Mark the confirmation acknowledgement as set or cleared."""
+        self.confirmation_acknowledgement = acknowledged
+
     def _spinner_supports_unicode(self) -> bool:
+        """Check if the terminal supports Unicode spinner characters."""
         if not self.is_tty:
             return False
         try:
@@ -607,6 +614,7 @@ class InputOutput:
         elif self.fallback_spinner_enabled:
             self.fallback_spinner = Spinner(text)
             self.fallback_spinner.step()
+            self.last_spinner_text = text
 
     def update_spinner(self, text):
         if not self.spinner_active:
@@ -1208,10 +1216,24 @@ class InputOutput:
 
         await asyncio.wait([input_task, output_task], return_when=asyncio.ALL_COMPLETED)
 
+    def _timestamp_prefix(self):
+        """Return the formatted timestamp prefix, or empty string when disabled."""
+        if not self.timestamps:
+            return ""
+
+        try:
+            return datetime.now().strftime(self.timestamp_format)
+        except (ValueError, TypeError):
+            # Invalid strftime format: fall back to ISO 8601.
+            return datetime.now().isoformat(timespec="seconds")
+
     def add_to_input_history(self, inp):
         if not self.input_history_file:
             return
         try:
+            timestamp = self._timestamp_prefix()
+            if timestamp:
+                inp = f"{timestamp} {inp}"
             FileHistory(self.input_history_file).append_string(inp)
             # Also add to the in-memory history if it exists
             if self.prompt_session and self.prompt_session.history:
@@ -1224,7 +1246,7 @@ class InputOutput:
             return []
 
         fh = FileHistory(self.input_history_file)
-        return fh.load_history_strings()
+        return list(fh.load_history_strings())
 
     def display_user_input(self, inp):
         if self.pretty and self.user_input_color:
@@ -1232,12 +1254,9 @@ class InputOutput:
         else:
             style = dict()
 
-        self.stream_print(Text(inp), **style)
-
-    def user_input(self, inp, log_only=True):
-        if not log_only:
-            self.display_user_input(inp)
-
+        timestamp = self._timestamp_prefix()
+        if timestamp:
+            hist = f"{timestamp}{hist}"
         if (
             len(inp) <= 1
             or not self.confirmation_in_progress_event.is_set()
@@ -1259,60 +1278,44 @@ class InputOutput:
 
         hist = f"""
 {prefix} {hist}"""
+        timestamp = self._timestamp_prefix()
+        if timestamp:
+            hist = f"{timestamp}{hist}"
         self._write_chat_history(hist, linebreak=True)
 
-    # OUTPUT
+    def user_input(self, inp, log_only=True):
+        """Log the user's input to the chat history.
+
+        Called for every prompt the coder processes. ``log_only=False``
+        additionally echoes the text to the terminal, for input that was not
+        typed at the live prompt (e.g. answers to confirmation questions).
+        """
+        if not inp:
+            return
+
+        if not log_only:
+            style = dict()
+            if self.pretty and self.user_input_color:
+                style["style"] = self.user_input_color
+            self.console.print(inp, **style)
+
+        self.log_user_input(inp)
 
     def ai_output(self, content):
-        hist = "\n" + content.strip() + "\n\n"
-        self.append_chat_history(hist)
+        """Append the assistant's response to the chat history transcript.
 
-    def edit_in_editor(self, content):
-        import subprocess
-        import tempfile
+        On-screen rendering happens via assistant_output / stream_output; this
+        only records the exchange in the on-disk transcript.
+        """
+        if not content:
+            return
 
-        with tempfile.NamedTemporaryFile(
-            suffix=".md", mode="w", delete=False, encoding=self.encoding
-        ) as tmpfile:
-            tmpfile.write(content)
-            tmpfile.flush()
-            editor = os.environ.get("EDITOR", "vi")
-            subprocess.call([editor, tmpfile.name])
+        timestamp = self._timestamp_prefix()
+        if timestamp:
+            content = f"{timestamp}\n{content}"
 
-        with safe_open(tmpfile.name, "r") as f:
-            edited = f.read()
+        self.append_chat_history(content, linebreak=True, blockquote=True)
 
-        os.unlink(tmpfile.name)
-        return edited
-
-    async def offer_url(
-        self, url, prompt="Open URL for more info?", allow_never=True, acknowledge=False
-    ):
-        """Offer to open a URL in the browser, returns True if opened."""
-        import webbrowser
-
-        if url in self.never_prompts:
-            return False
-        if await self.confirm_ask(
-            prompt, subject=url, allow_never=allow_never, acknowledge=acknowledge
-        ):
-            webbrowser.open(url)
-            return True
-        return False
-
-    def set_confirmation_acknowledgement(self):
-        self.confirmation_acknowledgement = True
-
-    def get_confirmation_acknowledgement(self):
-        return self.confirmation_acknowledgement
-
-    def acknowledge_confirmation(self):
-        outstanding_confirmation = self.confirmation_acknowledgement
-        self.confirmation_acknowledgement = False
-        return outstanding_confirmation
-
-    @restore_multiline_async
-    @without_input_history
     async def confirm_ask(
         self,
         *args,

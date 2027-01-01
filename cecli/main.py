@@ -1049,9 +1049,9 @@ async def main_async(
     def get_io(pretty):
         io = io_class(
             pretty,
-            args.yes_always,
-            args.input_history_file,
-            args.chat_history_file,
+            yes=args.yes_always,
+            input_history_file=args.input_history_file,
+            chat_history_file=args.chat_history_file,
             input=input,
             output=output,
             user_input_color=args.user_input_color,
@@ -1076,6 +1076,8 @@ async def main_async(
             verbose=args.verbose,
             show_spinner=args.spinner,
             render_markdown=args.markdown,
+            timestamps=args.timestamps,
+            timestamp_format=args.timestamp_format,
         )
         io.approvals = args.approvals_policy
         return io
