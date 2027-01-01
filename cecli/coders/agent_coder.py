@@ -109,6 +109,13 @@ class AgentCoder(Coder):
         self.agent_config = self._get_agent_config(config=init_metadata)
         self.max_sub_agents = self.agent_config.get("max_sub_agents", 30)
         self.sub_agent_paths = self.agent_config.get("subagent_paths", [])
+        # Dedicated yield_check counter (separate from num_reflections) so the
+        # yield_check prompt loop can be capped independently of general
+        # reflection retries (CLI-84).
+        self.yield_check_iterations = 0
+        self.max_yield_check_iterations = nested.getter(
+            self.agent_config, "max_yield_check_iterations", 3
+        )
         self._setup_agent()
 
         # primary_root is needed early so the skills and tool registries can
@@ -1201,6 +1208,27 @@ class AgentCoder(Coder):
                 # A text-only response with every todo item checked off is a
                 # conclusion, so let the turn end instead of prompting for more work.
                 if not self._todo_list_is_complete():
+                    self.yield_check_iterations += 1
+
+                    if self.yield_check_iterations >= self.max_yield_check_iterations:
+                        self.io.tool_warning(
+                            f"yield_check limit reached ({self.max_yield_check_iterations}). "
+                            "Forcing yield to prevent infinite loop."
+                        )
+                        self.agent_finished = True
+                        if self.files_edited_by_tools:
+                            await self.auto_commit(self.files_edited_by_tools)
+                        if self.parent_uuid:
+                            try:
+                                AgentService.mark_sub_agent_finished(
+                                    sub_coder_uuid=self.uuid,
+                                    parent_uuid=self.parent_uuid,
+                                    summary="Forced yield: yield_check limit reached",
+                                )
+                            except Exception:
+                                pass
+                        return True
+
                     self.reflected_message = wrap_context(
                         "yield_check",
                         "No tools called, did you mean to yield? If not, please continue with your task.",
@@ -1588,6 +1616,7 @@ class AgentCoder(Coder):
         ConversationService.get_chunks(self).reset_message_tracker()
         self.agent_finished = False
         self.turn_count = 0
+        self.yield_check_iterations = 0
         return inp
 
     def wrap_user_input(self, inp):
