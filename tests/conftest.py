@@ -1,7 +1,21 @@
 import pytest
 
+from cecli.helpers.agents.service import AgentService
 from cecli.helpers.model_config.registry import clear_default_registry
 from cecli.models import Model
+
+
+@pytest.fixture(autouse=True)
+def _clear_agent_service_state():
+    """Reset AgentService class-level state between tests."""
+
+    AgentService._instances = {}
+    AgentService._primary_agent_uuid = None
+    AgentService._uuid_coder_map.clear()
+    yield
+    AgentService._instances = {}
+    AgentService._primary_agent_uuid = None
+    AgentService._uuid_coder_map.clear()
 
 
 # Model Fixtures
