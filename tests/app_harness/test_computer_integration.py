@@ -14,7 +14,8 @@ from cecli.helpers.app_harness.computer import (
 )
 from cecli.helpers.app_harness.models import ActionResult
 from cecli.helpers.app_harness.screen import Screen
-from cecli.helpers.computer_use import ControlBusy, GoalRequest, LalcLocator
+from cecli.helpers.computer_use import ControlBusy, GoalRequest
+from tests.computer_use._fake_locator import FakeLocator as LalcLocator
 
 
 def _png(width=800, height=600):
@@ -169,7 +170,7 @@ def test_goal_loop_drives_screen_backend_and_bridge_lease():
         "to_point": {"x": 3, "y": 4},
         "duration_ms": 250,
     }
-    assert actions[4][3] == {"keys": "enter"}
+    assert actions[4][3] == {"keys": "{ENTER}"}
     assert len(client.screenshot_calls) == 6
     assert all(call["full_screen"] for call in client.screenshot_calls)
 

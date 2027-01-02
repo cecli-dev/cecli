@@ -2030,10 +2030,14 @@ class GoalLoop:
 
         target_raw = action.get("target")
         target_desc = str(target_raw).strip() if isinstance(target_raw, str) else ""
+        point_value = action.get("point")
         norm_xy = _parse_inline_norm1000(action.get("x"), action.get("y"))
 
         if norm_xy is None and self.single_vlm:
             norm_xy = _parse_norm1000_spec(target_raw)
+
+            if norm_xy is None:
+                norm_xy = _parse_norm1000_spec(point_value)
 
         if norm_xy is not None:
             target = target_desc or None
@@ -2052,6 +2056,9 @@ class GoalLoop:
                 )
 
             point, target, located = self._resolve_plan_point(frame, target_desc, refine=False)
+            location = _location_metadata(located) if located is not None else None
+        elif point_value is not None:
+            point, target, located = self._resolve_plan_point(frame, point_value, refine=False)
             location = _location_metadata(located) if located is not None else None
         else:
             point = self._cursor_point
