@@ -2520,6 +2520,8 @@ class Coder(metaclass=UsageMeta):
 
     def _get_skills_config(self, config=None):
         """Extract skills discovery configuration from init_metadata or args.agent_config."""
+        from cecli.helpers.skills import SkillsManager
+
         source = config or {}
         if "agent_config" in source and source["agent_config"]:
             source = source["agent_config"]
@@ -2538,19 +2540,7 @@ class Coder(metaclass=UsageMeta):
             except (json.JSONDecodeError, TypeError):
                 source = dict(source)
 
-        skills_config = {}
-        for key, aliases in (
-            ("skills_paths", ["skills_paths"]),
-            ("skills_includelist", ["skills_includelist", "skills_whitelist"]),
-            ("skills_excludelist", ["skills_excludelist", "skills_blacklist"]),
-        ):
-            value = nested.getter(source, aliases, [])
-            if value is None:
-                skills_config[key] = []
-            elif not isinstance(value, list):
-                skills_config[key] = [value]
-            else:
-                skills_config[key] = value
+        skills_config = SkillsManager.extract_config(source)
         # Do not auto-load skills_init in non-agent modes; use /use-skill instead.
         skills_config["skills_init"] = []
         return skills_config

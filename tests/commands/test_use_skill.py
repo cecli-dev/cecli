@@ -47,6 +47,7 @@ class _FakeCoder:
             messages if messages is not None else [{"role": "system", "content": "sys"}]
         )
         self.generate = AsyncMock()
+        self.run_one = AsyncMock()
 
     def format_chat_chunks(self):
         return list(self._messages)
@@ -114,10 +115,13 @@ class TestUseSkillCommand:
 
         result = await UseSkillCommand.execute(mock_io, coder, "catch-up focus on auth")
         assert result == "Summary text."
-        mock_io.tool_output.assert_called_once_with("Summary text.")
-        coder.generate.assert_not_awaited()
+        mock_io.assistant_output.assert_called_once_with("Summary text.")
+        mock_io.tool_output.assert_not_called()
+        coder.run_one.assert_not_awaited()
 
-        sent_messages = model.simple_send_with_retries.await_args.args[0]
+        call = model.simple_send_with_retries.await_args
+        sent_messages = call.args[0]
+        assert call.kwargs == {"coder": coder, "include_tools": False}
         assert sent_messages[:-1] == base_messages
         assert sent_messages[-1]["role"] == "user"
         assert "# Skill Task: catch-up" in sent_messages[-1]["content"]
@@ -139,14 +143,38 @@ class TestUseSkillCommand:
         model.simple_send_with_retries.assert_not_awaited()
         coder.generate.assert_not_awaited()
 
-    async def test_apply_mode_delegates_to_coder_generate(self, isolated_skills_dir, mock_io):
+    async def test_prompt_includes_skill_resource_paths(self, isolated_skills_dir, mock_io):
+        skill_dir = _write_skill(
+            isolated_skills_dir,
+            "resourceful",
+            "Uses bundled resources",
+            "Follow the bundled guide.",
+        )
+        ref_path = skill_dir / "references" / "guide.md"
+        ref_path.parent.mkdir()
+        ref_path.write_text("guide", encoding="utf-8")
+        script_path = skill_dir / "scripts" / "run.py"
+        script_path.parent.mkdir()
+        script_path.write_text("print('ok')", encoding="utf-8")
+        asset_path = skill_dir / "assets" / "diagram.png"
+        asset_path.parent.mkdir()
+        asset_path.write_bytes(b"png")
+        coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))
+
+        prompt = await UseSkillCommand.execute(mock_io, coder, "--dry-run resourceful")
+        assert str(ref_path.resolve()) in prompt
+        assert str(script_path.resolve()) in prompt
+        assert str(asset_path.resolve()) in prompt
+
+    async def test_apply_mode_uses_run_one(self, isolated_skills_dir, mock_io):
         coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))
         await UseSkillCommand.execute(mock_io, coder, "--apply audit check bounds")
-        coder.generate.assert_awaited_once()
-        kwargs = coder.generate.await_args.kwargs
-        assert kwargs["preproc"] is False
-        assert "# Skill Task: audit" in kwargs["user_message"]
-        assert "check bounds" in kwargs["user_message"]
+        coder.run_one.assert_awaited_once()
+        prompt = coder.run_one.await_args.args[0]
+        assert coder.run_one.await_args.kwargs["preproc"] is False
+        assert "# Skill Task: audit" in prompt
+        assert "check bounds" in prompt
+        coder.generate.assert_not_awaited()
 
     async def test_conflicting_flags_and_missing_skill(self, isolated_skills_dir, mock_io):
         coder = _FakeCoder(skills_manager=SkillsManager([str(isolated_skills_dir)]))

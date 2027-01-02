@@ -54,7 +54,9 @@ class BtwCommand(BaseCommand):
             messages.append({"role": "user", "content": query})
 
         try:
-            response, _ = await model.simple_send_with_retries(messages)
+            response, _ = await model.simple_send_with_retries(
+                messages, coder=coder, include_tools=False
+            )
         except Exception as err:
             io.tool_error(f"Error querying model: {err}")
             return

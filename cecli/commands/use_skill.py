@@ -73,7 +73,8 @@ class UseSkillCommand(BaseCommand):
             io.tool_error("Choose either --dry-run or --apply, not both.")
             return None
 
-        skill = cls._manager(coder).get_skill_content(skill_name)
+        manager = cls._manager(coder)
+        skill = manager.get_skill_content(skill_name)
         if not skill:
             if skill_name == "list" and not extra:
                 cls._print_available_skills(io, coder)
@@ -81,7 +82,9 @@ class UseSkillCommand(BaseCommand):
             io.tool_error(f"Skill '{skill_name}' not found.")
             return None
 
-        prompt = f"# Skill Task: {skill.metadata.name}\n\n{skill.instructions}"
+        prompt = (
+            f"# Skill Task: {skill.metadata.name}\n\n{manager.format_active_skill_message(skill)}"
+        )
         if extra:
             prompt += f"\n\n## Additional Context\n\n{extra}"
 
@@ -91,7 +94,7 @@ class UseSkillCommand(BaseCommand):
 
         if apply_turn:
             io.tool_output(f"Applying skill '{skill_name}' for this turn...")
-            await coder.generate(user_message=prompt, preproc=False)
+            await coder.run_one(prompt, preproc=False)
             return None
 
         model = getattr(coder, "main_model", None) or getattr(coder, "weak_model", None)
@@ -105,7 +108,9 @@ class UseSkillCommand(BaseCommand):
         messages.append({"role": "user", "content": prompt})
 
         try:
-            response, _ = await model.simple_send_with_retries(messages)
+            response, _ = await model.simple_send_with_retries(
+                messages, coder=coder, include_tools=False
+            )
         except Exception as err:
             io.tool_error(f"Error invoking skill '{skill_name}': {err}")
             return None
@@ -115,7 +120,7 @@ class UseSkillCommand(BaseCommand):
             io.tool_error("Model returned an empty response.")
             return None
 
-        io.tool_output(text)
+        io.assistant_output(text)
         return text
 
     @classmethod

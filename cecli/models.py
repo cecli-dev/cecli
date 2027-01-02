@@ -1599,6 +1599,7 @@ class Model(ModelSettings):
         max_tokens=None,
         override_kwargs={},
         coder=None,
+        include_tools=True,
     ):
         from cecli.exceptions import LiteLLMExceptions
 
@@ -1616,7 +1617,7 @@ class Model(ModelSettings):
 
         if coder:
             temperature = coder.temperature
-            tools = coder.get_tool_list()
+            tools = coder.get_tool_list() if include_tools else None
             merged_kwargs = coder.model_kwargs.copy()
             merged_kwargs.update(override_kwargs)
             override_kwargs = merged_kwargs

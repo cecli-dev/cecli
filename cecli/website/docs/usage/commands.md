@@ -57,6 +57,7 @@ Cecli supports commands from within the chat, which all start with `/`.
 | **/think-tokens** | Set the thinking token budget, eg: 8096, 8k, 10.5k, 0.5M, or 0 to disable. |
 | **/tokens** | Report on the number of tokens used by the current chat context |
 | **/undo** | Undo the last git commit if it was done by cecli |
+| **/use-skill** | Invoke a skill once without adding it to standing context (`--list`, `--dry-run`, `--apply`) |
 | **/voice** | Record and transcribe voice input |
 | **/weak-model** | Switch the Weak Model to a new LLM |
 | **/web** | Scrape a webpage, convert to markdown and send in a message |

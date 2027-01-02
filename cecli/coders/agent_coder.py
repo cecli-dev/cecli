@@ -180,6 +180,7 @@ class AgentCoder(Coder):
         """
         from cecli.helpers.approvals.agents import extract_agent_approval_policy
         from cecli.helpers.approvals.config import ApprovalsPolicy
+        from cecli.helpers.skills import SkillsManager
 
         config = config or {}
 
@@ -330,14 +331,7 @@ class AgentCoder(Coder):
                 config["include_context_blocks"].add("creator_requirements")
 
         if "skills" in self.allowed_context_blocks:
-            config["skills_paths"] = nested.getter(config, "skills_paths", [])
-            config["skills_includelist"] = nested.getter(
-                config, ["skills_includelist", "skills_whitelist"], []
-            )
-            config["skills_excludelist"] = nested.getter(
-                config, ["skills_excludelist", "skills_blacklist"], []
-            )
-            config["skills_init"] = nested.getter(config, ["skills_init", "skills_startup"], [])
+            config.update(SkillsManager.extract_config(config))
 
         if "skills" not in self.allowed_context_blocks or not nested.getter(
             config, "skills_paths", []

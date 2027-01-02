@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from cecli.helpers import nested
 from cecli.helpers.conversation.wrapper import wrap_context
 
 # Global state store for sticky include/exclude lists, keyed by coder.uuid
@@ -47,6 +48,28 @@ class SkillContent:
 
 class SkillsManager:
     """Manager for loading and managing skills."""
+
+    @staticmethod
+    def extract_config(source=None):
+        """Extract normalized skills settings from an agent config mapping."""
+        source = source or {}
+        skills_config = {}
+
+        for key, aliases in (
+            ("skills_paths", ["skills_paths"]),
+            ("skills_includelist", ["skills_includelist", "skills_whitelist"]),
+            ("skills_excludelist", ["skills_excludelist", "skills_blacklist"]),
+            ("skills_init", ["skills_init", "skills_startup"]),
+        ):
+            value = nested.getter(source, aliases)
+            if value is None:
+                skills_config[key] = []
+            elif not isinstance(value, list):
+                skills_config[key] = [value]
+            else:
+                skills_config[key] = list(value)
+
+        return skills_config
 
     def __init__(
         self,
