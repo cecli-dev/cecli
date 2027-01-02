@@ -60,6 +60,8 @@ def create_tui_io(args, editing_mode):
         verbose=args.verbose,
         show_spinner=args.spinner,
         render_markdown=args.markdown,
+        timestamps=args.timestamps,
+        timestamp_format=args.timestamp_format,
     )
 
     return io, output_queue, input_queue

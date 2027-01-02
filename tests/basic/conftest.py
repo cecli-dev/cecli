@@ -1,16 +1,22 @@
-"""Shared fixtures for cecli basic tests."""
+"""Shared fixtures for cecli basic tests.
+
+Modified to set TERM=xterm before running tests to resolve Windows CI environment issues with prompt_toolkit.
+"""
 
 import base64
 import os
 
 import pytest
 
-from cecli.helpers import crypto as session_crypto
+
+def pytest_configure(config):
+    """Set TERM=xterm before running tests to resolve Windows CI environment issues."""
+    os.environ["TERM"] = "xterm"
 
 
 @pytest.fixture
 def session_key32():
-    return os.urandom(session_crypto.KEY_BYTES)
+    return os.urandom(32)  # session_crypto.KEY_BYTES
 
 
 @pytest.fixture

@@ -240,7 +240,38 @@ Restore the previous chat history messages (default: False) Default: False Envir
 ### `--llm-history-file LLM_HISTORY_FILE`
 Log the conversation with the LLM to this file (for example, .cecli.llm.history) Environment variable: `CECLI_LLM_HISTORY_FILE`
 
+
+
+## Timestamps:
+
+### `--timestamps`
+Prefix timestamps to user inputs and AI responses in the TUI and history files (default: False) Environment variable: `CECLI_TIMESTAMPS`
+
+### `--timestamp-format FORMAT`
+strftime format for timestamps when `--timestamps` is enabled (default: `%Y-%m-%dT%H:%M:%S`) Environment variable: `CECLI_TIMESTAMP_FORMAT`
+
+Example `.cecli.conf.yml`:
+
+```yaml
+timestamps: true
+timestamp-format: "%Y-%m-%dT%H:%M:%S"
+```
+
+CLI equivalents: `--timestamps` / `--timestamp-format`. Feature is opt-in; default behavior is unchanged when disabled.
+
 ## Output settings:
+### `--timestamps`
+Prefix timestamps to user inputs and AI responses in the TUI and in the `.cecli/input.history` / `.cecli/chat.history` history files (one timestamp per message, not per line). Default: False Environment variable: `CECLI_TIMESTAMPS`
+
+### `--timestamp-format FORMAT`
+strftime format for the timestamps when `--timestamps` is enabled (default: %Y-%m-%dT%H:%M:%S) Default: %Y-%m-%dT%H:%M:%S Environment variable: `CECLI_TIMESTAMP_FORMAT`
+
+Example `.cecli.conf.yml`:
+
+```yaml
+timestamps: true
+timestamp-format: "%Y-%m-%dT%H:%M:%S"
+```
 
 ### `--dark-mode`
 Use colors suitable for a dark terminal background (default: False) Default: False Environment variable: `CECLI_DARK_MODE`
