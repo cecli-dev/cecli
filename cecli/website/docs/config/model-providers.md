@@ -150,6 +150,7 @@ Cecli ships with several built-in providers defined in `providers.json`. These a
 | AI21 Labs | `ai21` | `https://api.ai21.com/studio/v1` |
 | Anyscale | `anyscale` | `https://api.endpoints.anyscale.com/v1` |
 | Apertis | `apertis` | `https://api.stima.tech/v1` |
+| Atlas Cloud | `atlascloud` | `https://api.atlascloud.ai/v1` |
 | Azure OpenAI | `azure` | `https://{resource}.openai.azure.com/openai/deployments/{deployment}` |
 | Azure AI | `azure_ai` | `https://{resource}.services.ai.azure.com` |
 | Baseten | `baseten` | `https://inference.baseten.co/v1` |
@@ -210,6 +211,15 @@ Cecli ships with several built-in providers defined in `providers.json`. These a
 | xAI | `xai` | `https://api.x.ai/v1` |
 | Xiaomi MiMo | `xiaomi_mimo` | `https://api.xiaomimimo.com/v1` |
 | Z.ai | `zai` | `https://api.z.ai/api/paas/v4` |
+
+### Example: Atlas Cloud
+
+[Atlas Cloud](https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=cecli) is an OpenAI-compatible gateway. Create an API key in the [Atlas Cloud console](https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=cecli), then use the `atlascloud/` prefix followed by the model ID (model IDs contain a slash, so the full name has two):
+
+```bash
+export ATLASCLOUD_API_KEY="..."
+cecli --model atlascloud/deepseek-ai/deepseek-v4-flash
+```
 
 ## Troubleshooting
 
