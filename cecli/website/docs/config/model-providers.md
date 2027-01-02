@@ -179,6 +179,7 @@ Cecli ships with several built-in providers defined in `providers.json`. These a
 | Lemonade | `lemonade` | `http://localhost:8000/api/v1` |
 | LibertAI | `libertai` | `https://api.libertai.io/v1` |
 | LlamaGate | `llamagate` | `https://api.llamagate.dev/v1` |
+| MartLLM | `martllm` | `https://api.martllm.com/v1` |
 | Meta Llama | `meta_llama` | `https://api.llama.com/compat/v1` |
 | MiniMax | `minimax` | `https://api.minimax.io/v1` |
 | Mistral | `mistral` | `https://api.mistral.ai/v1` |
@@ -219,6 +220,15 @@ Cecli ships with several built-in providers defined in `providers.json`. These a
 ```bash
 export ATLASCLOUD_API_KEY="..."
 cecli --model atlascloud/deepseek-ai/deepseek-v4-flash
+```
+
+### Example: MartLLM
+
+[MartLLM](https://martllm.com/docs) is an OpenAI-compatible gateway. Create an API key on the [MartLLM keys page](https://martllm.com/dashboard/keys), then use the `martllm/` prefix followed by the model ID (model IDs contain a slash, so the full name has two):
+
+```bash
+export MARTLLM_API_KEY="..."
+cecli --model martllm/deepseek/deepseek-v4-flash
 ```
 
 ## Troubleshooting

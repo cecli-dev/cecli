@@ -253,6 +253,13 @@
     ],
     "display_name": "llamagate"
   },
+  "martllm": {
+    "api_base": "https://api.martllm.com/v1",
+    "api_key_env": [
+      "MARTLLM_API_KEY"
+    ],
+    "display_name": "MartLLM"
+  },
   "meta_llama": {
     "api_base": "https://api.llama.com/compat/v1",
     "api_key_env": [

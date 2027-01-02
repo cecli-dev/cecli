@@ -79,3 +79,13 @@ def test_atlascloud_resolves_model_ids_containing_slashes():
     assert resolved["api_base"] == "https://api.atlascloud.ai/v1"
     assert resolved["api_key_env"] == "ATLASCLOUD_API_KEY"
     assert resolved["route"] == "deepseek-ai/deepseek-v4-flash"
+
+
+def test_martllm_resolves_model_ids_containing_slashes():
+    """MartLLM model IDs are ``<lab>/<model>``; only the first slash splits the provider."""
+    resolved = resolve_model_config("martllm/deepseek/deepseek-v4-flash")
+    assert resolved["family"] == "chat"
+    assert resolved["provider"] == "martllm"
+    assert resolved["api_base"] == "https://api.martllm.com/v1"
+    assert resolved["api_key_env"] == "MARTLLM_API_KEY"
+    assert resolved["route"] == "deepseek/deepseek-v4-flash"
