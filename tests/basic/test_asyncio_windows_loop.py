@@ -27,7 +27,12 @@ class ResilientSelectorEventLoopTest(unittest.TestCase):
             ).start()
             self.assertEqual(await asyncio.wait_for(future, 2), "woke")
 
-        asyncio.run(exercise(), loop_factory=ResilientSelectorEventLoop)
+        loop = ResilientSelectorEventLoop()
+
+        try:
+            loop.run_until_complete(exercise())
+        finally:
+            loop.close()
 
     def test_closed_loop_self_pipe_is_safe(self) -> None:
         loop = ResilientSelectorEventLoop()

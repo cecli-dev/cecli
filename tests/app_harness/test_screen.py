@@ -212,8 +212,8 @@ def test_screen_methods_normalize_point_forms_and_record_results():
     }
     assert actions[6][3] == {"direction": "down", "amount": 3}
     assert actions[7][1:] == ("type_text", "lease-1", {"text": "hello"})
-    assert actions[8][1:] == ("keys", "lease-1", {"keys": "ctrl+c"})
-    assert actions[9][1:] == ("keys", "lease-1", {"keys": "ctrl+v"})
+    assert actions[8][1:] == ("keys", "lease-1", {"keys": "^c"})
+    assert actions[9][1:] == ("keys", "lease-1", {"keys": "^v"})
     assert wait_result.ok
     assert wait_result.action == "wait"
     assert len(recorded) == 11
