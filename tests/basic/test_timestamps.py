@@ -20,7 +20,6 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 
 from cecli.io import InputOutput
-from cecli.utils import ChdirTemporaryDirectory
 
 
 @pytest.fixture
