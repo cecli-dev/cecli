@@ -69,3 +69,13 @@ def test_providers_use_registered_or_openai_style_base_adapter():
         # Registered adapters advertise their own slug; the base adapter is
         # shared by all unregistered OpenAI-compatible providers.
         assert adapter.provider in ("openai", name), f"{name} adapter mismatch"
+
+
+def test_atlascloud_resolves_model_ids_containing_slashes():
+    """Atlas Cloud model IDs are ``<vendor>/<model>``; only the first slash splits the provider."""
+    resolved = resolve_model_config("atlascloud/deepseek-ai/deepseek-v4-flash")
+    assert resolved["family"] == "chat"
+    assert resolved["provider"] == "atlascloud"
+    assert resolved["api_base"] == "https://api.atlascloud.ai/v1"
+    assert resolved["api_key_env"] == "ATLASCLOUD_API_KEY"
+    assert resolved["route"] == "deepseek-ai/deepseek-v4-flash"

@@ -202,6 +202,7 @@ class AcpAgent:
         self._voice_stop_queue = None
         self._voice_language: str | None = None
         self._voice_instance: Any = None
+        self._voice_stopping = False
 
     # ── Lifecycle ───────────────────────────────────────────────
 
@@ -572,12 +573,21 @@ class AcpAgent:
         except voice_module.SoundDeviceError as err:
             raise AcpError(INTERNAL_ERROR, f"No microphone is available: {err}") from err
 
+        agent_config = getattr(coder, "agent_config", {})
+        auto_submit = (
+            bool(agent_config.get("voice_auto_submit", False))
+            if isinstance(agent_config, dict)
+            else False
+        )
         stop_queue = queue.Queue()
         self._voice_stop_queue = stop_queue
+        self._voice_stopping = False
         self._voice_language = language
         self._voice_instance = instance
         loop = self._loop or asyncio.get_running_loop()
-        self._voice_task = loop.create_task(self._run_voice(instance, stop_queue, language))
+        self._voice_task = loop.create_task(
+            self._run_voice(instance, stop_queue, language, auto_submit=auto_submit)
+        )
         self._voice_task.add_done_callback(self._on_voice_done)
         self.send_update(voice_update(state="recording", language=language))
         return {"ok": True, "recording": True, "language": language}
@@ -587,6 +597,8 @@ class AcpAgent:
         task = self._voice_task
         if task is None or task.done():
             return {"ok": True, "recording": False}
+
+        self._voice_stopping = True
 
         if self._voice_stop_queue is not None:
             self._voice_stop_queue.put(None)
@@ -598,7 +610,14 @@ class AcpAgent:
 
         return {"ok": True, "recording": False, "stopping": True}
 
-    async def _run_voice(self, instance: Any, stop_queue: Any, language: str | None) -> None:
+    async def _run_voice(
+        self,
+        instance: Any,
+        stop_queue: Any,
+        language: str | None,
+        *,
+        auto_submit: bool = False,
+    ) -> None:
         """Stream partial transcripts to the client until the recording ends."""
 
         def on_text(text: str) -> None:
@@ -620,13 +639,30 @@ class AcpAgent:
             self.send_update(voice_update(state=phase, message=text))
 
         try:
-            text = await instance.record_and_transcribe(
-                language=language,
-                on_text=on_text,
-                on_status=on_status,
-                stop_queue=stop_queue,
-            )
-            self.send_update(voice_update(state="final", text=str(text or "")))
+            while True:
+                text = await instance.record_and_transcribe(
+                    language=language,
+                    on_text=on_text,
+                    on_status=on_status,
+                    stop_queue=stop_queue,
+                    auto_submit=auto_submit,
+                )
+                auto_submitted = bool(
+                    auto_submit
+                    and getattr(text, "auto_submitted", False) is True
+                    and not self._voice_stopping
+                )
+                text_str = str(text or "")
+                final_extra = (
+                    {"auto_submitted": auto_submitted} if (auto_submit or auto_submitted) else {}
+                )
+                self.send_update(voice_update(state="final", text=text_str, **final_extra))
+
+                if auto_submitted and not self._voice_stopping:
+                    self.send_update(voice_update(state="recording", language=language))
+                    continue
+
+                break
         except asyncio.CancelledError:
             self.send_update(voice_update(state="cancelled"))
             raise
@@ -636,6 +672,7 @@ class AcpAgent:
         finally:
             self._voice_task = None
             self._voice_stop_queue = None
+            self._voice_stopping = False
             if self._voice_instance is instance:
                 self._voice_instance = None
             close_future = asyncio.get_running_loop().run_in_executor(None, instance.close)
@@ -1793,6 +1830,7 @@ class AcpAgent:
             "mcpServers": [],
             "hooks": [],
             "workflows": [],
+            "voiceAutoSubmit": False,
         }
 
     def _state_snapshot(
@@ -1816,6 +1854,11 @@ class AcpAgent:
             "hooks": self._hooks_state(coder),
             "workflows": self._workflow_state(coder),
             "usage": self._usage_state(),
+            "voiceAutoSubmit": bool(
+                getattr(coder, "agent_config", {}).get("voice_auto_submit", False)
+                if isinstance(getattr(coder, "agent_config", None), dict)
+                else False
+            ),
         }
 
     def _subagent_state(

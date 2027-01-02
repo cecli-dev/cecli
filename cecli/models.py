@@ -7,7 +7,7 @@ import sys
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Callable, Optional, Union
 from uuid import uuid4 as generate_unique_id
 
 import yaml
@@ -27,6 +27,10 @@ from cecli.helpers.model_config.utils import get_entry_from_raw
 from cecli.helpers.model_providers import ModelProviderManager
 from cecli.helpers.nested import deep_merge
 from cecli.helpers.requests import model_request_parser
+from cecli.helpers.streaming import (
+    extract_stream_delta_content,
+    extract_stream_delta_reasoning,
+)
 from cecli.llm import litellm
 from cecli.sendchat import sanity_check_messages
 from cecli.utils import check_pip_install_extra
@@ -1154,10 +1158,24 @@ class Model(ModelSettings):
         if not self.extra_params:
             self.extra_params = {}
 
-        extra_body = self.extra_params.setdefault("extra_body", {})
+        self._apply_reasoning_effort(self.extra_params, effort)
 
-        if effort is None or effort == "none":
-            # Unset any previously applied effort (flat and nested forms).
+    def build_reasoning_kwargs(self, effort) -> dict:
+        """Return provider-formatted reasoning kwargs without mutating this model."""
+        params = {}
+        self._apply_reasoning_effort(params, effort)
+
+        if not params.get("extra_body"):
+            params.pop("extra_body", None)
+
+        return params
+
+    def _apply_reasoning_effort(self, params: dict, effort) -> None:
+        extra_body = params.setdefault("extra_body", {})
+        mode = nested.getter(self.model_config_defaults, "llm.mode") or self.info.get("mode")
+        uses_nested = self.name.startswith("openrouter/") or mode == "responses"
+
+        if effort is None or (effort == "none" and not uses_nested):
             extra_body.pop("reasoning_effort", None)
             reasoning = extra_body.get("reasoning")
             if (
@@ -1166,22 +1184,14 @@ class Model(ModelSettings):
                 and "max_tokens" not in reasoning
             ):
                 extra_body.pop("reasoning", None)
+        elif uses_nested:
+            extra_body["reasoning"] = {"effort": effort}
         else:
-            # Response mode comes from the model config pipeline's metadata-derived
-            # llm block (litellm's own info can disagree, e.g. gpt-5).
-            mode = nested.getter(self.model_config_defaults, "llm.mode") or self.info.get("mode")
-            if self.name.startswith("openrouter/") or mode == "responses":
-                # store/include for responses-mode reasoning are injected by the
-                # model config pipeline (deep-merged into extra_body).
-                extra_body["reasoning"] = {"effort": effort}
-            else:
-                extra_body["reasoning_effort"] = effort
+            extra_body["reasoning_effort"] = effort
 
-        # Let the model config pipeline rewrite the generic reasoning shape
-        # onto the provider-specific litellm param (noop by default).
         format_reasoning = nested.getter(self.model_config_defaults, "helpers.format_reasoning")
         if callable(format_reasoning):
-            format_reasoning(self.extra_params)
+            format_reasoning(params)
 
     def get_reasoning_effort(self):
         """Get reasoning effort value if available"""
@@ -1589,6 +1599,7 @@ class Model(ModelSettings):
         max_tokens=None,
         override_kwargs={},
         coder=None,
+        include_tools=True,
     ):
         from cecli.exceptions import LiteLLMExceptions
 
@@ -1606,7 +1617,7 @@ class Model(ModelSettings):
 
         if coder:
             temperature = coder.temperature
-            tools = coder.get_tool_list()
+            tools = coder.get_tool_list() if include_tools else None
             merged_kwargs = coder.model_kwargs.copy()
             merged_kwargs.update(override_kwargs)
             override_kwargs = merged_kwargs
@@ -1651,15 +1662,13 @@ class Model(ModelSettings):
                 if ex_info.description:
                     print(ex_info.description)
 
-                custom_retry_delay = self._extract_retry_delay(err)
-                if custom_retry_delay is not None:
-                    retry_delay = custom_retry_delay
-                    should_retry = True
-                elif should_retry:
-                    retry_delay *= retry_backoff_factor
-
-                if retry_delay > retry_timeout:
-                    should_retry = False
+                should_retry, retry_delay = self._resolve_retry_attempt(
+                    err,
+                    should_retry,
+                    retry_delay,
+                    retry_backoff_factor,
+                    retry_timeout,
+                )
 
                 if not should_retry:
                     return None, None
@@ -1671,6 +1680,134 @@ class Model(ModelSettings):
             except KeyboardInterrupt:
                 # We'll just pass to allow the thread to exit gracefully.
                 pass
+
+    async def simple_send_stream_with_retries(
+        self,
+        messages,
+        max_tokens=None,
+        override_kwargs=None,
+        coder=None,
+        on_chunk: Optional[Callable[[str, str, Any], Any]] = None,
+    ):
+        """Stream completion chunks with retry handling matching simple_send_with_retries.
+
+        Yields ``(delta_text, chunk)`` tuples as chunks arrive from the provider.
+        """
+        from cecli.exceptions import LiteLLMExceptions
+
+        litellm_ex = LiteLLMExceptions()
+        retry_delay = 0.125
+        temperature = None
+        tools = None
+        effective_kwargs = dict(override_kwargs or {})
+
+        retry_config = parse_retry_config(self.retries)
+        retry_backoff_factor = retry_config["retry_backoff_factor"]
+        retry_timeout = retry_config["retry_timeout"]
+
+        if self.verbose:
+            dump(messages)
+
+        if coder:
+            temperature = coder.temperature
+            tools = coder.get_tool_list()
+            merged_kwargs = coder.model_kwargs.copy()
+            merged_kwargs.update(effective_kwargs)
+            effective_kwargs = merged_kwargs
+
+        while True:
+            yielded_any = False
+
+            try:
+                if coder:
+                    rate_limit_sleep = getattr(coder, "_rate_limit_sleep", None)
+
+                    if callable(rate_limit_sleep):
+                        result = rate_limit_sleep(self)
+
+                        if asyncio.iscoroutine(result):
+                            await result
+
+                _hash, response_stream = await self.send_completion(
+                    messages=messages,
+                    functions=None,
+                    stream=True,
+                    temperature=temperature,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    override_kwargs=effective_kwargs,
+                    uuid=nested.getter(coder, "uuid"),
+                )
+
+                if response_stream is None:
+                    return
+
+                error_marker = nested.getter(
+                    self.model_error_response(), "choices.0.message.content"
+                )
+                last_usage = [None]
+
+                if hasattr(response_stream, "__aiter__"):
+                    async for chunk in response_stream:
+                        item = await _process_stream_chunk(
+                            chunk, error_marker, on_chunk, last_usage
+                        )
+
+                        if item is None:
+                            return
+
+                        yielded_any = True
+                        yield item
+                else:
+                    for chunk in response_stream:
+                        item = await _process_stream_chunk(
+                            chunk, error_marker, on_chunk, last_usage
+                        )
+
+                        if item is None:
+                            return
+
+                        yielded_any = True
+                        yield item
+
+                if coder and last_usage[0] is not None:
+                    try:
+                        coder.record_background_usage_and_cost(messages, last_usage[0], model=self)
+                    except Exception:
+                        pass
+                return
+            except litellm_ex.exceptions_tuple() as err:
+                if yielded_any:
+                    raise
+
+                should_retry, ex_info = parse_model_error(retry_config, err)
+                print(str(err))
+
+                if ex_info.description:
+                    print(ex_info.description)
+
+                should_retry, retry_delay = self._resolve_retry_attempt(
+                    err,
+                    should_retry,
+                    retry_delay,
+                    retry_backoff_factor,
+                    retry_timeout,
+                )
+
+                if not should_retry:
+                    return
+
+                print(f"Retrying in {retry_delay:.1f} seconds...")
+                await asyncio.sleep(retry_delay)
+                continue
+            except AttributeError:
+                if yielded_any:
+                    raise
+
+                return
+            except KeyboardInterrupt:
+                pass
+                return
 
     def model_error_response(self):
         return litellm.ModelResponse(
@@ -1786,6 +1923,29 @@ class Model(ModelSettings):
                     pass
 
         return None
+
+    def _resolve_retry_attempt(
+        self,
+        err,
+        should_retry,
+        retry_delay,
+        retry_backoff_factor,
+        retry_timeout,
+    ):
+        """Apply a provider retry delay or backoff and enforce the retry timeout."""
+
+        custom_retry_delay = self._extract_retry_delay(err)
+
+        if custom_retry_delay is not None:
+            retry_delay = custom_retry_delay
+            should_retry = True
+        elif should_retry:
+            retry_delay *= retry_backoff_factor
+
+        if retry_delay > retry_timeout:
+            should_retry = False
+
+        return should_retry, retry_delay
 
     def _log_messages(self, messages, name="message"):
         """
@@ -2061,6 +2221,32 @@ class Model(ModelSettings):
             return prefix
 
         return provider
+
+
+async def _process_stream_chunk(
+    chunk: Any,
+    error_marker: Any,
+    on_chunk: Optional[Callable[[str, str, Any], Any]],
+    last_usage: list[Any],
+) -> Optional[tuple[str, Any]]:
+    """Process one streamed chunk, returning ``(delta_text, chunk)`` or ``None``."""
+
+    if nested.getter(chunk, "choices.0.message.content") == error_marker:
+        return None
+
+    if nested.getter(chunk, "usage") is not None:
+        last_usage[0] = chunk
+
+    delta_text = extract_stream_delta_content(chunk)
+    reasoning_delta = extract_stream_delta_reasoning(chunk)
+
+    if on_chunk is not None:
+        cb_result = on_chunk(delta_text, reasoning_delta, chunk)
+
+        if asyncio.iscoroutine(cb_result):
+            await cb_result
+
+    return (delta_text, chunk)
 
 
 def parse_retry_config(retries_input):

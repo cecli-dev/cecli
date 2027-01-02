@@ -22,10 +22,20 @@ use serde_json::{json, Value};
 
 use crate::observe::Observation;
 use crate::protocol::{
-    error_kind, ActionRequest, ActionResult, Bounds, BridgeFile, ElementRef, Envelope, ErrorInfo,
-    FindRequest, Health, LaunchRequest, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    error_kind, ActionArgs, ActionRequest, ActionResult, Bounds, BridgeFile, ControlLeaseRequest,
+    ElementRef, Envelope, ErrorInfo, FindRequest, Health, LaunchRequest, ScreenActionRequest,
+    Snapshot, SnapshotRequest, WindowInfo,
 };
+#[cfg(test)]
+use crate::protocol::ScreenshotRequest;
 use crate::{default_backend, state_for, Backend};
+
+mod control_lease;
+mod screenshot_handler;
+#[cfg(test)]
+mod tests;
+
+use control_lease::ControlLeaseManager;
 
 const STATE_PATH: &str = "/api/app/state";
 const WINDOWS_PATH: &str = "/api/app/windows";
@@ -39,6 +49,8 @@ const DOCTOR_PATH: &str = "/api/app/doctor";
 const SHUTDOWN_PATH: &str = "/api/app/shutdown";
 const BATCH_PATH: &str = "/api/app/batch";
 const HELP_PATH: &str = "/api/app/help";
+const CONTROL_LEASE_PATH: &str = "/api/app/control/lease";
+const SCREEN_ACTION_PATH: &str = "/api/app/screen/action";
 
 /// Maximum accepted request body.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -50,6 +62,8 @@ const MAX_BATCH_OPS: usize = 512;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Default per-call backend timeout.
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Default lifetime of an exclusive whole-screen control lease.
+const DEFAULT_LEASE_TTL_MS: u64 = 60_000;
 /// Budget for the health probe that tags every response.
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a sampled health value is reused instead of re-probing.
@@ -108,6 +122,7 @@ pub fn serve(backend: Arc<dyn Backend>, shutdown: Arc<AtomicBool>) -> io::Result
         token,
         queue: Arc::new(CallGate::new()),
         observation: Mutex::new(Observation::default()),
+        lease: Arc::new(Mutex::new(ControlLeaseManager::default())),
         screenshot_cache: Mutex::new(ScreenshotCache::default()),
         health_cache: Mutex::new(None),
         timeout: backend_timeout(),
@@ -310,6 +325,7 @@ struct ServerState {
     token: String,
     queue: Arc<CallGate>,
     observation: Mutex<Observation>,
+    lease: Arc<Mutex<ControlLeaseManager>>,
     screenshot_cache: Mutex<ScreenshotCache>,
     health_cache: Mutex<Option<(Instant, Health)>>,
     timeout: Duration,
@@ -399,6 +415,8 @@ impl ServerState {
                     "doctor" => self.doctor_response(),
                     "snapshot" => self.snapshot_response(&bytes),
                     "action" => self.action_response(&bytes),
+                    "control_lease" => self.control_lease_response(&bytes),
+                    "screen_action" => self.screen_action_response(&bytes),
                     "find" => self.find_response(&bytes),
                     "screenshot" => self.screenshot_response(&bytes),
                     "launch" => self.launch_response(&bytes),
@@ -624,110 +642,127 @@ impl ServerState {
         }
     }
 
-    fn screenshot_response(&self, body: &[u8]) -> Response {
-        let request: ScreenshotRequest = match decode_json(body) {
+    fn control_lease_response(&self, body: &[u8]) -> Response {
+        let request: ControlLeaseRequest = match decode_json(body) {
             Ok(request) => request,
-            Err(message) => return bad_request("screenshot", message),
+            Err(message) => return bad_request("control_lease", message),
         };
 
-        if request.full_screen && request.target.is_some() {
-            return bad_request(
-                "screenshot",
-                "full_screen and target are mutually exclusive".to_string(),
-            );
-        }
-
-        if !request.full_screen && request.window.trim().is_empty() {
-            return bad_request(
-                "screenshot",
-                "screenshot needs a window, a target, or full_screen".to_string(),
-            );
-        }
-
-        let mut request = request;
-        let mut variant = "full".to_string();
-        let mut crop = None;
-
-        if request.full_screen {
-            request.window.clear();
-            request.target = None;
-        } else if let Some(target) = request.target.clone().filter(|target| !target.is_empty()) {
-            match self.resolve_screenshot_target(&request.window, &target) {
-                Ok(resolved) => {
-                    variant = format!(
-                        "element:{}:{}",
-                        resolved.element.id.unwrap_or_default(),
-                        bounds_signature(&resolved.element_bounds)
-                    );
-                    crop = Some((resolved.window_bounds, resolved.element_bounds));
-                    request.window = resolved.window_handle;
-                    request.target = Some(resolved.element);
+        let op = request.op.trim().to_ascii_lowercase();
+        let result = {
+            let mut lease = lock_unpoisoned(&self.lease);
+            match op.as_str() {
+                "acquire" => lease.acquire(&request),
+                "renew" => lease.renew(&request),
+                "release" => lease.release(&request),
+                "status" => Ok(lease.status()),
+                other => {
+                    return bad_request(
+                        "control_lease",
+                        format!(
+                            "unknown lease op '{other}'; use acquire, renew, release, or status"
+                        ),
+                    )
                 }
+            }
+        };
+
+        match result {
+            Ok(response) => Response::json(
+                200,
+                Envelope::ok("control_lease", json!(response), self.live_health()),
+            ),
+            Err(error) => Response::json(
+                200,
+                Envelope::fail("control_lease", error, self.live_health()),
+            ),
+        }
+    }
+
+    fn screen_action_response(&self, body: &[u8]) -> Response {
+        let request: ScreenActionRequest = match decode_json(body) {
+            Ok(request) => request,
+            Err(message) => return bad_request("screen_action", message),
+        };
+
+        if let Err(error) = lock_unpoisoned(&self.lease).validate(request.lease_id.as_deref()) {
+            return Response::json(
+                200,
+                Envelope::fail("screen_action", error, self.live_health()),
+            );
+        }
+
+        let action = request.action.clone();
+        let mut args = ActionArgs {
+            point: request.point,
+            to_point: request.to_point,
+            button: request.button,
+            count: request.count,
+            duration_ms: request.duration_ms,
+            direction: request.direction,
+            amount: request.amount,
+            text: request.text,
+            keys: request.keys,
+            chord: request.chord,
+            chords: request.chords,
+            ..Default::default()
+        };
+
+        if action.eq_ignore_ascii_case("keys") {
+            match crate::keys::resolve_keys_spec(&args) {
+                Ok(Some(keys)) => args.keys = Some(keys),
+                Ok(None) => {}
                 Err(error) => {
                     return Response::json(
                         200,
-                        Envelope::fail("screenshot", error, self.live_health()),
+                        Envelope::fail("screen_action", error, self.live_health()),
                     )
                 }
             }
         }
 
-        let key = self.screenshot_key(&request.window, &variant);
-
-        if let Some((window, bounds)) = key.as_ref() {
-            if let Some((bytes, burst)) =
-                lock_unpoisoned(&self.screenshot_cache).cached(window, *bounds)
-            {
-                let note = format!("screenshot served from cache for '{window}' (burst {burst})");
-
-                return Response::png_with_note(bytes, note);
-            }
-        }
-
+        let action_request = ActionRequest {
+            window: String::new(),
+            action: action.clone(),
+            target: None,
+            args,
+        };
         let backend = Arc::clone(&self.backend);
-        let capture = request.clone();
+        let lease = Arc::clone(&self.lease);
+        let lease_id = request.lease_id.clone();
+        let call = self.call_serialized(move || {
+            lock_unpoisoned(&lease).validate(lease_id.as_deref())?;
+            backend.screen_action(&action_request)
+        });
 
-        match self.call_serialized(move || backend.screenshot(&capture)) {
-            CallResult::Done(bytes) => {
-                let bytes = match crop {
-                    Some((window_bounds, element_bounds)) => {
-                        match crate::image::crop_png_to_bounds(
-                            &bytes,
-                            &window_bounds,
-                            &element_bounds,
-                        ) {
-                            Ok(cropped) => cropped,
-                            Err(error) => {
-                                return Response::json(
-                                    200,
-                                    Envelope::fail("screenshot", error, Health::Degraded),
-                                )
-                            }
-                        }
-                    }
-                    None => bytes,
-                };
-
-                if let Some((window, bounds)) = key {
-                    lock_unpoisoned(&self.screenshot_cache).store(&window, bounds, bytes.clone());
-                }
-
-                Response::png(bytes)
+        match call {
+            CallResult::Done(result) => {
+                lock_unpoisoned(&self.screenshot_cache).clear();
+                Response::json(
+                    200,
+                    Envelope::ok("screen_action", json!(result), self.live_health()),
+                )
             }
-            CallResult::TimedOut => Response::json(
+            CallResult::TimedOut => {
+                lock_unpoisoned(&self.screenshot_cache).clear();
+                let result = ActionResult::uncertain(
+                    action,
+                    format!(
+                        "no response within {} ms; observe before retrying",
+                        self.timeout.as_millis()
+                    ),
+                );
+                Response::json(
+                    200,
+                    Envelope::ok("screen_action", json!(result), self.live_health()),
+                )
+            }
+            CallResult::Failed(error) => Response::json(
                 200,
-                Envelope::fail(
-                    "screenshot",
-                    ErrorInfo::new(error_kind::TIMEOUT, "screenshot timed out"),
-                    Health::Degraded,
-                ),
+                Envelope::fail("screen_action", error, Health::Degraded),
             ),
-            CallResult::Failed(error) => {
-                Response::json(200, Envelope::fail("screenshot", error, Health::Degraded))
-            }
         }
     }
-
     /// Resolve an element target for a screenshot and the window it lives in.
     fn resolve_screenshot_target(
         &self,
@@ -1109,10 +1144,33 @@ enum Response {
         envelope: Envelope,
         headers: Vec<(String, String)>,
     },
-    Png {
+    Binary {
+        format: BinaryFormat,
         bytes: Vec<u8>,
         headers: Vec<(String, String)>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum BinaryFormat {
+    Png,
+    Jpeg,
+}
+
+impl BinaryFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
 }
 
 impl Response {
@@ -1125,16 +1183,26 @@ impl Response {
     }
 
     fn png(bytes: Vec<u8>) -> Self {
-        Self::Png {
-            bytes,
-            headers: Vec::new(),
-        }
+        Self::binary(BinaryFormat::Png, bytes, Vec::new())
     }
 
     fn png_with_note(bytes: Vec<u8>, note: String) -> Self {
-        Self::Png {
+        Self::binary(
+            BinaryFormat::Png,
             bytes,
-            headers: vec![(NOTES_HEADER.to_string(), note)],
+            vec![(NOTES_HEADER.to_string(), note)],
+        )
+    }
+
+    fn jpeg(bytes: Vec<u8>, headers: Vec<(String, String)>) -> Self {
+        Self::binary(BinaryFormat::Jpeg, bytes, headers)
+    }
+
+    fn binary(format: BinaryFormat, bytes: Vec<u8>, headers: Vec<(String, String)>) -> Self {
+        Self::Binary {
+            format,
+            bytes,
+            headers,
         }
     }
 
@@ -1153,19 +1221,17 @@ impl Response {
 
                 value
             }
-            Self::Png { bytes, headers } => {
-                let notes: Vec<String> = headers
-                    .iter()
-                    .filter(|(name, _)| name == NOTES_HEADER)
-                    .flat_map(|(_, value)| value.split('\n'))
-                    .map(|note| note.trim().to_string())
-                    .filter(|note| !note.is_empty())
-                    .collect();
+            Self::Binary {
+                format,
+                bytes,
+                headers,
+            } => {
+                let notes = notes_from_headers(&headers);
 
                 json!({
                     "ok": true,
                     "action": "screenshot",
-                    "data": {"format": "png", "bytes": bytes.len()},
+                    "data": {"format": format.name(), "bytes": bytes.len()},
                     "error": null,
                     "notes": notes,
                 })
@@ -1180,6 +1246,16 @@ impl Response {
             headers: vec![(name.to_string(), value.to_string())],
         }
     }
+}
+
+fn notes_from_headers(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(name, _)| name == NOTES_HEADER)
+        .flat_map(|(_, value)| value.split('\n'))
+        .map(|note| note.trim().to_string())
+        .filter(|note| !note.is_empty())
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -1284,6 +1360,8 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
         ("GET", DIALOGS_PATH) => state.dialogs_response(),
         ("POST", SNAPSHOT_PATH) => state.snapshot_response(&request.body),
         ("POST", ACTION_PATH) => state.action_response(&request.body),
+        ("POST", CONTROL_LEASE_PATH) => state.control_lease_response(&request.body),
+        ("POST", SCREEN_ACTION_PATH) => state.screen_action_response(&request.body),
         ("POST", FIND_PATH) => state.find_response(&request.body),
         ("POST", SCREENSHOT_PATH) => state.screenshot_response(&request.body),
         ("POST", LAUNCH_PATH) => state.launch_response(&request.body),
@@ -1319,8 +1397,12 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
         } => {
             let _ = write_json(&mut stream, status, &envelope, &headers);
         }
-        Response::Png { bytes, headers } => {
-            let _ = write_response(&mut stream, 200, "image/png", &bytes, &headers);
+        Response::Binary {
+            format,
+            bytes,
+            headers,
+        } => {
+            let _ = write_response(&mut stream, 200, format.content_type(), &bytes, &headers);
         }
     }
 }
@@ -1487,6 +1569,8 @@ fn action_for_path(path: &str) -> &'static str {
         DIALOGS_PATH => "dialogs",
         SNAPSHOT_PATH => "snapshot",
         ACTION_PATH => "action",
+        CONTROL_LEASE_PATH => "control_lease",
+        SCREEN_ACTION_PATH => "screen_action",
         FIND_PATH => "find",
         SCREENSHOT_PATH => "screenshot",
         LAUNCH_PATH => "launch",
@@ -1501,7 +1585,7 @@ fn allowed_method(path: &str) -> Option<&'static str> {
     match path {
         STATE_PATH | WINDOWS_PATH | DIALOGS_PATH | DOCTOR_PATH | HELP_PATH => Some("GET"),
         SNAPSHOT_PATH | ACTION_PATH | SCREENSHOT_PATH | SHUTDOWN_PATH | LAUNCH_PATH => Some("POST"),
-        FIND_PATH => Some("POST"),
+        CONTROL_LEASE_PATH | SCREEN_ACTION_PATH | FIND_PATH => Some("POST"),
         _ => None,
     }
 }
@@ -1552,6 +1636,37 @@ fn generate_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| io::Error::other(format!("could not generate bridge token: {error}")))?;
+    Ok(hex::encode(bytes))
+}
+
+fn default_lease_ttl() -> Duration {
+    Duration::from_millis(DEFAULT_LEASE_TTL_MS)
+}
+
+fn lease_ttl(ttl_ms: Option<u64>, fallback: Duration) -> Duration {
+    ttl_ms
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(fallback)
+}
+
+fn lease_id_from(request: &ControlLeaseRequest) -> Result<&str, ErrorInfo> {
+    request
+        .lease_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| lease_required("lease_id is required for this operation"))
+}
+
+fn lease_required(message: impl Into<String>) -> ErrorInfo {
+    ErrorInfo::new(error_kind::CONTROL_LEASE_REQUIRED, message)
+}
+
+fn generate_lease_id() -> Result<String, ErrorInfo> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| ErrorInfo::backend(format!("could not generate lease id: {error}")))?;
     Ok(hex::encode(bytes))
 }
 
@@ -2142,6 +2257,10 @@ impl ScreenshotCache {
         });
     }
 
+    fn clear(&mut self) {
+        self.entry = None;
+    }
+
     fn bump(&mut self, window: &str) -> u32 {
         let burst = self.bursts.entry(window.to_string()).or_insert(0);
         *burst = burst.saturating_add(1);
@@ -2184,1346 +2303,4 @@ fn window_matches_query(window: &WindowInfo, query: &str) -> bool {
             .process_name
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(query))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::protocol::ElementRecord;
-    use std::ffi::OsString;
-    use std::sync::atomic::AtomicU32;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    struct BridgeEnv {
-        path: PathBuf,
-        previous: Option<OsString>,
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    impl BridgeEnv {
-        fn new(tag: &str) -> Self {
-            let lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-            let path = temp_path(tag);
-            let previous = std::env::var_os("CECLI_BRIDGE_FILE");
-            std::env::set_var("CECLI_BRIDGE_FILE", &path);
-
-            Self {
-                path,
-                previous,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for BridgeEnv {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
-            match self.previous.take() {
-                Some(value) => std::env::set_var("CECLI_BRIDGE_FILE", value),
-                None => std::env::remove_var("CECLI_BRIDGE_FILE"),
-            }
-        }
-    }
-
-    struct EnvVar {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVar {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVar {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
-    struct TestServer {
-        handle: Option<ServerHandle>,
-        port: u16,
-        file: BridgeFile,
-        shutdown: Arc<AtomicBool>,
-    }
-
-    impl TestServer {
-        fn start(backend: Arc<dyn Backend>) -> Self {
-            let shutdown = Arc::new(AtomicBool::new(false));
-            let handle = serve(backend, Arc::clone(&shutdown)).expect("serve");
-            let file = read_bridge_file().expect("bridge file");
-            let port = handle.port;
-
-            Self {
-                handle: Some(handle),
-                port,
-                file,
-                shutdown,
-            }
-        }
-
-        fn token(&self) -> &str {
-            &self.file.token
-        }
-
-        fn send(
-            &self,
-            method: &str,
-            path: &str,
-            token: Option<&str>,
-            body: Option<&str>,
-        ) -> (u16, String, Vec<u8>) {
-            send_request(self.port, method, path, token, body)
-        }
-    }
-
-    impl Drop for TestServer {
-        fn drop(&mut self) {
-            self.shutdown.store(true, Ordering::SeqCst);
-            wake_listener(self.port);
-            if let Some(handle) = self.handle.take() {
-                handle.join();
-            }
-        }
-    }
-
-    fn temp_path(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-
-        std::env::temp_dir().join(format!(
-            "cecli-bridge-test-{}-{}-{}.json",
-            std::process::id(),
-            tag,
-            nanos
-        ))
-    }
-
-    fn send_request(
-        port: u16,
-        method: &str,
-        path: &str,
-        token: Option<&str>,
-        body: Option<&str>,
-    ) -> (u16, String, Vec<u8>) {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("read timeout");
-
-        let mut request =
-            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
-        if let Some(token) = token {
-            request.push_str(&format!("X-Cecli-Token: {token}\r\n"));
-        }
-
-        let payload = body.map(|value| value.as_bytes()).unwrap_or(&[]);
-        if body.is_some() {
-            request.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                payload.len()
-            ));
-        }
-        request.push_str("\r\n");
-
-        stream.write_all(request.as_bytes()).expect("write head");
-        if !payload.is_empty() {
-            stream.write_all(payload).expect("write body");
-        }
-
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).expect("read response");
-
-        let head_end = find_head_end(&raw).expect("response head");
-        let head = std::str::from_utf8(&raw[..head_end - 4])
-            .expect("utf8 head")
-            .to_string();
-        let status = head
-            .split_whitespace()
-            .nth(1)
-            .expect("status")
-            .parse::<u16>()
-            .expect("status number");
-
-        (status, head, raw[head_end..].to_vec())
-    }
-
-    fn decode(body: &[u8]) -> Envelope {
-        serde_json::from_slice(body).expect("envelope")
-    }
-
-    #[test]
-    fn http_round_trip_covers_every_endpoint() {
-        let env = BridgeEnv::new("roundtrip");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-        assert_eq!(server.handle.as_ref().unwrap().bridge_file, env.path);
-
-        let (status, head, body) = server.send("GET", STATE_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        assert!(head.contains("Connection: close"));
-        let state = decode(&body);
-        assert!(state.ok);
-        assert_eq!(state.action, "state");
-        assert_eq!(state.health, Health::Ready);
-        assert_eq!(state.data["platform"], "fake");
-
-        let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        let windows = decode(&body);
-        assert!(windows.ok);
-        assert_eq!(windows.action, "windows");
-        assert_eq!(windows.data[0]["title"], "Fake Window");
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\"}"),
-        );
-        assert_eq!(status, 200);
-        let snapshot = decode(&body);
-        assert!(snapshot.ok);
-        assert_eq!(snapshot.action, "snapshot");
-        assert!(snapshot.data["elements"][0]["runtime_id"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("fake:"));
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Fake Window\",\"action\":\"invoke\",\"target\":{\"name\":\"Save\"}}",
-            ),
-        );
-        assert_eq!(status, 200);
-        let action = decode(&body);
-        assert!(action.ok);
-        assert_eq!(action.action, "action");
-        assert_eq!(action.data["delivered"], true);
-
-        let (status, head, body) = server.send(
-            "POST",
-            SCREENSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\"}"),
-        );
-        assert_eq!(status, 200);
-        assert!(head.contains("Content-Type: image/png"));
-        assert!(body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
-        assert_eq!(&body[12..16], b"IHDR");
-
-        let (status, _, body) = server.send("GET", DOCTOR_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        let doctor = decode(&body);
-        assert!(doctor.ok);
-        assert_eq!(doctor.action, "doctor");
-        assert_eq!(doctor.data["backend"], "fake");
-
-        let (status, _, body) = server.send("POST", SHUTDOWN_PATH, Some(&token), Some("{}"));
-        assert_eq!(status, 200);
-        let shutdown = decode(&body);
-        assert!(shutdown.ok);
-        assert_eq!(shutdown.action, "shutdown");
-        assert_eq!(shutdown.data["stopping"], true);
-    }
-
-    #[test]
-    fn a_repeated_screenshot_is_served_from_cache_with_a_note() {
-        let _env = BridgeEnv::new("screenshot-cache");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-        let request = Some("{\"window\":\"Fake Window\"}");
-
-        let (status, head, first) = server.send("POST", SCREENSHOT_PATH, Some(&token), request);
-        assert_eq!(status, 200);
-        assert!(first.starts_with(&[0x89, b'P', b'N', b'G']));
-        assert!(!head.contains(NOTES_HEADER));
-
-        let (status, head, second) = server.send("POST", SCREENSHOT_PATH, Some(&token), request);
-        assert_eq!(status, 200);
-        assert_eq!(first, second);
-        assert!(head.contains(NOTES_HEADER), "expected a cache note: {head}");
-        assert!(head.to_lowercase().contains("cache"));
-    }
-
-    #[test]
-    fn accepts_a_body_sent_after_the_headers() {
-        let _env = BridgeEnv::new("split-body");
-        let server = TestServer::start(Arc::new(RefBackend));
-        let token = server.token().to_string();
-        let body = "{\"window\":\"Ref\"}";
-
-        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("read timeout");
-
-        let head = format!(
-            "POST {SNAPSHOT_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nX-Cecli-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(head.as_bytes()).expect("write head");
-        stream.flush().expect("flush head");
-        std::thread::sleep(Duration::from_millis(120));
-        stream.write_all(body.as_bytes()).expect("write body");
-
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).expect("read response");
-        let text = String::from_utf8_lossy(&raw).to_string();
-
-        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
-        assert!(
-            text.contains("\"ok\":true") || text.contains("\"ok\": true"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn rejects_missing_and_wrong_tokens() {
-        let _env = BridgeEnv::new("auth");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-
-        let (status, _, body) = server.send("GET", STATE_PATH, None, None);
-        assert_eq!(status, 401);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::UNAUTHORIZED
-        );
-
-        let (status, _, body) = server.send("GET", STATE_PATH, Some("deadbeef"), None);
-        assert_eq!(status, 401);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::UNAUTHORIZED
-        );
-    }
-
-    #[test]
-    fn unknown_route_and_wrong_method_are_reported() {
-        let _env = BridgeEnv::new("routes");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send("GET", "/api/app/nope", Some(&token), None);
-        assert_eq!(status, 404);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::NOT_FOUND
-        );
-
-        let (status, head, body) = server.send("GET", ACTION_PATH, Some(&token), None);
-        assert_eq!(status, 405);
-        assert!(head.contains("Allow: POST"));
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::INVALID_REQUEST
-        );
-    }
-
-    #[test]
-    fn malformed_json_is_a_bad_request() {
-        let _env = BridgeEnv::new("json");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send("POST", SNAPSHOT_PATH, Some(&token), Some("{oops"));
-        assert_eq!(status, 400);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::INVALID_REQUEST
-        );
-    }
-
-    #[test]
-    fn bridge_file_is_atomic_private_and_stale_files_are_cleared() {
-        let env = BridgeEnv::new("file");
-        let file = BridgeFile {
-            version: "0.1.0".to_string(),
-            platform: "test".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: 1,
-            token: "a".repeat(64),
-            pid: std::process::id(),
-            mode: "bridge".to_string(),
-            started_at: "2026-11-19T00:00:00Z".to_string(),
-        };
-
-        write_bridge_file(&file).expect("write");
-        let loaded = read_bridge_file().expect("read");
-        assert_eq!(loaded.port, 1);
-        assert_eq!(loaded.token, file.token);
-        assert_eq!(loaded.started_at, file.started_at);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&env.path)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        assert!(reuse_or_clear().is_none(), "port 1 is unreachable");
-        assert!(read_bridge_file().is_none(), "stale file must be removed");
-    }
-
-    #[test]
-    fn action_timeout_returns_uncertain_not_an_error() {
-        let _env = BridgeEnv::new("action-timeout");
-        let _timeout = EnvVar::set("CECLI_APP_TIMEOUT_MS", "100");
-        let server = TestServer::start(Arc::new(SlowBackend::new(Duration::from_millis(400))));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"Slow\",\"action\":\"invoke\"}"),
-        );
-
-        assert_eq!(status, 200);
-        let envelope = decode(&body);
-        assert!(envelope.ok);
-        assert_eq!(envelope.data["delivered"], true);
-        assert_eq!(envelope.data["verified"], false);
-        assert_eq!(envelope.data["uncertain"], true);
-    }
-
-    #[test]
-    fn snapshot_timeout_returns_a_timeout_error() {
-        let _env = BridgeEnv::new("snapshot-timeout");
-        let _timeout = EnvVar::set("CECLI_APP_TIMEOUT_MS", "100");
-        let server = TestServer::start(Arc::new(SlowBackend::new(Duration::from_millis(400))));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Slow\"}"),
-        );
-
-        assert_eq!(status, 200);
-        let envelope = decode(&body);
-        assert!(!envelope.ok);
-        assert_eq!(envelope.error.expect("error").kind, error_kind::TIMEOUT);
-    }
-
-    #[test]
-    fn a_timed_out_call_reopens_the_gate_for_later_requests() {
-        let _env = BridgeEnv::new("gate-reopen");
-        let _timeout = EnvVar::set("CECLI_APP_TIMEOUT_MS", "100");
-        let server = TestServer::start(Arc::new(SlowBackend::new(Duration::from_millis(400))));
-        let token = server.token().to_string();
-
-        // The first snapshot holds the gate for longer than the budget.
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Slow\"}"),
-        );
-        assert_eq!(status, 200);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::TIMEOUT
-        );
-
-        // A later request must not inherit the wedge: it runs on the fresh gate.
-        let started = Instant::now();
-        let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-        assert!(
-            started.elapsed() < Duration::from_millis(400),
-            "the later request waited on the wedged call"
-        );
-    }
-
-    #[test]
-    fn responses_reuse_one_health_sample_per_second() {
-        let _env = BridgeEnv::new("health-cache");
-        let backend = Arc::new(SlowBackend::new(Duration::ZERO));
-        let counter = backend.health_counter();
-        let server = TestServer::start(backend.clone());
-        let token = server.token().to_string();
-
-        for _ in 0..3 {
-            let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
-            assert_eq!(status, 200);
-            assert!(decode(&body).ok);
-        }
-
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            1,
-            "the sample should be reused inside the cache window"
-        );
-    }
-
-    #[test]
-    fn actions_resolve_targets_against_the_latest_snapshot() {
-        let _env = BridgeEnv::new("resolve");
-        let server = TestServer::start(Arc::new(RefBackend));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\"}"),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Text Editor\"}}",
-            ),
-        );
-        let resolved = decode(&body);
-        assert!(resolved.ok, "resolved by name: {:?}", resolved.error);
-        assert_eq!(resolved.data["delivered"], true);
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Missing\"}}"),
-        );
-        let absent = decode(&body);
-        assert!(!absent.ok);
-        assert_eq!(
-            absent.error.expect("error").kind,
-            error_kind::TARGET_NOT_FOUND
-        );
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"id\":9999}}"),
-        );
-        let stale = decode(&body);
-        assert!(!stale.ok);
-        assert_eq!(stale.error.expect("error").kind, error_kind::STALE_TARGET);
-    }
-
-    #[test]
-    fn mismatched_path_is_stale_while_a_matching_path_succeeds() {
-        let _env = BridgeEnv::new("identity");
-        let server = TestServer::start(Arc::new(RefBackend));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\"}"),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Text Editor\",\"path\":\"Edit[Text Editor]\"}}",
-            ),
-        );
-        let matching = decode(&body);
-        assert!(matching.ok, "matching path: {:?}", matching.error);
-        assert_eq!(matching.data["delivered"], true);
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Text Editor\",\"path\":\"Edit[Gone]\"}}",
-            ),
-        );
-        let mismatched = decode(&body);
-        assert!(!mismatched.ok, "a stale path must not re-match by name");
-        let error = mismatched.error.expect("error");
-        assert_eq!(error.kind, error_kind::STALE_TARGET);
-        let details = error.details.expect("identity details");
-        assert!(details
-            .last_observed
-            .as_deref()
-            .is_some_and(|value| value.contains("Text Editor")));
-
-        let (_, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Text Editor\",\"runtime_id\":\"fake:9\"}}",
-            ),
-        );
-        let stale_runtime = decode(&body);
-        assert!(!stale_runtime.ok);
-        assert_eq!(
-            stale_runtime.error.expect("error").kind,
-            error_kind::STALE_TARGET
-        );
-    }
-
-    /// Returns a truncated tree on the first snapshot and the full tree after.
-    #[derive(Default)]
-    struct TruncatingBackend {
-        snapshots: std::sync::atomic::AtomicUsize,
-    }
-
-    impl Backend for TruncatingBackend {
-        fn name(&self) -> &'static str {
-            "truncating"
-        }
-
-        fn platform(&self) -> &'static str {
-            "test"
-        }
-
-        fn capabilities(&self) -> Vec<String> {
-            vec!["snapshot".to_string(), "action".to_string()]
-        }
-
-        fn health(&self) -> Health {
-            Health::Ready
-        }
-
-        fn doctor(&self) -> crate::protocol::DoctorReport {
-            crate::protocol::DoctorReport {
-                platform: self.platform().to_string(),
-                backend: self.name().to_string(),
-                health: Health::Ready,
-                ..Default::default()
-            }
-        }
-
-        fn windows(&self) -> Result<Vec<crate::protocol::WindowInfo>, ErrorInfo> {
-            Ok(Vec::new())
-        }
-
-        fn snapshot(
-            &self,
-            _request: &SnapshotRequest,
-        ) -> Result<crate::protocol::Snapshot, ErrorInfo> {
-            let root = ElementRecord {
-                id: 0,
-                control_type: "Window".to_string(),
-                name: Some("Ref".to_string()),
-                runtime_id: "root:0".to_string(),
-                ..Default::default()
-            };
-            let deep = ElementRecord {
-                id: 1,
-                parent: Some(0),
-                depth: 1,
-                control_type: "Button".to_string(),
-                name: Some("Deep".to_string()),
-                runtime_id: "deep:1".to_string(),
-                ..Default::default()
-            };
-            let truncated = self.snapshots.fetch_add(1, Ordering::SeqCst) == 0;
-            let elements = if truncated {
-                vec![root]
-            } else {
-                vec![root, deep]
-            };
-
-            Ok(crate::protocol::Snapshot {
-                total_elements: elements.len() as u32,
-                elements,
-                ..Default::default()
-            })
-        }
-
-        fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
-            match request
-                .target
-                .as_ref()
-                .and_then(|target| target.runtime_id.as_deref())
-            {
-                Some("deep:1") => Ok(ActionResult::delivered(request.action.clone())),
-                _ => Err(ErrorInfo::new(
-                    error_kind::TARGET_NOT_FOUND,
-                    "target lacks a resolved runtime id",
-                )),
-            }
-        }
-
-        fn screenshot(&self, _request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
-            Err(ErrorInfo::new(error_kind::UNSUPPORTED, "no screenshots"))
-        }
-    }
-
-    #[test]
-    fn batch_runs_operations_in_order_and_keeps_going() {
-        let _env = BridgeEnv::new("batch");
-        let server = TestServer::start(Arc::new(RefBackend));
-        let token = server.token().to_string();
-        let body = r#"{"operations":[
-            {"op":"snapshot","window":"Ref"},
-            {"op":"action","window":"Ref","action":"invoke","target":{"name":"Text Editor"}},
-            {"op":"action","window":"Ref","action":"invoke","target":{"name":"Missing"}},
-            {"op":"bogus"}
-        ]}"#;
-
-        let (status, _, bytes) = server.send("POST", BATCH_PATH, Some(&token), Some(body));
-        assert_eq!(status, 200);
-
-        let envelope = decode(&bytes);
-        assert!(envelope.ok, "{:?}", envelope.error);
-        let results = envelope.data["results"].as_array().expect("results");
-
-        assert_eq!(results.len(), 4);
-        assert_eq!(results[0]["ok"], true);
-        assert_eq!(results[0]["action"], "snapshot");
-        assert_eq!(results[1]["ok"], true);
-        assert_eq!(results[1]["data"]["delivered"], true);
-        assert_eq!(results[2]["ok"], false);
-        assert_eq!(results[2]["error"]["type"], error_kind::TARGET_NOT_FOUND);
-        assert_eq!(results[3]["ok"], false);
-        assert_eq!(results[3]["error"]["type"], error_kind::INVALID_REQUEST);
-    }
-
-    #[test]
-    fn action_refreshes_after_a_truncated_snapshot() {
-        let _env = BridgeEnv::new("refresh");
-        let server = TestServer::start(Arc::new(TruncatingBackend::default()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\"}"),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"Ref\",\"action\":\"invoke\",\"target\":{\"name\":\"Deep\"}}"),
-        );
-        assert_eq!(status, 200);
-        let envelope = decode(&body);
-        assert!(envelope.ok, "retried after refresh: {:?}", envelope.error);
-        assert_eq!(envelope.data["delivered"], true);
-        assert_eq!(envelope.data["verified"], true);
-    }
-
-    #[test]
-    fn dialogs_endpoint_returns_only_dialog_windows() {
-        let _env = BridgeEnv::new("dialogs");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send("GET", DIALOGS_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-
-        let envelope = decode(&body);
-        assert!(envelope.ok);
-        assert_eq!(envelope.action, "dialogs");
-        let dialogs = envelope.data["dialogs"].as_array().expect("dialogs array");
-        assert_eq!(dialogs.len(), 1);
-        assert_eq!(
-            dialogs[0]["title"],
-            crate::backend::fake::HIDDEN_WINDOW_TITLE
-        );
-        assert_eq!(dialogs[0]["dialog"], true);
-
-        let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        assert_eq!(
-            decode(&body).data.as_array().expect("window array").len(),
-            3
-        );
-    }
-
-    #[test]
-    fn help_lists_endpoints_actions_and_selectors() {
-        let _env = BridgeEnv::new("help");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send("GET", HELP_PATH, Some(&token), None);
-
-        assert_eq!(status, 200);
-
-        let envelope = decode(&body);
-
-        assert!(envelope.ok);
-        assert_eq!(envelope.action, "help");
-        assert_eq!(envelope.data["backend"], "fake");
-        assert!(envelope.data["endpoints"].get("snapshot").is_some());
-        assert!(envelope.data["actions"].get("invoke").is_some());
-        assert!(envelope.data["selectors"].get("path").is_some());
-        assert!(envelope.data["endpoints"].get("find").is_some());
-        assert!(envelope.data["endpoints"].get("dialogs").is_some());
-        assert!(envelope.data["actions"].get("drag").is_some());
-        assert!(envelope.data["actions"].get("select").is_some());
-        assert!(envelope.data["actions"].get("scroll_into_view").is_some());
-        assert!(envelope.data["actions"].get("cell_at").is_some());
-        let matrix = envelope.data["capabilities_matrix"]
-            .as_object()
-            .expect("capability matrix");
-        for feature in [
-            "windows",
-            "snapshot",
-            "find",
-            "cell_at",
-            "screenshot",
-            "keys",
-            "scroll",
-            "set_value",
-            "activate",
-        ] {
-            let entry = matrix
-                .get(feature)
-                .unwrap_or_else(|| panic!("missing matrix entry '{feature}'"));
-            assert!(matches!(
-                entry["status"].as_str(),
-                Some("supported" | "partial" | "unsupported" | "unknown")
-            ));
-            assert!(entry["note"].as_str().is_some_and(|note| !note.is_empty()));
-        }
-        assert_eq!(matrix["screenshot"]["status"], "supported");
-    }
-
-    #[test]
-    fn find_endpoint_requires_post_and_reports_unsupported_for_fake() {
-        let _env = BridgeEnv::new("find");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, head, _body) = server.send("GET", FIND_PATH, Some(&token), None);
-        assert_eq!(status, 405);
-        assert!(head.contains("Allow: POST"));
-
-        let (status, _, body) = server.send(
-            "POST",
-            FIND_PATH,
-            Some(&token),
-            Some(r#"{"window":"Fake Window","match":{"roles":["Push Button"]}}"#),
-        );
-        assert_eq!(status, 200);
-
-        let envelope = decode(&body);
-        assert!(!envelope.ok);
-        assert_eq!(envelope.action, "find");
-        assert_eq!(envelope.error.expect("error").kind, error_kind::UNSUPPORTED);
-        assert!(envelope
-            .data
-            .as_object()
-            .map(|object| object.is_empty())
-            .unwrap_or(false));
-    }
-
-    #[test]
-    fn find_is_available_in_batch_requests() {
-        let _env = BridgeEnv::new("find-batch");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-        let body = r#"{"operations":[{"op":"find","window":"Fake Window","match":{}}]}"#;
-
-        let (status, _, bytes) = server.send("POST", BATCH_PATH, Some(&token), Some(body));
-        assert_eq!(status, 200);
-
-        let envelope = decode(&bytes);
-        assert!(envelope.ok, "{:?}", envelope.error);
-        let results = envelope.data["results"].as_array().expect("results");
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["action"], "find");
-        assert_eq!(results[0]["error"]["type"], error_kind::UNSUPPORTED);
-    }
-
-    #[test]
-    fn started_at_is_rfc3339_utc() {
-        assert_eq!(format_rfc3339(1_795_046_400), "2026-11-19T00:00:00Z");
-        assert_eq!(format_rfc3339(1_709_210_096), "2024-02-29T12:34:56Z");
-    }
-
-    struct SlowBackend {
-        delay: Duration,
-        health_calls: Arc<AtomicU32>,
-    }
-
-    impl SlowBackend {
-        fn new(delay: Duration) -> Self {
-            Self {
-                delay,
-                health_calls: Arc::new(AtomicU32::new(0)),
-            }
-        }
-
-        fn health_counter(&self) -> Arc<AtomicU32> {
-            Arc::clone(&self.health_calls)
-        }
-    }
-
-    impl Backend for SlowBackend {
-        fn name(&self) -> &'static str {
-            "slow"
-        }
-
-        fn platform(&self) -> &'static str {
-            "test"
-        }
-
-        fn capabilities(&self) -> Vec<String> {
-            vec!["snapshot".to_string(), "action".to_string()]
-        }
-
-        fn health(&self) -> Health {
-            self.health_calls.fetch_add(1, Ordering::SeqCst);
-            Health::Ready
-        }
-
-        fn doctor(&self) -> crate::protocol::DoctorReport {
-            crate::protocol::DoctorReport {
-                platform: self.platform().to_string(),
-                backend: self.name().to_string(),
-                health: Health::Ready,
-                ..Default::default()
-            }
-        }
-
-        fn windows(&self) -> Result<Vec<crate::protocol::WindowInfo>, ErrorInfo> {
-            Ok(Vec::new())
-        }
-
-        fn snapshot(
-            &self,
-            _request: &SnapshotRequest,
-        ) -> Result<crate::protocol::Snapshot, ErrorInfo> {
-            thread::sleep(self.delay);
-            Ok(crate::protocol::Snapshot::default())
-        }
-
-        fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
-            thread::sleep(self.delay);
-            Ok(ActionResult::delivered(request.action.clone()))
-        }
-
-        fn screenshot(&self, _request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
-            Ok(vec![0x89, b'P', b'N', b'G'])
-        }
-    }
-
-    struct RefBackend;
-
-    impl Backend for RefBackend {
-        fn name(&self) -> &'static str {
-            "ref"
-        }
-
-        fn platform(&self) -> &'static str {
-            "test"
-        }
-
-        fn capabilities(&self) -> Vec<String> {
-            vec!["snapshot".to_string(), "action".to_string()]
-        }
-
-        fn health(&self) -> Health {
-            Health::Ready
-        }
-
-        fn doctor(&self) -> crate::protocol::DoctorReport {
-            crate::protocol::DoctorReport {
-                platform: self.platform().to_string(),
-                backend: self.name().to_string(),
-                health: Health::Ready,
-                ..Default::default()
-            }
-        }
-
-        fn windows(&self) -> Result<Vec<crate::protocol::WindowInfo>, ErrorInfo> {
-            Ok(Vec::new())
-        }
-
-        fn snapshot(
-            &self,
-            _request: &SnapshotRequest,
-        ) -> Result<crate::protocol::Snapshot, ErrorInfo> {
-            Ok(crate::protocol::Snapshot {
-                elements: vec![ElementRecord {
-                    id: 0,
-                    parent: None,
-                    depth: 0,
-                    runtime_id: "fake:0".to_string(),
-                    control_type: "Edit".to_string(),
-                    name: Some("Text Editor".to_string()),
-                    automation_id: Some("edit".to_string()),
-                    enabled: true,
-                    ..Default::default()
-                }],
-                total_elements: 1,
-                ..Default::default()
-            })
-        }
-
-        fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
-            match request
-                .target
-                .as_ref()
-                .and_then(|target| target.runtime_id.as_deref())
-            {
-                Some("fake:0") => Ok(ActionResult::delivered(request.action.clone())),
-                _ => Err(ErrorInfo::new(
-                    error_kind::TARGET_NOT_FOUND,
-                    "target lacks a resolved runtime id",
-                )),
-            }
-        }
-
-        fn screenshot(&self, _request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
-            Err(ErrorInfo::new(error_kind::UNSUPPORTED, "no screenshots"))
-        }
-    }
-    #[test]
-    fn snapshot_notes_name_each_truncation_cause() {
-        let by_elements = Snapshot {
-            truncated: true,
-            truncated_by: Some("max_elements".to_string()),
-            elements: vec![ElementRecord::default(); 3],
-            ..Default::default()
-        };
-        assert_eq!(
-            snapshot_notes(&by_elements),
-            vec!["snapshot cut by max_elements (kept 3)".to_string()]
-        );
-
-        let by_children = Snapshot {
-            truncated: true,
-            children_cut: 7,
-            ..Default::default()
-        };
-        assert_eq!(
-            snapshot_notes(&by_children),
-            vec!["snapshot cut by max_children (7 children dropped)".to_string()]
-        );
-
-        let both = Snapshot {
-            truncated: true,
-            truncated_by: Some("max_children".to_string()),
-            children_cut: 7,
-            ..Default::default()
-        };
-        assert_eq!(snapshot_notes(&both).len(), 1);
-        assert!(snapshot_notes(&Snapshot::default()).is_empty());
-    }
-
-    #[test]
-    fn capability_matrix_reports_platform_specific_support() {
-        let linux = capability_matrix(
-            "linux-atspi",
-            "linux",
-            &["windows", "snapshot", "action", "find"]
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect::<Vec<String>>(),
-        );
-
-        assert_eq!(linux["windows"]["status"], "supported");
-        assert_eq!(linux["snapshot"]["status"], "supported");
-        assert_eq!(linux["find"]["status"], "supported");
-        assert_eq!(linux["cell_at"]["status"], "partial");
-        assert_eq!(linux["screenshot"]["status"], "partial");
-        assert_eq!(linux["keys"]["status"], "unsupported");
-        assert_eq!(linux["scroll"]["status"], "unsupported");
-        assert_eq!(linux["set_value"]["status"], "supported");
-        assert_eq!(linux["activate"]["status"], "unsupported");
-
-        let linux_display = capability_matrix(
-            "linux-atspi",
-            "linux",
-            &[
-                "windows",
-                "snapshot",
-                "action",
-                "find",
-                "xtest",
-                "screenshot",
-            ]
-            .iter()
-            .map(|value| (*value).to_string())
-            .collect::<Vec<String>>(),
-        );
-
-        assert_eq!(linux_display["keys"]["status"], "supported");
-        assert_eq!(linux_display["scroll"]["status"], "supported");
-        assert_eq!(linux_display["activate"]["status"], "supported");
-        assert_eq!(linux_display["screenshot"]["status"], "supported");
-
-        let fake = capability_matrix(
-            "fake",
-            "fake",
-            &["windows", "snapshot", "action", "screenshot"]
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect::<Vec<String>>(),
-        );
-
-        assert_eq!(fake["screenshot"]["status"], "supported");
-        assert_eq!(fake["cell_at"]["status"], "unsupported");
-        assert_eq!(fake["keys"]["status"], "supported");
-        assert_eq!(fake["scroll"]["status"], "supported");
-        assert_eq!(fake["set_value"]["status"], "supported");
-        assert_eq!(fake["activate"]["status"], "supported");
-    }
-    #[test]
-    fn unresolved_selector_reports_near_miss_details() {
-        let _env = BridgeEnv::new("diagnosis");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\"}"),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Fake Window\",\"action\":\"invoke\",\"target\":{\"name\":\"Text\"}}",
-            ),
-        );
-        assert_eq!(status, 200);
-
-        let envelope = decode(&body);
-        assert!(!envelope.ok);
-        let details = envelope
-            .error
-            .expect("error")
-            .details
-            .expect("diagnosis details");
-        assert!(details
-            .candidates
-            .iter()
-            .any(|candidate| candidate.contains("Text Editor")));
-        assert!(details
-            .scope
-            .as_deref()
-            .is_some_and(|scope| scope.contains("elements")));
-        assert!(details.last_observed.is_some());
-    }
-
-    #[test]
-    fn launch_then_close_round_trips_through_the_fake_backend() {
-        let _env = BridgeEnv::new("launch-close");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            LAUNCH_PATH,
-            Some(&token),
-            Some("{\"app\":\"notepad.exe\",\"args\":[\"notes.txt\"]}"),
-        );
-        assert_eq!(status, 200);
-        let launched = decode(&body);
-        assert!(launched.ok);
-        assert_eq!(launched.action, "launch");
-        assert_eq!(launched.data["app"], "notepad.exe");
-        assert!(launched.data["pid"].as_u64().is_some());
-        assert_eq!(launched.data["window"]["title"], "notes.txt");
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"notes.txt\",\"action\":\"close\"}"),
-        );
-        assert_eq!(status, 200);
-        let closed = decode(&body);
-        assert!(closed.ok);
-        assert_eq!(closed.data["delivered"], true);
-        assert_eq!(closed.data["verified"], true);
-
-        let (status, _, body) = server.send("GET", WINDOWS_PATH, Some(&token), None);
-        assert_eq!(status, 200);
-        let windows = decode(&body);
-        assert!(!windows
-            .data
-            .as_array()
-            .expect("window list")
-            .iter()
-            .any(|window| window["title"] == "notes.txt"));
-    }
-
-    #[test]
-    fn launch_rejects_an_empty_app() {
-        let _env = BridgeEnv::new("launch-empty");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, body) =
-            server.send("POST", LAUNCH_PATH, Some(&token), Some("{\"app\":\"   \"}"));
-
-        assert_eq!(status, 400);
-        let envelope = decode(&body);
-        assert!(!envelope.ok);
-        assert_eq!(
-            envelope.error.expect("error").kind,
-            error_kind::INVALID_REQUEST
-        );
-    }
-
-    #[test]
-    fn chords_become_sendkeys_before_dispatch() {
-        let _env = BridgeEnv::new("chords");
-        let backend = Arc::new(crate::backend::fake::FakeBackend::ready());
-        let server = TestServer::start(Arc::clone(&backend) as Arc<dyn Backend>);
-        let token = server.token().to_string();
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some(
-                "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl+S\"}}",
-            ),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-        assert_eq!(backend.state().last_keys.as_deref(), Some("^s"));
-
-        let (status, _, body) = server.send(
-            "POST",
-            ACTION_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chords\":[\"Ctrl+A\",\"Delete\"]}}"),
-        );
-        assert_eq!(status, 200);
-        assert!(decode(&body).ok);
-        assert_eq!(backend.state().last_keys.as_deref(), Some("^a{DELETE}"));
-    }
-
-    #[test]
-    fn keys_chord_conflicts_and_bad_chords_are_invalid_requests() {
-        let _env = BridgeEnv::new("chord-errors");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        for payload in [
-            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"keys\":\"^s\",\"chord\":\"Ctrl+S\"}}",
-            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl+Nope\"}}",
-            "{\"window\":\"Fake Window\",\"action\":\"keys\",\"args\":{\"chord\":\"Ctrl\"}}",
-        ] {
-            let (status, _, body) = server.send("POST", ACTION_PATH, Some(&token), Some(payload));
-            assert_eq!(status, 200, "payload {payload}");
-            let envelope = decode(&body);
-            assert!(!envelope.ok, "payload {payload}");
-            assert_eq!(
-                envelope.error.expect("error").kind,
-                error_kind::INVALID_REQUEST,
-                "payload {payload}"
-            );
-        }
-    }
-
-    #[test]
-    fn full_screen_screenshots_are_png_and_exclude_targets() {
-        let _env = BridgeEnv::new("full-screen");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, head, body) = server.send(
-            "POST",
-            SCREENSHOT_PATH,
-            Some(&token),
-            Some("{\"full_screen\":true}"),
-        );
-        assert_eq!(status, 200);
-        assert!(head.contains("Content-Type: image/png"));
-        assert!(body.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
-        assert_eq!(png_size(&body), (64, 48));
-
-        let (status, _, body) = server.send(
-            "POST",
-            SCREENSHOT_PATH,
-            Some(&token),
-            Some("{\"full_screen\":true,\"target\":{\"name\":\"Save\"}}"),
-        );
-        assert_eq!(status, 400);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::INVALID_REQUEST
-        );
-    }
-
-    #[test]
-    fn element_screenshots_are_cropped_to_the_element_bounds() {
-        let _env = BridgeEnv::new("element-shot");
-        let server = TestServer::start(Arc::new(crate::backend::fake::FakeBackend::ready()));
-        let token = server.token().to_string();
-
-        let (status, _, _) = server.send(
-            "POST",
-            SNAPSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\"}"),
-        );
-        assert_eq!(status, 200);
-
-        let (status, head, body) = server.send(
-            "POST",
-            SCREENSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"Fake Window\",\"target\":{\"name\":\"Save\"}}"),
-        );
-        assert_eq!(status, 200);
-        assert!(head.contains("Content-Type: image/png"));
-        assert_eq!(png_size(&body), (80, 28));
-
-        let (status, _, body) = server.send(
-            "POST",
-            SCREENSHOT_PATH,
-            Some(&token),
-            Some("{\"window\":\"\",\"full_screen\":false}"),
-        );
-        assert_eq!(status, 400);
-        assert_eq!(
-            decode(&body).error.expect("error").kind,
-            error_kind::INVALID_REQUEST
-        );
-    }
-
-    fn png_size(bytes: &[u8]) -> (u32, u32) {
-        assert!(bytes.len() >= 24, "png too short");
-        let width = u32::from_be_bytes(bytes[16..20].try_into().expect("width"));
-        let height = u32::from_be_bytes(bytes[20..24].try_into().expect("height"));
-
-        (width, height)
-    }
 }

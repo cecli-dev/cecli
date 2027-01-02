@@ -19,6 +19,7 @@ __all__ = [
     "CopyPasteCoder",
     "HashLineCoder",
     "SubAgentCoder",
+    "ComputerCoder",
 ]
 
 # Module name mapping (snake_case to class name)
@@ -41,6 +42,7 @@ _MODULE_MAP = {
     "CopyPasteCoder": ".copypaste_coder",
     "HashLineCoder": ".hashline_coder",
     "SubAgentCoder": ".sub_agent_coder",
+    "ComputerCoder": ".computer_coder",
 }
 
 
@@ -61,6 +63,7 @@ EDIT_FORMAT_MAP = {
     "agent": "AgentCoder",
     "hashline": "HashLineCoder",
     "subagent": "SubAgentCoder",
+    "computer": "ComputerCoder",
 }
 
 

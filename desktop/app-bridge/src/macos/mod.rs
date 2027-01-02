@@ -9,6 +9,7 @@
 pub mod ax;
 pub mod input;
 pub mod permissions;
+mod screen;
 
 use std::collections::BTreeMap;
 use std::thread::sleep;
@@ -19,12 +20,15 @@ use core_graphics::display::CGDisplay;
 use crate::protocol::error_kind::{self, INPUT_BLOCKED, NO_PERMISSION, UNSUPPORTED};
 use crate::protocol::{
     outcome, ActionRequest, ActionResult, CheckResult, DoctorReport, ElementRef, ErrorInfo, Health,
-    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotRequest, Snapshot,
-    SnapshotRequest, WindowInfo,
+    LaunchRequest, LaunchResult, Point, PointerButton, ScreenshotMetadata, ScreenshotRequest,
+    Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::Backend;
 
 use self::ax::{AppElement, AxError};
+
+#[cfg(test)]
+use self::screen::{plan_screen_action, ScreenActionPlan};
 
 /// macOS backend handle.
 #[derive(Debug, Default)]
@@ -51,6 +55,7 @@ impl Backend for MacBackend {
             "windows",
             "snapshot",
             "action",
+            "screen_action",
             "invoke",
             "click",
             "keys",
@@ -70,7 +75,7 @@ impl Backend for MacBackend {
     }
 
     fn health(&self) -> Health {
-        if permissions::accessibility_trusted() {
+        if permissions::accessibility_trusted() && permissions::post_event_access_granted() {
             Health::Ready
         } else {
             Health::Degraded
@@ -80,6 +85,7 @@ impl Backend for MacBackend {
     fn doctor(&self) -> DoctorReport {
         let current = permissions::Permissions::current();
         let trusted = current.accessibility;
+        let input = current.input_monitoring;
         let screen = current.screen_recording;
         let mut entries = BTreeMap::new();
         entries.insert(
@@ -89,6 +95,10 @@ impl Backend for MacBackend {
         entries.insert(
             "screen_recording".to_string(),
             permissions::word(screen).to_string(),
+        );
+        entries.insert(
+            "input_monitoring".to_string(),
+            permissions::word(input).to_string(),
         );
 
         DoctorReport {
@@ -112,11 +122,11 @@ impl Backend for MacBackend {
                 ),
                 CheckResult::new(
                     "cg-event-access",
-                    trusted,
-                    if trusted {
-                        "keys, coordinate clicks, and the scroll fallback can post events"
+                    input,
+                    if input {
+                        "keys, coordinate clicks, whole-screen input, and the scroll fallback can post events"
                     } else {
-                        "CGEventPostToPid needs the Accessibility grant"
+                        "CGEventPost and CGEventPostToPid need Accessibility and Input Monitoring"
                     },
                 ),
                 CheckResult::new("ax-backend", true, "AXUIElement and AXValue are available"),
@@ -142,6 +152,8 @@ impl Backend for MacBackend {
                 "invoke, click by element, focus, and scroll with an AX action do not need the target frontmost"
                     .to_string(),
                 "window capture lands with the capture plane; screenshot reports unsupported until then"
+                    .to_string(),
+                "whole-screen actions post through the global HID event tap in Quartz screen points with the main display's top-left origin; Retina screenshots are in backing pixels, so divide image pixels by the backing scale factor before choosing a point"
                     .to_string(),
             ],
         }
@@ -449,8 +461,11 @@ impl Backend for MacBackend {
                 }
             }
         }
-
         result
+    }
+
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        screen::perform(request)
     }
 
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
@@ -470,6 +485,17 @@ impl Backend for MacBackend {
             UNSUPPORTED,
             "window capture is not implemented in the AX backend; the capture plane will supply PNG bytes",
         ))
+    }
+
+    fn screenshot_metadata(
+        &self,
+        request: &ScreenshotRequest,
+    ) -> Result<ScreenshotMetadata, ErrorInfo> {
+        if request.full_screen {
+            return capture_full_screen_metadata();
+        }
+
+        Ok(ScreenshotMetadata::default())
     }
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
@@ -517,6 +543,40 @@ fn wait_until_closed(root: &AppElement) -> bool {
         }
 
         sleep(CLOSE_POLL);
+    }
+}
+
+fn capture_full_screen_metadata() -> Result<ScreenshotMetadata, ErrorInfo> {
+    let display = CGDisplay::main();
+    let bounds = display.bounds();
+    let pixel_width = display
+        .display_mode()
+        .map(|mode| mode.pixel_width() as f64)
+        .unwrap_or(bounds.size.width);
+
+    Ok(ScreenshotMetadata {
+        origin_x: bounds.origin.x.round() as i32,
+        origin_y: bounds.origin.y.round() as i32,
+        scale: compute_display_scale(pixel_width, bounds.size.width),
+        ..ScreenshotMetadata::default()
+    })
+}
+
+fn compute_display_scale(pixel_width: f64, point_width: f64) -> f64 {
+    if !pixel_width.is_finite()
+        || !point_width.is_finite()
+        || pixel_width <= 0.0
+        || point_width <= 0.0
+    {
+        return 1.0;
+    }
+
+    let scale = pixel_width / point_width;
+
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 
@@ -1087,5 +1147,168 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(describe_target(&by_role), "\"AXTable\"");
+    }
+
+    fn screen_request(action: &str) -> ActionRequest {
+        ActionRequest {
+            window: String::new(),
+            action: action.to_string(),
+            target: None,
+            args: crate::protocol::ActionArgs::default(),
+        }
+    }
+
+    #[test]
+    fn screen_pointer_actions_require_points_and_parse_buttons() {
+        let mut click = screen_request("click");
+        assert_eq!(
+            plan_screen_action(&click).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        click.args.point = Some(Point { x: 10, y: 20 });
+        assert_eq!(
+            plan_screen_action(&click).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 10, y: 20 },
+                button: PointerButton::Left,
+                count: 1,
+            }
+        );
+
+        let mut right = screen_request("right_click");
+        right.args.point = Some(Point { x: 1, y: 2 });
+        assert_eq!(
+            plan_screen_action(&right).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 1, y: 2 },
+                button: PointerButton::Right,
+                count: 1,
+            }
+        );
+
+        let mut double = screen_request("double_click");
+        double.args.point = Some(Point { x: 3, y: 4 });
+        assert_eq!(
+            plan_screen_action(&double).unwrap(),
+            ScreenActionPlan::Click {
+                point: Point { x: 3, y: 4 },
+                button: PointerButton::Left,
+                count: 2,
+            }
+        );
+
+        let mut hover = screen_request("hover");
+        hover.args.point = Some(Point { x: 5, y: 6 });
+        assert_eq!(
+            plan_screen_action(&hover).unwrap(),
+            ScreenActionPlan::Hover {
+                point: Point { x: 5, y: 6 }
+            }
+        );
+
+        let mut bad_button = screen_request("click");
+        bad_button.args.point = Some(Point { x: 1, y: 2 });
+        bad_button.args.button = Some("thumb".to_string());
+        assert_eq!(
+            plan_screen_action(&bad_button).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn screen_drag_and_scroll_validate_arguments() {
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 1, y: 2 });
+        assert_eq!(
+            plan_screen_action(&drag).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        drag.args.to_point = Some(Point { x: 3, y: 4 });
+        drag.args.duration_ms = Some(100);
+        assert_eq!(
+            plan_screen_action(&drag).unwrap(),
+            ScreenActionPlan::Drag {
+                from: Point { x: 1, y: 2 },
+                to: Point { x: 3, y: 4 },
+                button: PointerButton::Left,
+                duration_ms: 100,
+            }
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("scroll")).unwrap(),
+            ScreenActionPlan::Scroll {
+                point: None,
+                direction: "down".to_string(),
+                amount: 3,
+            }
+        );
+
+        let mut bad_scroll = screen_request("scroll");
+        bad_scroll.args.direction = Some("sideways".to_string());
+        assert_eq!(
+            plan_screen_action(&bad_scroll).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn screen_keys_and_text_validate_arguments() {
+        assert_eq!(
+            plan_screen_action(&screen_request("keys"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        let mut keys = screen_request("keys");
+        keys.args.keys = Some("^s".to_string());
+        assert_eq!(
+            plan_screen_action(&keys).unwrap(),
+            ScreenActionPlan::Keys {
+                keys: "^s".to_string()
+            }
+        );
+
+        let mut empty_keys = screen_request("keys");
+        empty_keys.args.keys = Some(String::new());
+        assert_eq!(
+            plan_screen_action(&empty_keys).unwrap_err().kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("type_text"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+
+        let mut text = screen_request("text");
+        text.args.text = Some("hello".to_string());
+        assert_eq!(
+            plan_screen_action(&text).unwrap(),
+            ScreenActionPlan::Text {
+                text: "hello".to_string()
+            }
+        );
+
+        assert_eq!(
+            plan_screen_action(&screen_request("levitate"))
+                .unwrap_err()
+                .kind,
+            error_kind::INVALID_REQUEST
+        );
+    }
+
+    #[test]
+    fn compute_display_scale_handles_retina_and_invalid_dimensions() {
+        assert_eq!(compute_display_scale(2880.0, 1440.0), 2.0);
+        assert_eq!(compute_display_scale(1920.0, 1920.0), 1.0);
+        assert_eq!(compute_display_scale(0.0, 1440.0), 1.0);
+        assert_eq!(compute_display_scale(2880.0, 0.0), 1.0);
+        assert_eq!(compute_display_scale(f64::NAN, 1440.0), 1.0);
     }
 }

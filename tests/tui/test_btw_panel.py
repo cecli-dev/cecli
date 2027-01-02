@@ -41,8 +41,9 @@ def test_btw_command_uses_full_context_and_opens_panel():
     calls = {}
 
     class FakeModel:
-        async def simple_send_with_retries(self, messages):
+        async def simple_send_with_retries(self, messages, **kwargs):
             calls["messages"] = messages
+            calls["kwargs"] = kwargs
             return "the answer", None
 
     class FakeTui:
@@ -68,6 +69,7 @@ def test_btw_command_uses_full_context_and_opens_panel():
     assert result == "the answer"
     assert calls["messages"][:-1] == [{"role": "system", "content": "system prompt"}]
     assert calls["messages"][-1] == {"role": "user", "content": "what is this?"}
+    assert calls["kwargs"] == {"coder": coder, "include_tools": False}
     assert calls["panel"] == "asides"
     assert get_asides()[-1]["prompt"] == "what is this?"
     assert get_asides()[-1]["response"] == "the answer"
@@ -90,7 +92,7 @@ def test_btw_command_no_context_flag():
     calls = {}
 
     class FakeModel:
-        async def simple_send_with_retries(self, messages):
+        async def simple_send_with_retries(self, messages, **kwargs):
             calls["messages"] = messages
             return "isolated answer", None
 
@@ -152,7 +154,7 @@ def test_tui_handle_btw_command_schedules_immediately():
     opened = []
 
     class FakeModel:
-        async def simple_send_with_retries(self, messages):
+        async def simple_send_with_retries(self, messages, **kwargs):
             calls["messages"] = messages
             return "immediate answer", None
 

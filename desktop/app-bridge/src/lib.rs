@@ -35,9 +35,10 @@ pub mod macos;
 pub mod windows;
 
 pub use protocol::{
-    ActionArgs, ActionRequest, ActionResult, Bounds, BridgeFile, CheckResult, DoctorReport,
-    ElementRecord, ElementRef, Envelope, ErrorDetails, ErrorInfo, FindRequest, FindResult, Health,
-    LaunchRequest, LaunchResult, MatchSpec, Point, PointerButton, ScreenshotRequest, Snapshot,
+    ActionArgs, ActionRequest, ActionResult, Bounds, BridgeFile, CheckResult, ControlLeaseRequest,
+    ControlLeaseResponse, DoctorReport, ElementRecord, ElementRef, Envelope, ErrorDetails,
+    ErrorInfo, FindRequest, FindResult, Health, LaunchRequest, LaunchResult, MatchSpec, Point,
+    PointerButton, ScreenActionRequest, ScreenshotMetadata, ScreenshotRequest, Snapshot,
     SnapshotRequest, StateInfo, StringMatch, WindowInfo,
 };
 
@@ -84,8 +85,46 @@ pub trait Backend: Send + Sync {
     /// Run one semantic action or input operation.
     fn action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo>;
 
+    /// Whole-screen input with no window or element resolution.
+    ///
+    /// The server enforces an exclusive control lease before calling this.
+    /// Native backends keep the default and report `unsupported`; the fake
+    /// backend implements it for tests and mockups.
+    fn screen_action(&self, _request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        Err(ErrorInfo::new(
+            error_kind::UNSUPPORTED,
+            "screen_action is not supported by this backend",
+        ))
+    }
+
     /// PNG bytes for one window, one element, or the whole desktop.
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo>;
+
+    /// Optional raw RGBA capture hook used to skip PNG encoding for JPEG responses.
+    fn screenshot_rgba(
+        &self,
+        _request: &ScreenshotRequest,
+    ) -> Option<Result<(u32, u32, Vec<u8>), ErrorInfo>> {
+        None
+    }
+
+    /// Optional direct JPEG capture hook that skips intermediate RGBA/PNG copies.
+    fn screenshot_jpeg(
+        &self,
+        _request: &ScreenshotRequest,
+        _max_side: Option<u32>,
+        _quality: u8,
+    ) -> Option<Result<Vec<u8>, ErrorInfo>> {
+        None
+    }
+
+    /// Coordinate metadata for a full-screen capture.
+    fn screenshot_metadata(
+        &self,
+        _request: &ScreenshotRequest,
+    ) -> Result<ScreenshotMetadata, ErrorInfo> {
+        Ok(ScreenshotMetadata::default())
+    }
 
     /// Start an application and wait for its first window.
     ///

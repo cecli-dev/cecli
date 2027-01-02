@@ -6,20 +6,24 @@
 #[cfg(windows)]
 pub mod actions;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 pub mod element;
 #[cfg(windows)]
 pub mod enumerate;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
+pub mod screen;
+#[cfg(windows)]
 pub mod screenshot;
 #[cfg(windows)]
 pub mod uia;
 use crate::protocol::{
     ActionRequest, ActionResult, DoctorReport, ErrorInfo, Health, LaunchRequest, LaunchResult,
-    ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
+    ScreenshotMetadata, ScreenshotRequest, Snapshot, SnapshotRequest, WindowInfo,
 };
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use crate::Backend;
 
@@ -32,6 +36,8 @@ pub struct WindowsBackend {
 impl WindowsBackend {
     /// Create a backend bound to this process.
     pub fn new() -> Self {
+        enable_dpi_awareness();
+
         Self {
             snapshot_cache: Mutex::new(None),
         }
@@ -67,6 +73,7 @@ impl Backend for WindowsBackend {
             "windows",
             "snapshot",
             "action",
+            "screen_action",
             "screenshot",
             "doctor",
             "uia",
@@ -170,6 +177,10 @@ impl Backend for WindowsBackend {
 
         result
     }
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        screen::perform(request)
+    }
+
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
         if request.full_screen {
             return screenshot::capture_full_screen();
@@ -177,6 +188,46 @@ impl Backend for WindowsBackend {
 
         let window = enumerate::resolve_window(&request.window)?;
         screenshot::capture(&window)
+    }
+
+    fn screenshot_rgba(
+        &self,
+        request: &ScreenshotRequest,
+    ) -> Option<Result<(u32, u32, Vec<u8>), ErrorInfo>> {
+        if request.full_screen {
+            return Some(screenshot::capture_full_screen_rgba());
+        }
+
+        let window = match enumerate::resolve_window(&request.window) {
+            Ok(window) => window,
+            Err(error) => return Some(Err(error)),
+        };
+
+        Some(screenshot::capture_window_rgba(&window))
+    }
+
+    fn screenshot_jpeg(
+        &self,
+        request: &ScreenshotRequest,
+        max_side: Option<u32>,
+        quality: u8,
+    ) -> Option<Result<Vec<u8>, ErrorInfo>> {
+        if request.full_screen {
+            return Some(screenshot::capture_full_screen_jpeg(max_side, quality));
+        }
+
+        None
+    }
+
+    fn screenshot_metadata(
+        &self,
+        request: &ScreenshotRequest,
+    ) -> Result<ScreenshotMetadata, ErrorInfo> {
+        if request.full_screen {
+            return screenshot::capture_full_screen_metadata();
+        }
+
+        Ok(ScreenshotMetadata::default())
     }
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {
@@ -192,4 +243,22 @@ fn append_note(result: &mut ActionResult, note: &str) {
         }
         None => result.message = Some(note.to_string()),
     }
+}
+
+fn enable_dpi_awareness() {
+    static INIT: Once = Once::new();
+
+    INIT.call_once(|| {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::UI::HiDpi::{
+                SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+            };
+
+            if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+                let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+            }
+        }
+    });
 }

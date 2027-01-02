@@ -76,6 +76,9 @@ moonshine-voice>=0.1.5
 # images (PIL import)
 pillow>=11.3.0
 
+# local OCR for computer-use screen text selection
+rapidocr>=3.8.4
+
 # rendering
 prompt_toolkit
 rich>=14.1.0

@@ -101,6 +101,7 @@ class TUI(App):
 
         self._voice_stop_queue = None
         self._voice_stopping = False
+        self._voice_hint_text = None
 
         # Confirmation lock and pending queue — ensures one confirmation at a time
         self._confirmation_lock = False
@@ -440,12 +441,16 @@ class TUI(App):
             self._mouse_hold_timer = None
         try:
             hints = self.query_one(KeyHints)
+            self._currently_generating = bool(generating)
+
+            if getattr(self, "_voice_stop_queue", None) is not None:
+                hints.update_right(getattr(self, "_voice_hint_text", None) or "⬤ recording")
+                return
+
             if generating:
-                self._currently_generating = True
                 stop = self.app.get_keys_for("stop")
                 hints.update_right(f"{stop} to cancel")
             else:
-                self._currently_generating = False
                 submit = self.app.get_keys_for("submit")
                 hints.update_right(f"{submit} to submit")
         except Exception:
@@ -469,6 +474,7 @@ class TUI(App):
 
     def set_voice_hint(self, text: str):
         """Set the key-hint right panel while voice recording is active."""
+        self._voice_hint_text = text
         try:
             hints = self.query_one(KeyHints)
             hints.update_right(text)
@@ -2437,14 +2443,84 @@ class TUI(App):
         from cecli.commands.voice import VoiceCommand
 
         try:
-            self.set_voice_hint("⬤ recording")
-            await VoiceCommand.execute(coder.io, coder, "", stop_queue=stop_queue)
+            while True:
+                self.set_voice_hint("⬤ recording")
+                result = await VoiceCommand.execute(coder.io, coder, "", stop_queue=stop_queue)
+
+                if isinstance(result, str) and getattr(result, "auto_submitted", False) is True:
+                    text = str(result)
+
+                    if text.strip():
+                        from cecli.helpers.computer_use.voice_router import (
+                            maybe_route_voice_to_computer,
+                        )
+
+                        primary_coder = (
+                            getattr(getattr(self, "worker", None), "coder", None) or coder
+                        )
+                        routed = await maybe_route_voice_to_computer(primary_coder, text)
+
+                        if routed is not None:
+                            mode = routed.get("mode") or "dispatch"
+                            goal_id = routed.get("goal_id") or ""
+                            self.set_voice_hint(f"computer {mode} {goal_id}".strip())
+
+                            if not self._voice_stopping and not getattr(self, "_quitting", False):
+                                continue
+
+                            break
+
+                        interrupt_fn = getattr(self, "_interrupt_active_generation_for_voice", None)
+
+                        if callable(interrupt_fn):
+                            await interrupt_fn(coder)
+                        self.on_input_area_submit(InputArea.Submit(text))
+
+                    if not self._voice_stopping and not getattr(self, "_quitting", False):
+                        continue
+
+                break
         except Exception as err:
             self.show_error(f"Unable to record voice: {err}")
         finally:
             self._voice_stop_queue = None
             self._voice_stopping = False
+            self._voice_hint_text = None
             self.update_key_hints(generating=self._currently_generating)
+
+    async def _interrupt_active_generation_for_voice(self, coder, timeout_s: float = 1.0):
+        """Cancel any active generation task so voice auto-submit reacts immediately."""
+        import asyncio
+
+        primary_coder = getattr(getattr(self, "worker", None), "coder", None) or coder
+        output_task = getattr(getattr(primary_coder, "io", None), "output_task", None)
+
+        if not is_active(output_task):
+            return
+
+        worker = getattr(self, "worker", None)
+
+        try:
+            agent_service = AgentService.get_instance(primary_coder)
+            foreground = agent_service.foreground_coder if agent_service else None
+
+            if foreground is not None and foreground is not primary_coder:
+                foreground.keyboard_interrupt()
+            elif worker is not None:
+                worker.interrupt()
+        except Exception:
+            if worker is not None:
+                worker.interrupt()
+
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+
+        while time.monotonic() < deadline:
+            current_task = getattr(getattr(primary_coder, "io", None), "output_task", None)
+
+            if not is_active(current_task):
+                break
+
+            await asyncio.sleep(0.02)
 
     async def _run_paste(self, coder):
         """Run the paste command on a worker so clipboard I/O doesn't block the UI."""

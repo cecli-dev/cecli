@@ -772,6 +772,14 @@ class Coder(metaclass=UsageMeta):
             else getattr(self, "primary_root", None) or self.root
         )
 
+        # Initialize skills discovery for all edit modes so /skills list and
+        # /use-skill work outside agent mode (without auto-loading skills_init).
+        if not hasattr(self, "skills_manager"):
+            self._initialize_skills_manager(
+                self._get_skills_config(config=init_metadata),
+                root=self.root or self.primary_root,
+            )
+
         # Initialize the per-base-path FileSystemService for this coder
         self.fs = FileSystemService.for_root(
             root=self.root if hasattr(self, "root") else ".",
@@ -2510,6 +2518,52 @@ class Coder(metaclass=UsageMeta):
 
         return prompt
 
+    def _get_skills_config(self, config=None):
+        """Extract skills discovery configuration from init_metadata or args.agent_config."""
+        from cecli.helpers.skills import SkillsManager
+
+        source = config or {}
+        if "agent_config" in source and source["agent_config"]:
+            source = source["agent_config"]
+        elif (
+            hasattr(self, "args")
+            and self.args
+            and hasattr(self.args, "agent_config")
+            and self.args.agent_config
+        ):
+            try:
+                args_config = json.loads(self.args.agent_config)
+                if isinstance(args_config, dict):
+                    merged = dict(args_config)
+                    merged.update(source)
+                    source = merged
+            except (json.JSONDecodeError, TypeError):
+                source = dict(source)
+
+        skills_config = SkillsManager.extract_config(source)
+        # Do not auto-load skills_init in non-agent modes; use /use-skill instead.
+        skills_config["skills_init"] = []
+        return skills_config
+
+    def _initialize_skills_manager(self, config, root=None):
+        """
+        Initialize the skills manager with the configured directory paths and filters.
+        """
+        from cecli.helpers.skills import SkillsManager
+
+        self.skills_manager = None
+        try:
+            self.skills_manager = SkillsManager(
+                directory_paths=config.get("skills_paths", []),
+                include_list=config.get("skills_includelist", []),
+                exclude_list=config.get("skills_excludelist", []),
+                initialize_list=config.get("skills_init", []),
+                root=root or self.root or self.primary_root,
+                coder=self,
+            )
+        except Exception as e:
+            self.io.tool_warning(f"Failed to initialize skills manager: {str(e)}")
+
     def format_chat_chunks(self):
         # Choose appropriate fence based on file content
         self.choose_fence()
@@ -4160,28 +4214,11 @@ class Coder(metaclass=UsageMeta):
         # full ordered item list being present in the assistant message so that
         # exact-prefix prompt caching keeps working across turns, so we collect the
         # fields ourselves and concatenate list-valued entries.
-        message_provider_specific_fields = {}
-        for chunk in self.partial_response_chunks:
-            try:
-                if chunk.choices and chunk.choices[0].delta:
-                    psf = getattr(chunk.choices[0].delta, "provider_specific_fields", None)
-                    if psf and isinstance(psf, dict):
-                        for key, value in psf.items():
-                            if isinstance(value, list):
-                                message_provider_specific_fields.setdefault(key, []).extend(value)
-                            elif (
-                                key in message_provider_specific_fields
-                                and isinstance(message_provider_specific_fields[key], dict)
-                                and isinstance(value, dict)
-                            ):
-                                # Merge dict-valued metadata (e.g. gemini per-call
-                                # function_call_signatures) so parallel tool calls
-                                # each keep their own signature across chunks.
-                                message_provider_specific_fields[key].update(value)
-                            elif value is not None:
-                                message_provider_specific_fields[key] = value
-            except (AttributeError, IndexError):
-                continue
+        from cecli.helpers.streaming import extract_provider_specific_fields
+
+        message_provider_specific_fields = extract_provider_specific_fields(
+            self.partial_response_chunks
+        )
 
         if message_provider_specific_fields:
             message_psf = getattr(response.choices[0].message, "provider_specific_fields", None)

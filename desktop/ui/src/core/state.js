@@ -54,7 +54,8 @@ export function create_initial_state() {
     retry_available: false,
     draft: '',
     draft_revision: 0,
-    voice: { active: false, phase: 'idle', partial: '', message: '', language: null, revision: 0 },
+    voice: initial_voice_state(),
+    voice_auto_submit: false,
     transcript: [],
     available_commands: [],
     permissions: [],
@@ -79,5 +80,16 @@ export function create_initial_state() {
     sidebar_open: true,
     onboarding: { checked: false, required: false, configured: false, model: null },
     onboarding_open: false,
+  };
+}
+
+function initial_voice_state() {
+  return {
+    active: false,
+    phase: 'idle',
+    partial: '',
+    message: '',
+    language: null,
+    revision: 0,
   };
 }

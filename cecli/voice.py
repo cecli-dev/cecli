@@ -13,10 +13,21 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 
-_WSLG_PULSE_SOCKET = "/mnt/wslg/PulseServer"
+from cecli.helpers.vad import _NOISE_FLOOR_ALPHA  # noqa: F401
+from cecli.helpers.vad import _block_rms  # noqa: F401
+from cecli.helpers.vad import (  # noqa: F401
+    _DEFAULT_MIN_SPEECH_MS,
+    _DEFAULT_NOISE_FLOOR_FACTOR,
+    _DEFAULT_SILENCE_MS,
+    _DEFAULT_SPEECH_RMS,
+    _SILENCE_RMS_THRESHOLD,
+    VadOptions,
+    VoiceResult,
+    _EndpointDetector,
+)
 
-# Below this RMS level a recording is treated as silent (no usable mic input).
-_SILENCE_RMS_THRESHOLD = 0.005
+_WSLG_PULSE_SOCKET = "/mnt/wslg/PulseServer"
+_STOP_POLL_SECONDS = 0.05
 
 # Moonshine voice-asset language tags (ISO639-1) whose models are shipped.
 _MOONSHINE_LANGUAGES = ("ar", "es", "de", "en", "ja", "ko", "vi", "uk", "zh", "tl")
@@ -114,13 +125,20 @@ class Voice:
         on_status=None,
         stop_binding=None,
         stop_queue=None,
+        auto_submit=False,
+        silence_ms=_DEFAULT_SILENCE_MS,
+        min_speech_ms=_DEFAULT_MIN_SPEECH_MS,
+        speech_rms=_DEFAULT_SPEECH_RMS,
+        noise_floor_factor=_DEFAULT_NOISE_FLOOR_FACTOR,
     ):
-        """Record until Enter, or until any item arrives on ``stop_queue``.
+        """Record until Enter, stop input, or a detected speech endpoint.
 
         ``stop_queue`` is a caller-owned, thread-safe ``queue.Queue``. Queue
         mode never accesses stdin. Cancellation signals the worker in queue
         mode and waits for it to finish before releasing IPC resources. In
         CLI mode the worker still needs Enter before cancellation can finish.
+        With ``auto_submit`` enabled the worker stops on trailing silence and
+        returns a ``VoiceResult`` carrying whether the endpoint triggered.
         """
         import multiprocessing
 
@@ -149,9 +167,14 @@ class Voice:
                 worker_stop_queue = manager.Queue()
                 stop_task = loop.create_task(_bridge_stop_queue(stop_queue, worker_stop_queue))
 
-            worker_future = loop.run_in_executor(
-                self._executor,
-                _run_record_process,
+            vad_options = VadOptions(
+                auto_submit=auto_submit,
+                silence_ms=silence_ms,
+                min_speech_ms=min_speech_ms,
+                speech_rms=speech_rms,
+                noise_floor_factor=noise_floor_factor,
+            )
+            worker_args = _build_worker_args(
                 stdin_fd,
                 self.audio_format,
                 self.device_name,
@@ -161,40 +184,19 @@ class Voice:
                 status_queue,
                 stop_binding,
                 worker_stop_queue,
+                vad_options,
             )
 
-            try:
-                return await asyncio.shield(worker_future)
-            except asyncio.CancelledError:
-                if worker_stop_queue is not None:
-                    worker_stop_queue.put(None)
+            worker_future = loop.run_in_executor(
+                self._executor,
+                _run_record_process,
+                *worker_args,
+            )
 
-                while not worker_future.done():
-                    try:
-                        await asyncio.shield(worker_future)
-                    except asyncio.CancelledError:
-                        continue
-                    except Exception:
-                        break
-
-                if not worker_future.cancelled():
-                    worker_future.exception()
-
-                raise
+            return await _await_worker_future(worker_future, worker_stop_queue)
 
         finally:
-            if stop_task is not None:
-                stop_task.cancel()
-                await asyncio.gather(stop_task, return_exceptions=True)
-
-            for drain_task in drain_tasks:
-                try:
-                    await asyncio.wait_for(drain_task, timeout=5)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    drain_task.cancel()
-
-            if manager is not None:
-                manager.shutdown()
+            await _shutdown_worker(manager, stop_task, drain_tasks)
 
     def close(self):
         """Shut down the owned executor after recording has finished.
@@ -216,6 +218,11 @@ def _run_record_process(
     status_queue=None,
     stop_binding=None,
     stop_queue=None,
+    auto_submit=False,
+    silence_ms=_DEFAULT_SILENCE_MS,
+    min_speech_ms=_DEFAULT_MIN_SPEECH_MS,
+    speech_rms=_DEFAULT_SPEECH_RMS,
+    noise_floor_factor=_DEFAULT_NOISE_FLOOR_FACTOR,
 ):
     """Record mic audio and transcribe it on-device with Moonshine.
 
@@ -227,6 +234,7 @@ def _run_record_process(
     cloud API accepted is not applied; Moonshine transcription runs on-device.
     """
     import queue
+    import threading
 
     _configure_pulse_server()
 
@@ -238,25 +246,30 @@ def _run_record_process(
         sys.stdin = os.fdopen(os.dup(stdin_fd))
 
     q = queue.Queue()
+    endpoint_event = threading.Event() if auto_submit else None
+    detector = None
 
     def callback(indata, frames, time, status):
         q.put(indata.copy())
 
+        if detector is not None and detector.process_block(indata, sample_rate):
+            endpoint_event.set()
+
     try:
-        # Device setup.
-        device_id = None
-
-        if device_name:
-            for i, d in enumerate(sd.query_devices()):
-                if device_name in d["name"]:
-                    device_id = i
-                    break
-
+        device_id = _find_input_device(sd, device_name)
         info = sd.query_devices(device_id, "input")
         sample_rate = int(info["default_samplerate"])
 
+        if auto_submit:
+            detector = _EndpointDetector(
+                silence_ms=silence_ms,
+                min_speech_ms=min_speech_ms,
+                speech_rms=speech_rms,
+                noise_floor_factor=noise_floor_factor,
+            )
+
         if text_queue is not None and language in _STREAMING_LANGUAGES:
-            return _record_and_stream(
+            text = _record_and_stream(
                 q,
                 callback,
                 sample_rate,
@@ -266,51 +279,211 @@ def _run_record_process(
                 status_queue,
                 stop_binding,
                 stop_queue,
+                endpoint_event=endpoint_event,
             )
+            return _endpoint_voice_result(text, auto_submit, endpoint_event)
 
-        # Buffered path: record into a temp WAV, then transcribe the whole clip.
-        with tempfile.NamedTemporaryFile(suffix=f".{audio_format}", delete=False) as tmp_file:
-            temp_path = tmp_file.name
-
-        try:
-            stream = _open_input_stream(callback, sample_rate, device_id)
-            with stream:
-                _status(status_queue, f"\n⬤ recording: {stop_binding or 'Enter'} to stop")
-                _wait_for_stop(stop_queue)
-
-            # Write buffered audio using the named path.
-            total_energy = 0.0
-            total_samples = 0
-
-            with sf.SoundFile(
-                temp_path, mode="w", samplerate=sample_rate, channels=1, format="WAV"
-            ) as file:
-                while not q.empty():
-                    block = q.get()
-                    file.write(block)
-                    total_energy += float((block * block).sum())
-                    total_samples += block.size
-
-            if total_samples and (total_energy / total_samples) ** 0.5 < _SILENCE_RMS_THRESHOLD:
-                _status(
-                    status_queue,
-                    "\nNo audio detected on the input device - check that your microphone is "
-                    "selected, unmuted, and reachable from this session.",
-                )
-
-            # On-device transcription.
-            _status(status_queue, "\n⬤ Transcribing")
-            return _transcribe_local(temp_path, language, status_queue)
-        finally:
-            # Manual cleanup since delete=False was used.
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
+        return _record_buffered(
+            sf,
+            q,
+            callback,
+            sample_rate,
+            device_id,
+            audio_format,
+            language,
+            status_queue,
+            stop_binding,
+            stop_queue,
+            endpoint_event,
+            auto_submit,
+        )
     finally:
         if text_queue is not None:
             text_queue.put(_STREAM_END)
 
         if status_queue is not None:
             status_queue.put(_STREAM_END)
+
+
+def _find_input_device(sd, device_name):
+    """Return the first device index whose name contains ``device_name``."""
+    if not device_name:
+        return None
+
+    for index, device in enumerate(sd.query_devices()):
+        if device_name in device["name"]:
+            return index
+
+    return None
+
+
+def _endpoint_voice_result(text, auto_submit, endpoint_event):
+    """Wrap a worker transcript with its endpoint auto-submit state."""
+    return _make_voice_result(
+        text,
+        auto_submit,
+        auto_submitted=bool(endpoint_event and endpoint_event.is_set()),
+    )
+
+
+def _record_buffered(
+    sf,
+    q,
+    callback,
+    sample_rate,
+    device_id,
+    audio_format,
+    language,
+    status_queue,
+    stop_binding,
+    stop_queue,
+    endpoint_event,
+    auto_submit,
+):
+    """Record to a temporary WAV, transcribe it, and remove it afterwards."""
+    temp_path = _create_temp_audio_path(audio_format)
+
+    try:
+        _capture_buffered_audio(
+            sf,
+            q,
+            callback,
+            sample_rate,
+            device_id,
+            temp_path,
+            status_queue,
+            stop_binding,
+            stop_queue,
+            endpoint_event,
+        )
+
+        # On-device transcription.
+        _status(status_queue, "\n⬤ Transcribing")
+        text = _transcribe_local(temp_path, language, status_queue)
+        return _endpoint_voice_result(text, auto_submit, endpoint_event)
+    finally:
+        # Manual cleanup since delete=False was used.
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+def _create_temp_audio_path(audio_format):
+    """Create a named temporary audio file path for buffered recording."""
+    with tempfile.NamedTemporaryFile(suffix=f".{audio_format}", delete=False) as tmp_file:
+        return tmp_file.name
+
+
+def _capture_buffered_audio(
+    sf,
+    q,
+    callback,
+    sample_rate,
+    device_id,
+    temp_path,
+    status_queue,
+    stop_binding,
+    stop_queue,
+    endpoint_event,
+):
+    """Capture microphone audio into a WAV file until recording stops."""
+    stream = _open_input_stream(callback, sample_rate, device_id)
+    with stream:
+        _status(status_queue, f"\n⬤ recording: {stop_binding or 'Enter'} to stop")
+        _wait_for_stop(stop_queue, endpoint_event)
+
+    # Write buffered audio using the named path.
+    _write_buffered_wav(sf, q, temp_path, sample_rate, status_queue)
+
+
+def _write_buffered_wav(sf, q, temp_path, sample_rate, status_queue):
+    """Drain queued audio blocks into a mono WAV and report silent input."""
+    total_energy = 0.0
+    total_samples = 0
+
+    with sf.SoundFile(
+        temp_path, mode="w", samplerate=sample_rate, channels=1, format="WAV"
+    ) as file:
+        while not q.empty():
+            block = q.get()
+            file.write(block)
+            total_energy += float((block * block).sum())
+            total_samples += block.size
+
+    if total_samples and (total_energy / total_samples) ** 0.5 < _SILENCE_RMS_THRESHOLD:
+        _status(
+            status_queue,
+            "\nNo audio detected on the input device - check that your microphone is "
+            "selected, unmuted, and reachable from this session.",
+        )
+
+
+def _build_worker_args(
+    stdin_fd,
+    audio_format,
+    device_name,
+    history,
+    language,
+    text_queue,
+    status_queue,
+    stop_binding,
+    worker_stop_queue,
+    vad_options,
+):
+    """Build the positional worker arguments for one recording."""
+    worker_args = [
+        stdin_fd,
+        audio_format,
+        device_name,
+        history,
+        language,
+        text_queue,
+        status_queue,
+        stop_binding,
+        worker_stop_queue,
+    ]
+
+    if vad_options.uses_custom_settings:
+        worker_args.extend(vad_options.worker_args())
+
+    return worker_args
+
+
+async def _await_worker_future(worker_future, worker_stop_queue):
+    """Await the worker, coordinating shutdown if the caller is cancelled."""
+    try:
+        return await asyncio.shield(worker_future)
+    except asyncio.CancelledError:
+        if worker_stop_queue is not None:
+            worker_stop_queue.put(None)
+
+        while not worker_future.done():
+            try:
+                await asyncio.shield(worker_future)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+
+        if not worker_future.cancelled():
+            worker_future.exception()
+
+        raise
+
+
+async def _shutdown_worker(manager, stop_task, drain_tasks):
+    """Stop queue tasks and release the multiprocessing manager."""
+    if stop_task is not None:
+        stop_task.cancel()
+        await asyncio.gather(stop_task, return_exceptions=True)
+
+    for drain_task in drain_tasks:
+        try:
+            await asyncio.wait_for(drain_task, timeout=5)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            drain_task.cancel()
+
+    if manager is not None:
+        manager.shutdown()
 
 
 def _record_and_stream(
@@ -323,6 +496,7 @@ def _record_and_stream(
     status_queue=None,
     stop_binding=None,
     stop_queue=None,
+    endpoint_event=None,
 ):
     """Stream microphone audio and return the assembled transcript.
 
@@ -403,7 +577,7 @@ def _record_and_stream(
             stream = _open_input_stream(callback, sample_rate, device_id)
             with stream:
                 _status(status_queue, f"\n⬤ recording: {stop_binding or 'Enter'} to stop")
-                _wait_for_stop(stop_queue)
+                _wait_for_stop(stop_queue, endpoint_event)
         finally:
             q.put(None)
             feed_thread.join()
@@ -655,7 +829,8 @@ def _input_device_error_message(err):
         + ". Check that your mic is the default input device (Windows: Settings > "
         "System > Sound > Input) and that Windows grants WSLg microphone access "
         "(Settings > Privacy & security > Microphone). In WSL, confirm the mic is "
-        "bridged first, e.g. `PULSE_SERVER=unix:/mnt/wslg/PulseServer parec -d RDPSource --channels=1`."
+        "bridged first, e.g. `PULSE_SERVER=unix:/mnt/wslg/PulseServer "
+        "parec -d RDPSource --channels=1`."
     )
 
 
@@ -732,12 +907,46 @@ def _download_progress(status_queue=None):
     return on_progress
 
 
-def _wait_for_stop(stop_queue):
-    """Wait for any queue item, or Enter in the legacy CLI mode."""
+def _make_voice_result(text, auto_submit=False, auto_submitted=False):
+    if not auto_submit or text is None:
+        return text
+
+    return VoiceResult(text, auto_submitted=auto_submitted)
+
+
+def _wait_for_stop(stop_queue, endpoint_event=None):
+    """Wait for any queue item, Enter in CLI mode, or a detected endpoint."""
+    import queue
+    import threading
+
+    if endpoint_event is None:
+        if stop_queue is not None:
+            stop_queue.get()
+        else:
+            sys.stdin.readline()
+
+        return
+
     if stop_queue is not None:
-        stop_queue.get()
-    else:
+        while not endpoint_event.is_set():
+            try:
+                stop_queue.get(timeout=_STOP_POLL_SECONDS)
+                return
+            except queue.Empty:
+                continue
+
+        return
+
+    done = threading.Event()
+
+    def read_stdin():
         sys.stdin.readline()
+        done.set()
+
+    threading.Thread(target=read_stdin, daemon=True).start()
+
+    while not endpoint_event.is_set() and not done.is_set():
+        done.wait(_STOP_POLL_SECONDS)
 
 
 async def _bridge_stop_queue(stop_queue, worker_stop_queue):
@@ -752,7 +961,7 @@ async def _bridge_stop_queue(stop_queue, worker_stop_queue):
         try:
             stop_queue.get_nowait()
         except queue.Empty:
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(_STOP_POLL_SECONDS)
         else:
             worker_stop_queue.put(None)
             return

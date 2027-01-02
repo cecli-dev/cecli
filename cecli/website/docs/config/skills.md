@@ -6,7 +6,7 @@ description: Extend AI capabilities with custom instructions, reference material
 
 # Skills
 
-Agent Mode includes a powerful skills system that allows you to extend the AI's capabilities with custom instructions, reference materials, scripts, and assets. Skills are organized collections of knowledge and tools that help the AI perform specific tasks more effectively.
+Cecli includes a powerful skills system that allows you to extend the AI's capabilities with custom instructions, reference materials, scripts, and assets. Skills are organized collections of knowledge and tools that help the AI perform specific tasks more effectively. Skills can be discovered and invoked in any edit mode, while Agent Mode additionally supports persistent skill management (loading, whitelisting, excluding, and removing skills).
 
 ## Skill Directory Structure
 
@@ -77,6 +77,8 @@ Skills are configured through the `agent-config` parameter in the YAML configura
 - **`skills_includelist`**: Array of skill names to include (whitelist)
 - **`skills_excludelist`**: Array of skill names to exclude (blacklist)
 
+These discovery settings apply in every mode. Auto-loading skills from `skills_init` applies only in Agent Mode; in other modes, invoke a skill for one turn with `/use-skill`.
+
 > **Duplicate skill names**: When the same skill name is found in more than one configured directory, only one copy is loaded. Directories are scanned in priority order: local project directories (e.g. `./.cecli/skills` and `./.agents/skills`) first, then other configured directories in the order they are listed, with home directories (e.g. `~/skills`, `~/.cecli/skills`,and `~/.agents/skills`) last. If no `skills_paths` are configured, the directories searched are `~/.cecli/skills` and `~/.agents/skills`. 
 >
 > Within the same locality, cecli's own `.cecli/skills` directories are scanned before the `.agents/skills` standard directories; local directories always take priority over global ones.
@@ -101,6 +103,21 @@ agent-config: |
     ...
   }
 ```
+
+## Using Skills
+
+Skill discovery and one-shot invocation work in every edit mode (including `ask`, `code`, `architect`, and `agent`):
+
+```
+/use-skill --list                                # List discoverable skills and their paths
+/use-skill <skill-name> [extra instructions]     # Answer once using the skill
+/use-skill --dry-run <skill-name>                # Preview the assembled prompt
+/use-skill --apply <skill-name>                  # Run the skill through a normal coder turn
+```
+
+The default one-shot mode sends the skill prompt with the current conversation context without changing conversation history or loading the skill into standing context. Bundled `references/`, `scripts/`, `assets/`, and `evals/` paths are included in the prompt.
+
+`/skills list` also works in every mode. Loading, including, excluding, removing, and importing skills with `/skills load`, `/skills include`, `/skills exclude`, `/skills remove`, and `/skills import` are only available in Agent Mode, where loaded skills remain active in standing context.
 
 ## Importing Skills
 

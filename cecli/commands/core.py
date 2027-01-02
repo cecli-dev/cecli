@@ -21,6 +21,7 @@ class Commands:
         "/workflows",
         "/mcp",
         "/skills",
+        "/use-skill",
         "/sessions",
         "/hooks",
     )

@@ -20,6 +20,7 @@ from cecli.helpers.agents.service import AgentService
 from cecli.helpers.agents.tree import AgentTree
 from cecli.helpers.background_commands import BackgroundCommandManager
 from cecli.helpers.browser import export_active_cdp_url
+from cecli.helpers.computer_use.config import parse_computer_use_config
 from cecli.helpers.conversation import (
     ConversationService,
     MessageTag,
@@ -31,7 +32,6 @@ from cecli.helpers.similarity import (
     create_bigram_vector,
     normalize_vector,
 )
-from cecli.helpers.skills import SkillsManager
 from cecli.hooks import HookIntegration
 from cecli.mcp import LocalServer, McpServerManager
 from cecli.run_cmd import get_shell_info, get_windows_parent_process_name
@@ -180,6 +180,7 @@ class AgentCoder(Coder):
         """
         from cecli.helpers.approvals.agents import extract_agent_approval_policy
         from cecli.helpers.approvals.config import ApprovalsPolicy
+        from cecli.helpers.skills import SkillsManager
 
         config = config or {}
 
@@ -230,6 +231,11 @@ class AgentCoder(Coder):
         config["hot_reload"] = nested.getter(config, "hot_reload", False)
         config["diff_colors"] = nested.getter(config, "diff_colors", True)
         config["allow_nested_delegation"] = nested.getter(config, "allow_nested_delegation", False)
+        computer_use_config = parse_computer_use_config(config)
+        config["computer_use"] = computer_use_config["enabled"]
+        config["computer_use_settings"] = computer_use_config["settings"]
+        config["computer_use_decisions"] = computer_use_config["decisions"]
+        config["voice_auto_submit"] = bool(nested.getter(config, "voice_auto_submit", False))
         config["allow_scripting"] = bool(
             nested.first_present(config, ["allow_scripting", "allow_orchestration"], True)
         )
@@ -325,14 +331,7 @@ class AgentCoder(Coder):
                 config["include_context_blocks"].add("creator_requirements")
 
         if "skills" in self.allowed_context_blocks:
-            config["skills_paths"] = nested.getter(config, "skills_paths", [])
-            config["skills_includelist"] = nested.getter(
-                config, ["skills_includelist", "skills_whitelist"], []
-            )
-            config["skills_excludelist"] = nested.getter(
-                config, ["skills_excludelist", "skills_blacklist"], []
-            )
-            config["skills_init"] = nested.getter(config, ["skills_init", "skills_startup"], [])
+            config.update(SkillsManager.extract_config(config))
 
         if "skills" not in self.allowed_context_blocks or not nested.getter(
             config, "skills_paths", []
@@ -341,22 +340,6 @@ class AgentCoder(Coder):
             config["tools_excludelist"].append("removeskill")
 
         return config
-
-    def _initialize_skills_manager(self, config, root=None):
-        """
-        Initialize the skills manager with the configured directory paths and filters.
-        """
-        try:
-            self.skills_manager = SkillsManager(
-                directory_paths=config.get("skills_paths", []),
-                include_list=config.get("skills_includelist", []),
-                exclude_list=config.get("skills_excludelist", []),
-                initialize_list=config.get("skills_init", []),
-                root=root or self.root or self.primary_root,
-                coder=self,
-            )
-        except Exception as e:
-            self.io.tool_warning(f"Failed to initialize skills manager: {str(e)}")
 
     def show_announcements(self):
         super().show_announcements()
@@ -1810,7 +1793,10 @@ class AgentCoder(Coder):
 
     def get_app_automation_context(self):
         """
-        Generate a brief app-harness usage context block.
+        Generate the app automation context block.
+
+        Uses the Computer tool guidance when computer use is enabled, otherwise
+        falls back to the app-harness usage example.
 
         Returns None when app-harness and its bridge are not installed.
         """
@@ -1818,6 +1804,9 @@ class AgentCoder(Coder):
 
         if not is_app_harness_available():
             return None
+
+        if nested.getter(getattr(self, "agent_config", None) or {}, "computer_use", False):
+            return wrap_context("app_automation", AgentCoder._computer_use_context())
 
         result = "## App Automation\n\n"
         result += (
@@ -1861,6 +1850,20 @@ class AgentCoder(Coder):
             "powershell -NoProfile -Command \"'import os','print(os.getcwd())' |"
             ' app-harness --window "<title>" -"\n'
             "```"
+        )
+
+    @staticmethod
+    def _computer_use_context():
+        """Return the computer-use context for enabled agents."""
+
+        return (
+            "## Computer Use\n\n"
+            "Use the `Computer` tool with action='dispatch' to start a natural-language "
+            "desktop goal asynchronously. It drives whole-screen control through a decision "
+            "model and planner and returns immediately. Use the same tool with action='status', "
+            "'cancel', 'replace', or 'steer' to inspect, replace, stop, or send mid-run "
+            "guidance to the active goal. When the goal loop asks for input, respond with "
+            "action='steer'."
         )
 
     def get_servers_context(self):

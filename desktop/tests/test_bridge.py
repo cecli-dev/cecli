@@ -1250,5 +1250,65 @@ class WaitFirstTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
 
 
+class PromptInterruptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prompt_interrupt_cancels_and_runs_new_turn(self) -> None:
+        import asyncio
+
+        from cecli.helpers.desktop.bridge import AcpBridge
+
+        bridge = AcpBridge(
+            cecli="cecli",
+            extra_args=[],
+            workspace=str(Path.cwd()),
+        )
+        bridge.status = "ready"
+        bridge.session_id = "s-1"
+        bridge.connection = object()
+
+        cancelled_event = asyncio.Event()
+        prompts_seen: list[str] = []
+        second_started = asyncio.Event()
+
+        async def fake_request(method: str, params: dict, timeout: float | None = None) -> dict:
+            if method == "session/prompt":
+                text = params["prompt"][0]["text"]
+                prompts_seen.append(text)
+                if text == "first":
+                    await cancelled_event.wait()
+                    return {"stopReason": "cancelled"}
+                second_started.set()
+                return {"stopReason": "end_turn"}
+            raise AssertionError(f"unexpected request {method}")
+
+        async def fake_notify(method: str, params: dict) -> None:
+            if method == "session/cancel":
+                cancelled_event.set()
+
+        broadcasts: list[dict] = []
+
+        async def fake_broadcast(payload: dict) -> None:
+            broadcasts.append(payload)
+
+        bridge._request = fake_request  # type: ignore[method-assign]
+        bridge._notify = fake_notify  # type: ignore[method-assign]
+        bridge._broadcast = fake_broadcast  # type: ignore[method-assign]
+
+        self.assertFalse(await bridge.prompt("first"))
+        await asyncio.sleep(0)
+        self.assertTrue(bridge.busy)
+
+        steered = await bridge.prompt("follow-up", interrupt=True)
+        self.assertFalse(steered)
+        await asyncio.wait_for(second_started.wait(), timeout=2.0)
+        if bridge._prompt_task is not None:
+            await asyncio.wait_for(bridge._prompt_task, timeout=2.0)
+
+        self.assertEqual(prompts_seen, ["first", "follow-up"])
+        done_reasons = [
+            item.get("stopReason") for item in broadcasts if item.get("type") == "prompt_done"
+        ]
+        self.assertEqual(done_reasons, ["cancelled", "end_turn"])
+
+
 if __name__ == "__main__":
     unittest.main()

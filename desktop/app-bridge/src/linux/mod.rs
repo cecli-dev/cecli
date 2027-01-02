@@ -10,6 +10,7 @@
 
 mod atspi_backend;
 mod input;
+mod screen;
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -20,8 +21,14 @@ use crate::protocol::{
 };
 use crate::Backend;
 
+#[cfg(test)]
+use crate::protocol::Point;
+
 pub use atspi_backend::AtspiBackend;
 pub use input::{InputEnvironment, X11Input, XTEST_CAPABILITY};
+
+#[cfg(test)]
+use self::screen::{parse_screen_action, ScreenAction};
 
 /// Default number of wheel notches when a scroll request omits `amount`.
 const DEFAULT_SCROLL_NOTCHES: i32 = 3;
@@ -64,6 +71,7 @@ impl Backend for LinuxBackend {
 
         if environment.xtest_capable() {
             capabilities.push(XTEST_CAPABILITY.to_string());
+            capabilities.push("screen_action".to_string());
         }
 
         capabilities.push("launch".to_string());
@@ -200,6 +208,10 @@ impl Backend for LinuxBackend {
         }
 
         result
+    }
+
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        screen::perform(self, request)
     }
 
     fn screenshot(&self, request: &ScreenshotRequest) -> Result<Vec<u8>, ErrorInfo> {
@@ -766,4 +778,188 @@ fn encode_png(width: u16, height: u16, rgb: &[u8]) -> Result<Vec<u8>, ErrorInfo>
             .map_err(|error| ErrorInfo::backend(format!("PNG encode failed: {error}")))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::protocol::ActionArgs;
+
+    fn screen_request(action: &str) -> ActionRequest {
+        ActionRequest {
+            window: String::new(),
+            action: action.to_string(),
+            target: None,
+            args: ActionArgs::default(),
+        }
+    }
+
+    fn x11_environment() -> InputEnvironment {
+        InputEnvironment {
+            display: Some(":0".to_string()),
+            session_type: Some("x11".to_string()),
+            wayland_display: None,
+        }
+    }
+
+    fn wayland_environment() -> InputEnvironment {
+        InputEnvironment {
+            display: Some(":0".to_string()),
+            session_type: Some("wayland".to_string()),
+            wayland_display: Some("wayland-0".to_string()),
+        }
+    }
+
+    fn assert_invalid(request: &ActionRequest, expected: &str) {
+        let error = parse_screen_action(request).expect_err("must reject");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(
+            error.message.contains(expected),
+            "expected {expected:?} in {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn screen_action_validates_required_args() {
+        let backend = LinuxBackend::new();
+        let mut click = screen_request("click");
+        let error = backend
+            .screen_action(&click)
+            .expect_err("click needs a point");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(error.message.contains("args.point"), "{}", error.message);
+
+        click.args.point = Some(Point { x: 10, y: 20 });
+        click.args.button = Some("sideways".to_string());
+        let error = backend.screen_action(&click).expect_err("invalid button");
+
+        assert_eq!(error.kind, error_kind::INVALID_REQUEST);
+        assert!(error.message.contains("sideways"), "{}", error.message);
+
+        let drag = screen_request("drag");
+        assert_invalid(&drag, "args.point");
+
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 1, y: 2 });
+        assert_invalid(&drag, "args.to_point");
+
+        let mut scroll = screen_request("scroll");
+        scroll.args.direction = Some("sideways".to_string());
+        assert_invalid(&scroll, "sideways");
+
+        let keys = screen_request("keys");
+        assert_invalid(&keys, "args.keys");
+
+        let mut empty_keys = screen_request("keys");
+        empty_keys.args.keys = Some(String::new());
+        assert_invalid(&empty_keys, "keys is empty");
+
+        for action in ["type_text", "text"] {
+            let text = screen_request(action);
+            assert_invalid(&text, "args.text");
+
+            let mut empty_text = screen_request(action);
+            empty_text.args.text = Some(String::new());
+            assert_invalid(&empty_text, "non-empty args.text");
+        }
+
+        assert_invalid(&screen_request("teleport"), "unknown screen action");
+    }
+
+    #[test]
+    fn screen_action_parses_fake_defaults() {
+        let mut right_click = screen_request("right_click");
+        right_click.args.point = Some(Point { x: 4, y: 5 });
+        match parse_screen_action(&right_click).expect("parse") {
+            ScreenAction::Pointer { button, count, .. } => {
+                assert_eq!(button, PointerButton::Right);
+                assert_eq!(count, 1);
+            }
+            _ => panic!("expected pointer action"),
+        }
+
+        let mut double_click = screen_request("double_click");
+        double_click.args.point = Some(Point { x: 4, y: 5 });
+        match parse_screen_action(&double_click).expect("parse") {
+            ScreenAction::Pointer { count, .. } => assert_eq!(count, 2),
+            _ => panic!("expected pointer action"),
+        }
+
+        match parse_screen_action(&screen_request("scroll")).expect("parse") {
+            ScreenAction::Scroll {
+                direction,
+                amount,
+                point,
+            } => {
+                assert_eq!(direction, "down");
+                assert_eq!(amount, DEFAULT_SCROLL_NOTCHES);
+                assert!(point.is_none());
+            }
+            _ => panic!("expected scroll action"),
+        }
+
+        let mut text = screen_request("text");
+        text.args.text = Some("hello".to_string());
+        match parse_screen_action(&text).expect("parse") {
+            ScreenAction::Text { action, text } => {
+                assert_eq!(action, "text");
+                assert_eq!(text, "hello");
+            }
+            _ => panic!("expected text action"),
+        }
+    }
+
+    #[test]
+    fn screen_action_refuses_wayland_before_touching_x11() {
+        let backend = LinuxBackend::new();
+        let environment = wayland_environment();
+
+        let mut click = screen_request("click");
+        click.args.point = Some(Point { x: 10, y: 20 });
+        let mut drag = screen_request("drag");
+        drag.args.point = Some(Point { x: 10, y: 20 });
+        drag.args.to_point = Some(Point { x: 30, y: 40 });
+        let mut keys = screen_request("keys");
+        keys.args.keys = Some("^s".to_string());
+        let mut text = screen_request("type_text");
+        text.args.text = Some("hello".to_string());
+
+        for request in [click, drag, screen_request("scroll"), keys, text] {
+            let action = parse_screen_action(&request).expect("parse");
+            let error = backend
+                .run_screen_action(action, &environment)
+                .expect_err("wayland must refuse screen actions");
+
+            assert_eq!(error.kind, error_kind::UNSUPPORTED);
+            assert!(error.message.contains("Wayland"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn screen_action_refuses_missing_display() {
+        let backend = LinuxBackend::new();
+        let environment = InputEnvironment {
+            display: None,
+            session_type: Some("x11".to_string()),
+            wayland_display: None,
+        };
+        let mut click = screen_request("click");
+        click.args.point = Some(Point { x: 10, y: 20 });
+        let action = parse_screen_action(&click).expect("parse");
+        let error = backend
+            .run_screen_action(action, &environment)
+            .expect_err("missing display must refuse screen actions");
+
+        assert_eq!(error.kind, error_kind::UNSUPPORTED);
+        assert!(error.message.contains("DISPLAY"), "{}", error.message);
+    }
+
+    #[test]
+    fn x11_environment_allows_screen_actions() {
+        assert!(x11_environment().screen_action_block().is_none());
+    }
 }

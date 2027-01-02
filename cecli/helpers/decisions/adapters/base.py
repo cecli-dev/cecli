@@ -80,6 +80,7 @@ class BaseAdapter:
         self,
         api_key: Optional[str],
         extra_headers: Mapping[str, str],
+        payload: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, str]:
         """Return request headers for this dialect."""
         headers = {"Content-Type": "application/json"}
@@ -96,6 +97,7 @@ class BaseAdapter:
         state: Any,
         questions: Mapping[str, Dict[str, Any]],
         model: str,
+        supports_images: bool = True,
     ) -> Dict[str, Any]:
         """Build the request body for this dialect."""
         raise NotImplementedError

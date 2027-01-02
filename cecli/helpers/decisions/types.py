@@ -198,6 +198,7 @@ def build_payload(
     model: Optional[str] = None,
     default_model: Optional[str] = None,
     api: Optional[str] = None,
+    supports_images: bool = True,
 ) -> Dict[str, Any]:
     """Assemble the request body for the selected dialect."""
     from cecli.helpers.decisions.adapters import get_adapter
@@ -205,7 +206,7 @@ def build_payload(
     adapter = get_adapter(api)
     model_name = model or default_model or adapter.default_model_name
 
-    return adapter.build_payload(state, questions, model_name)
+    return adapter.build_payload(state, questions, model_name, supports_images=supports_images)
 
 
 def parse_response(payload: Mapping[str, Any], api: Optional[str] = None) -> DecisionsResponse:

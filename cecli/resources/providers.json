@@ -20,6 +20,13 @@
     ],
     "display_name": "apertis"
   },
+  "atlascloud": {
+    "api_base": "https://api.atlascloud.ai/v1",
+    "api_key_env": [
+      "ATLASCLOUD_API_KEY"
+    ],
+    "display_name": "Atlas Cloud"
+  },
   "azure": {
     "api_base": "https://{resource}.openai.azure.com/openai/deployments/{deployment}",
     "api_key_env": [

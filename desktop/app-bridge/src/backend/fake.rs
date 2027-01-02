@@ -13,8 +13,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::protocol::{
     error_kind, outcome, ActionResult, Bounds, CheckResult, DoctorReport, ElementRecord,
-    ElementRef, ErrorInfo, Health, LaunchRequest, LaunchResult, ScreenshotRequest, ScrollState,
-    Snapshot, SnapshotRequest, WindowInfo,
+    ElementRef, ErrorInfo, Health, LaunchRequest, LaunchResult, Point, ScreenshotRequest,
+    ScrollState, Snapshot, SnapshotRequest, WindowInfo,
 };
 use crate::{ActionRequest, Backend};
 
@@ -68,6 +68,7 @@ pub const ELEMENT_COUNT: u32 = 8;
 pub const DEFAULT_MAX_DEPTH: u32 = 10;
 /// Default element budget.
 pub const DEFAULT_MAX_ELEMENTS: u32 = 1000;
+const DEFAULT_SCROLL_AMOUNT: i32 = 3;
 /// Secret held by the password field; it is never exposed through the protocol.
 pub const PASSWORD_SECRET: &str = "correct horse battery staple";
 
@@ -98,6 +99,14 @@ pub struct FakeState {
     pub scroll_positions: Vec<(u32, Option<f64>, Option<f64>)>,
     /// Title of the window raised by the last activate call.
     pub activated: Option<String>,
+    /// Screen action verbs recorded in order, e.g. `click`, `drag`, `keys`.
+    pub screen_actions: Vec<String>,
+    /// Last absolute screen point targeted by a screen action.
+    pub screen_point: Option<Point>,
+    /// Last screen text payload sent by `type_text` or `text`.
+    pub screen_text: Option<String>,
+    /// Screen drags recorded as `(from, to)`.
+    pub screen_drags: Vec<(Point, Point)>,
     /// Windows added by `launch`; fixtures above are never removed.
     pub launched: Vec<WindowInfo>,
 }
@@ -128,6 +137,10 @@ impl Default for FakeState {
             scroll_positions: Vec::new(),
             activated: None,
             launched: Vec::new(),
+            screen_actions: Vec::new(),
+            screen_point: None,
+            screen_text: None,
+            screen_drags: Vec::new(),
         }
     }
 }
@@ -497,7 +510,7 @@ impl Backend for FakeBackend {
                     .direction
                     .clone()
                     .unwrap_or_else(|| "down".to_string());
-                let amount = request.args.amount.unwrap_or(3);
+                let amount = request.args.amount.unwrap_or(DEFAULT_SCROLL_AMOUNT);
                 state.scrolls.push((direction, amount));
 
                 Ok(ActionResult {
@@ -543,6 +556,102 @@ impl Backend for FakeBackend {
                 format!("unknown action: {other}"),
             )),
         }
+    }
+
+    fn screen_action(&self, request: &ActionRequest) -> Result<ActionResult, ErrorInfo> {
+        let action = request.action.as_str();
+        let action_outcome = match action {
+            "click" | "double_click" | "right_click" | "hover" => {
+                let point = request
+                    .args
+                    .point
+                    .ok_or_else(|| ErrorInfo::invalid(format!("{action} requires point")))?;
+                let _button = request.args.pointer_button()?;
+                let mut state = self.lock_state();
+                state.screen_actions.push(action.to_string());
+                state.screen_point = Some(point);
+
+                if action == "double_click" {
+                    state.click_count = state.click_count.saturating_add(2);
+                } else if action != "hover" {
+                    state.click_count = state
+                        .click_count
+                        .saturating_add(request.args.click_count(1));
+                }
+
+                outcome::POINTER
+            }
+            "drag" => {
+                let from = request
+                    .args
+                    .point
+                    .ok_or_else(|| ErrorInfo::invalid("drag requires point"))?;
+                let to = request
+                    .args
+                    .to_point
+                    .ok_or_else(|| ErrorInfo::invalid("drag requires to_point"))?;
+                let _button = request.args.pointer_button()?;
+                let mut state = self.lock_state();
+                state.screen_actions.push(action.to_string());
+                state.screen_drags.push((from, to));
+                state.screen_point = Some(to);
+
+                outcome::POINTER
+            }
+            "scroll" => {
+                let direction = request
+                    .args
+                    .direction
+                    .clone()
+                    .unwrap_or_else(|| "down".to_string());
+                let amount = request.args.amount.unwrap_or(DEFAULT_SCROLL_AMOUNT);
+                let mut state = self.lock_state();
+                state.screen_actions.push(action.to_string());
+                state.scrolls.push((direction, amount));
+
+                if let Some(point) = request.args.point {
+                    state.screen_point = Some(point);
+                }
+
+                outcome::POINTER
+            }
+            "keys" => {
+                let keys = request
+                    .args
+                    .keys
+                    .clone()
+                    .ok_or_else(|| ErrorInfo::invalid("keys requires keys"))?;
+                let mut state = self.lock_state();
+                state.screen_actions.push(action.to_string());
+                state.last_keys = Some(keys);
+
+                outcome::KEYSTROKE
+            }
+            "type_text" | "text" => {
+                let text = request.args.text.clone().unwrap_or_default();
+                let mut state = self.lock_state();
+                state.screen_actions.push(action.to_string());
+                state.screen_text = Some(text);
+
+                outcome::KEYSTROKE
+            }
+            other => {
+                return Err(ErrorInfo::new(
+                    error_kind::INVALID_REQUEST,
+                    format!("unknown screen action: {other}"),
+                ))
+            }
+        };
+
+        Ok(ActionResult {
+            action: request.action.clone(),
+            delivered: true,
+            verified: false,
+            uncertain: false,
+            value: None,
+            message: None,
+            outcome: Some(action_outcome.to_string()),
+        })
     }
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchResult, ErrorInfo> {

@@ -16,6 +16,12 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightPostEventAccess() -> u8;
+    fn CGRequestPostEventAccess() -> u8;
+}
+
 /// True when this process holds the Accessibility grant. Never prompts.
 pub fn accessibility_trusted() -> bool {
     is_accessibility_trusted(false)
@@ -39,10 +45,21 @@ pub fn request_screen_recording() -> bool {
     ScreenCaptureAccess.request()
 }
 
+/// Event-posting / Input Monitoring status without prompting.
+pub fn post_event_access_granted() -> bool {
+    unsafe { CGPreflightPostEventAccess() != 0 }
+}
+
+/// Ask for event-posting access. Only call from an explicit user flow.
+pub fn request_post_event_access() -> bool {
+    unsafe { CGRequestPostEventAccess() != 0 }
+}
+
 /// Snapshot of the permissions a macOS backend cares about.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Permissions {
     pub accessibility: bool,
+    pub input_monitoring: bool,
     pub screen_recording: bool,
 }
 
@@ -51,13 +68,14 @@ impl Permissions {
     pub fn current() -> Self {
         Self {
             accessibility: accessibility_trusted(),
+            input_monitoring: post_event_access_granted(),
             screen_recording: screen_recording_granted(),
         }
     }
 
     /// Health is ready only when AX and event posting are allowed.
     pub fn ready(&self) -> bool {
-        self.accessibility
+        self.accessibility && self.input_monitoring
     }
 }
 

@@ -14,6 +14,9 @@
       const stored = window.__CECLI_THEME__ || localStorage.getItem('cecli.theme');
       const dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       if (dark) document.body.classList.add('dark');
+      if (new URLSearchParams(window.location.search).get('overlay') === '1') {
+        document.documentElement.dataset.overlayWindow = 'true';
+      }
     } catch (error) {
       // Ignore storage or matchMedia restrictions; the app will apply a default.
     }

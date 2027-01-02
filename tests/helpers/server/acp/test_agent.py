@@ -1514,6 +1514,7 @@ async def test_voice_streams_partials_and_finalizes_on_stop(tmp_path, monkeypatc
             on_status=None,
             stop_binding=None,
             stop_queue=None,
+            auto_submit=False,
         ):
             assert language == "en"
             on_status("\n⏺ recording: ctrl+r to stop")

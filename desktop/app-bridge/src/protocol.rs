@@ -62,6 +62,8 @@ pub mod error_kind {
     pub const UNSUPPORTED: &str = "unsupported";
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const NOT_FOUND: &str = "not_found";
+    pub const CONTROL_BUSY: &str = "control_busy";
+    pub const CONTROL_LEASE_REQUIRED: &str = "control_lease_required";
 }
 
 /// Path that actually delivered an action.
@@ -706,6 +708,78 @@ impl ActionResult {
         }
     }
 }
+/// Request body for `/api/app/control/lease`.
+///
+/// `op` selects `acquire`, `renew`, `release`, or `status`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlLeaseRequest {
+    pub op: String,
+    pub owner: Option<String>,
+    pub task_id: Option<String>,
+    pub ttl_ms: Option<u64>,
+    pub lease_id: Option<String>,
+}
+
+/// Current state of the exclusive whole-screen control lease.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlLeaseResponse {
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<u64>,
+}
+
+/// Request body for `/api/app/screen/action`.
+///
+/// Screen actions operate on absolute coordinates or the focused surface rather
+/// than resolving a window or element, and require an active control lease.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenActionRequest {
+    pub action: String,
+    pub point: Option<Point>,
+    pub to_point: Option<Point>,
+    pub button: Option<String>,
+    pub count: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub direction: Option<String>,
+    pub amount: Option<i32>,
+    pub text: Option<String>,
+    pub keys: Option<String>,
+    pub chord: Option<String>,
+    pub chords: Option<Vec<String>>,
+    pub lease_id: Option<String>,
+}
+
+/// Coordinate metadata for a full-screen capture.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenshotMetadata {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+impl Default for ScreenshotMetadata {
+    fn default() -> Self {
+        Self {
+            origin_x: 0,
+            origin_y: 0,
+            width: 0,
+            height: 0,
+            scale: 1.0,
+        }
+    }
+}
 /// Screenshot request body.
 ///
 /// Window capture is the default. `target` crops to one element's bounds and
@@ -719,6 +793,16 @@ pub struct ScreenshotRequest {
     pub target: Option<ElementRef>,
     #[serde(default)]
     pub full_screen: bool,
+    #[serde(default)]
+    pub include_metadata: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_side: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[i32; 4]>,
 }
 
 /// `/api/app/state` payload.

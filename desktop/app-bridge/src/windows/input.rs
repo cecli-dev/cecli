@@ -567,8 +567,8 @@ mod platform {
     const FOCUS_POLL: Duration = Duration::from_millis(15);
     const SEND_INPUT_CHUNK: usize = 64;
     const WHEEL_DELTA: i32 = 120;
-    const DEFAULT_SCROLL_AMOUNT: i32 = 3;
-    const MAX_SCROLL_AMOUNT: i32 = 20;
+    pub(crate) const DEFAULT_SCROLL_AMOUNT: i32 = 3;
+    pub(crate) const MAX_SCROLL_AMOUNT: i32 = 20;
     const CLOSE_TIMEOUT: Duration = Duration::from_millis(600);
     const CLOSE_POLL: Duration = Duration::from_millis(50);
 
@@ -715,19 +715,15 @@ mod platform {
         send(&window, &[mouse_input(down, 0)])?;
 
         let mut move_error = None;
-        let steps = (duration / 16).clamp(1, 60);
-        let pause = Duration::from_millis(duration / steps);
+        let (points, pause) = drag_steps(from, to, duration);
 
-        for step in 1..=steps {
-            let x = from.x as i64 + (to.x as i64 - from.x as i64) * step as i64 / steps as i64;
-            let y = from.y as i64 + (to.y as i64 - from.y as i64) * step as i64 / steps as i64;
-
-            if let Err(error) = send(&window, &[pointer_position_input(x as i32, y as i32)]) {
+        for point in points {
+            if let Err(error) = send(&window, &[pointer_position_input(point.x, point.y)]) {
                 move_error = Some(error);
                 break;
             }
 
-            pointer.expect(x as i32, y as i32);
+            pointer.expect(point.x, point.y);
             sleep(pause);
         }
 
@@ -1527,6 +1523,18 @@ mod platform {
     }
 
     fn send(window: &WindowInfo, inputs: &[INPUT]) -> Result<usize, ErrorInfo> {
+        send_inputs(inputs, Some(window))
+    }
+
+    /// Deliver global input to the desktop without a target-window check.
+    ///
+    /// Windowless screen actions use this path; events land on the current
+    /// foreground focus or the pointer's absolute position.
+    pub(crate) fn send_global(inputs: &[INPUT]) -> Result<usize, ErrorInfo> {
+        send_inputs(inputs, None)
+    }
+
+    fn send_inputs(inputs: &[INPUT], window: Option<&WindowInfo>) -> Result<usize, ErrorInfo> {
         if inputs.is_empty() {
             return Err(ErrorInfo::new(
                 error_kind::INVALID_REQUEST,
@@ -1535,30 +1543,38 @@ mod platform {
         }
 
         for chunk in inputs.chunks(SEND_INPUT_CHUNK) {
-            if !enumerate::is_same_window(&window.handle, window.pid) {
-                return Err(ErrorInfo::new(
-                    error_kind::STALE_TARGET,
-                    "target window changed before SendInput; nothing further was sent",
-                ));
+            if let Some(window) = window {
+                if !enumerate::is_same_window(&window.handle, window.pid) {
+                    return Err(ErrorInfo::new(
+                        error_kind::STALE_TARGET,
+                        "target window changed before SendInput; nothing further was sent",
+                    ));
+                }
             }
 
             let sent = unsafe { SendInput(chunk, size_of::<INPUT>() as i32) };
 
             if sent as usize != chunk.len() {
-                return Err(ErrorInfo::new(
-                    error_kind::INPUT_BLOCKED,
+                let message = if window.is_some() {
                     format!(
                         "SendInput delivered {sent} of {} events; the input desktop or target integrity blocked the rest",
                         chunk.len()
-                    ),
-                ));
+                    )
+                } else {
+                    format!(
+                        "SendInput delivered {sent} of {} events; the input desktop blocked the rest",
+                        chunk.len()
+                    )
+                };
+
+                return Err(ErrorInfo::new(error_kind::INPUT_BLOCKED, message));
             }
         }
 
         Ok(inputs.len())
     }
 
-    fn push_step(inputs: &mut Vec<INPUT>, step: &KeyStep) -> Result<(), ErrorInfo> {
+    pub(crate) fn push_step(inputs: &mut Vec<INPUT>, step: &KeyStep) -> Result<(), ErrorInfo> {
         let held = held_modifiers(step.modifiers);
 
         for key in &held {
@@ -1604,7 +1620,7 @@ mod platform {
         held
     }
 
-    fn push_character(
+    pub(crate) fn push_character(
         inputs: &mut Vec<INPUT>,
         character: char,
         modifiers: Modifiers,
@@ -1638,6 +1654,7 @@ mod platform {
         Ok(())
     }
 
+
     fn character_key(character: char) -> Option<(u16, bool)> {
         let code = u16::try_from(u32::from(character)).ok()?;
         let scan = unsafe { VkKeyScanW(code) };
@@ -1659,7 +1676,7 @@ mod platform {
         Some((key, state & 0x01 != 0))
     }
 
-    fn push_virtual_key(inputs: &mut Vec<INPUT>, key: u16, up: bool) -> Result<(), ErrorInfo> {
+    pub(crate) fn push_virtual_key(inputs: &mut Vec<INPUT>, key: u16, up: bool) -> Result<(), ErrorInfo> {
         let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) };
         let scan = u16::try_from(scan)
             .ok()
@@ -1685,7 +1702,7 @@ mod platform {
         Ok(())
     }
 
-    fn push_unicode(inputs: &mut Vec<INPUT>, unit: u16, up: bool) {
+    pub(crate) fn push_unicode(inputs: &mut Vec<INPUT>, unit: u16, up: bool) {
         let mut flags = KEYEVENTF_UNICODE.0;
 
         if up {
@@ -1710,7 +1727,7 @@ mod platform {
         }
     }
 
-    fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
+    pub(crate) fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
         mouse_input_at(flags, 0, 0, data)
     }
 
@@ -1735,7 +1752,7 @@ mod platform {
     /// WinUI controls (including Paint's canvas) ignore `SetCursorPos` for
     /// pointer gestures because it does not generate the move input they track.
     /// An absolute `MOUSEEVENTF_MOVE` carries both the position and the event.
-    fn pointer_position_input(x: i32, y: i32) -> INPUT {
+    pub(crate) fn pointer_position_input(x: i32, y: i32) -> INPUT {
         let (origin_x, origin_y, width, height) = virtual_screen_bounds();
 
         mouse_input_at(
@@ -1769,7 +1786,26 @@ mod platform {
         ((offset * 65_535 + span - 1) / span) as u32
     }
 
-    fn wheel_input(direction: &str, amount: i32) -> Result<INPUT, ErrorInfo> {
+    /// Interpolated pointer destinations and delay for a drag gesture.
+    pub(crate) fn drag_steps(from: Point, to: Point, duration_ms: u64) -> (Vec<Point>, Duration) {
+        let steps = (duration_ms / 16).clamp(1, 60);
+        let pause = Duration::from_millis(duration_ms / steps);
+        let points = (1..=steps)
+            .map(|step| {
+                let x = from.x as i64 + (to.x as i64 - from.x as i64) * step as i64 / steps as i64;
+                let y = from.y as i64 + (to.y as i64 - from.y as i64) * step as i64 / steps as i64;
+
+                Point {
+                    x: x as i32,
+                    y: y as i32,
+                }
+            })
+            .collect();
+
+        (points, pause)
+    }
+
+    pub(crate) fn wheel_input(direction: &str, amount: i32) -> Result<INPUT, ErrorInfo> {
         let delta = WHEEL_DELTA * amount.clamp(1, MAX_SCROLL_AMOUNT);
         let (flags, value) = match direction.trim().to_ascii_lowercase().as_str() {
             "up" => (MOUSEEVENTF_WHEEL, delta),
@@ -1788,7 +1824,7 @@ mod platform {
         Ok(mouse_input(flags, value as u32))
     }
 
-    fn require_point(request: &ActionRequest, action: &str) -> Result<Point, ErrorInfo> {
+    pub(crate) fn require_point(request: &ActionRequest, action: &str) -> Result<Point, ErrorInfo> {
         request.args.point.ok_or_else(|| {
             ErrorInfo::new(
                 error_kind::INVALID_REQUEST,
@@ -1797,7 +1833,7 @@ mod platform {
         })
     }
 
-    fn requested_button(
+    pub(crate) fn requested_button(
         request: &ActionRequest,
         default: PointerButton,
     ) -> Result<PointerButton, ErrorInfo> {
@@ -1813,7 +1849,7 @@ mod platform {
         }
     }
 
-    fn button_flags(button: PointerButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
+    pub(crate) fn button_flags(button: PointerButton) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS) {
         match button {
             PointerButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             PointerButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -1905,6 +1941,23 @@ mod platform {
 
             assert_eq!(error.kind, error_kind::INVALID_REQUEST);
         }
+
+        #[test]
+        fn drag_steps_interpolate_to_the_destination() {
+            let (points, pause) = drag_steps(Point { x: 0, y: 0 }, Point { x: 100, y: 50 }, 160);
+
+            assert_eq!(points.len(), 10);
+            assert_eq!(points.first().copied(), Some(Point { x: 10, y: 5 }));
+            assert_eq!(points.last().copied(), Some(Point { x: 100, y: 50 }));
+            assert_eq!(pause, Duration::from_millis(16));
+
+            let (instant, pause) = drag_steps(Point { x: 5, y: 5 }, Point { x: 5, y: 5 }, 0);
+            assert_eq!(instant, vec![Point { x: 5, y: 5 }]);
+            assert_eq!(pause, Duration::ZERO);
+
+            let (capped, _) = drag_steps(Point { x: 0, y: 0 }, Point { x: 1000, y: 0 }, 10_000);
+            assert_eq!(capped.len(), 60);
+        }
     }
 }
 
@@ -1912,5 +1965,8 @@ mod platform {
 pub use platform::perform;
 #[cfg(windows)]
 pub(crate) use platform::{
-    bring_to_front, click_element_fallback, close_window, scroll_at_element, ForegroundGuard,
+    bring_to_front, button_flags, click_element_fallback, close_window,
+    drag_steps, mouse_input, pointer_position_input, push_step, push_unicode, push_virtual_key,
+    requested_button, require_point, scroll_at_element, send_global, wheel_input, ForegroundGuard,
+    DEFAULT_SCROLL_AMOUNT, MAX_SCROLL_AMOUNT,
 };

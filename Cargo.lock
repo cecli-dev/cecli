@@ -538,6 +538,8 @@ dependencies = [
  "core-graphics 0.24.0",
  "getrandom 0.3.4",
  "hex",
+ "image",
+ "jpeg-encoder",
  "objc2",
  "objc2-app-kit",
  "objc2-application-services",
@@ -1959,6 +1961,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2175,6 +2179,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"

@@ -53,8 +53,9 @@ import shtab
 from dotenv import load_dotenv
 
 if sys.platform == "win32":
-    if hasattr(asyncio, "set_event_loop_policy"):
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    from cecli.helpers.windows.asyncio_windows import install_windows_event_loop_policy
+
+    install_windows_event_loop_policy()
 elif sys.platform == "darwin":
     # The default KqueueSelector cannot handle pipe-based stdin
     # (e.g. when running inside Emacs comint-mode). Fall back to
@@ -687,6 +688,10 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
         try:
             if sys.platform == "win32":
                 if sys.version_info >= (3, 12) and hasattr(asyncio, "SelectorEventLoop"):
+                    from cecli.helpers.windows.asyncio_windows import (
+                        ResilientSelectorEventLoop,
+                    )
+
                     return asyncio.run(
                         main_async(
                             argv,
@@ -697,7 +702,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                             from_coder=reload_from_coder,
                             desktop_bridge=desktop_bridge,
                         ),
-                        loop_factory=asyncio.SelectorEventLoop,
+                        loop_factory=ResilientSelectorEventLoop,
                     )
             return asyncio.run(
                 main_async(

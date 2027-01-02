@@ -100,8 +100,10 @@ class SkillsCommand(BaseCommand):
         help_text += "  /skills import --global pdf  # Import the PDF skill globally\n"
         help_text += "\n"
         help_text += (
-            "Skills are only available in agent mode. /skills list shows all skills found in the\n"
+            "Skills can be listed and invoked in any mode with /skills list and /use-skill.\n"
         )
+        help_text += "Loading, including, excluding, removing, and importing require agent mode.\n"
+        help_text += "/skills list shows all skills found in the\n"
         help_text += "configured skill directories, displaying their current status\n"
         help_text += (
             "(included/excluded/visible), whether they are loaded into context, and their\n"

@@ -35,6 +35,7 @@ export class ComposerBar extends LitElement {
     this._history_draft = '';
     this._history_bridge_id = null;
     this._on_global_keydown = this._on_global_keydown.bind(this);
+    this._on_toggle_voice_event = this._on_toggle_voice_event.bind(this);
   }
 
   createRenderRoot() {
@@ -44,10 +45,12 @@ export class ComposerBar extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     document.addEventListener('keydown', this._on_global_keydown);
+    document.addEventListener('cecli:toggle-voice', this._on_toggle_voice_event);
   }
 
   disconnectedCallback() {
     document.removeEventListener('keydown', this._on_global_keydown);
+    document.removeEventListener('cecli:toggle-voice', this._on_toggle_voice_event);
     clearTimeout(this._completion_timer);
     this._completion_timer = null;
     super.disconnectedCallback();
@@ -87,18 +90,11 @@ export class ComposerBar extends LitElement {
     const voice = state.voice || {};
     const voice_active = Boolean(voice.active);
     const voice_label = binding_label(bindings, 'voice') || 'Ctrl+R';
-    const voice_phase = voice.phase || 'idle';
-    const voice_recording = voice_active && (voice_phase === 'recording' || voice_phase === 'partial');
-    const voice_hint =
-      voice.message ||
-      (voice_phase === 'preparing'
-        ? 'Preparing voice model'
-        : voice_phase === 'transcribing'
-          ? 'Transcribing'
-          : 'Recording');
+    const voice_recording = this._voice_recording(voice);
+    const voice_hint = this._voice_status_hint(voice);
     const hint =
-      voice_recording
-        ? `${voice_label} to stop recording`
+      voice_active
+        ? `Recording · ${voice_label} to stop`
         : busy
           ? `${submit_label} to steer · ${newline_label} for newline · ↑ for history · ${voice_label} to record · ${stop_label} to stop`
           : `${submit_label} to send · ${newline_label} for newline · ↑ for history · ${voice_label} to record · ${stop_label} to stop`;
@@ -697,6 +693,11 @@ export class ComposerBar extends LitElement {
     return Boolean(this._store.state.voice?.active);
   }
 
+  _on_toggle_voice_event() {
+    this._toggle_voice();
+  }
+
+
   async _toggle_voice() {
     if (this._voice_pending) return;
     const state = this._store.state;
@@ -767,6 +768,20 @@ export class ComposerBar extends LitElement {
 
     if (phase === 'final') {
       this._voice_range = null;
+      this._voice_last_text = '';
+
+      if (voice.auto_submitted) {
+        const spoken = textarea.value.trim();
+        textarea.value = '';
+        this._has_text = false;
+        this._auto_grow();
+        this._dismiss_completions();
+        this.requestUpdate();
+
+        if (spoken) this._submit_voice_auto(spoken);
+        return;
+      }
+
       textarea.focus();
     }
   }
@@ -776,6 +791,27 @@ export class ComposerBar extends LitElement {
     const end = textarea.selectionEnd ?? start;
     this._voice_range = { start, end };
     this._voice_last_text = textarea.value.slice(start, end);
+
+  }
+
+  async _submit_voice_auto(text) {
+    if (!text || this._sending) return;
+
+    this._sending = true;
+    this.requestUpdate();
+
+    let sent = false;
+    try {
+      sent = await session.send_prompt(text, { interrupt: true });
+    } finally {
+      this._sending = false;
+    }
+
+    if (sent) {
+      this._remember_prompt(text);
+    }
+
+    this.requestUpdate();
   }
 
 
@@ -832,6 +868,24 @@ export class ComposerBar extends LitElement {
     } else if (caret_top + line_height > view_bottom) {
       textarea.scrollTop = caret_top + line_height - textarea.clientHeight;
     }
+  }
+
+  _voice_recording(voice) {
+    const voice_active = Boolean(voice.active);
+    const voice_phase = voice.phase || 'idle';
+    return voice_active && (voice_phase === 'recording' || voice_phase === 'partial');
+  }
+
+  _voice_status_hint(voice) {
+    const voice_phase = voice.phase || 'idle';
+    return (
+      voice.message ||
+      (voice_phase === 'preparing'
+        ? 'Preparing voice model'
+        : voice_phase === 'transcribing'
+          ? 'Transcribing'
+          : 'Recording')
+    );
   }
 }
 

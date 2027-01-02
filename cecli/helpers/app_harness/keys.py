@@ -148,6 +148,39 @@ def normalize_keys_spec(
     return chords_to_sendkeys(chords or [])
 
 
+def canonicalize_sendkeys(spec: str) -> str:
+    """Normalize human-readable chords and ``{ALIAS}`` tokens into canonical SendKeys syntax."""
+
+    text = spec.strip()
+
+    if not text:
+        return spec
+
+    prefixed_named = re.fullmatch(r"([\^!+~%]+)([A-Za-z][A-Za-z0-9]+)", text)
+
+    if prefixed_named is not None:
+        mods, key_name = prefixed_named.groups()
+        folded = key_name.casefold()
+
+        if folded in _NAMED_KEYS:
+            return mods + _NAMED_KEYS[folded]
+
+        if _FUNCTION_KEY.match(folded):
+            return mods + "{" + folded.upper() + "}"
+
+    if text.startswith(("^", "!", "+", "~", "%")) or "{" in text or "}" in text:
+        return re.sub(
+            r"\{([^{}]+)\}",
+            lambda match: _NAMED_KEYS.get(match.group(1).strip().casefold(), match.group(0)),
+            spec,
+        )
+
+    try:
+        return chord_to_sendkeys(text)
+    except ValueError:
+        return spec
+
+
 def _split_chord(chord: str) -> list[str]:
     """Split on ``+`` while letting a trailing ``+`` mean the plus key."""
 

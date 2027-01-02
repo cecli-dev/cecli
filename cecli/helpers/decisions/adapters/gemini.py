@@ -27,6 +27,7 @@ class GeminiAdapter(BaseAdapter):
         self,
         api_key: Optional[str],
         extra_headers: Mapping[str, str],
+        payload: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, str]:
         """Use Gemini's ``x-goog-api-key`` header instead of bearer auth."""
         headers = {"Content-Type": "application/json"}
@@ -43,13 +44,16 @@ class GeminiAdapter(BaseAdapter):
         state: Any,
         questions: Mapping[str, Dict[str, Any]],
         model: str,
+        supports_images: bool = True,
     ) -> Dict[str, Any]:
         """Build an ``input`` plus a named ``questions`` map."""
         return {
-            "input": gemini_input(state),
+            "input": gemini_input(state, supports_images=supports_images),
             "model": model,
             "questions": {
-                str(question_id): gemini_question(str(question_id), question)
+                str(question_id): gemini_question(
+                    str(question_id), question, supports_images=supports_images
+                )
                 for question_id, question in questions.items()
             },
         }

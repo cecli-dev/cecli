@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import codecs
 import os
 import platform
 import re
@@ -190,18 +191,24 @@ async def run_cmd_async(
     output = []
 
     async def read_stream(stream):
+        # Fixed-size reads: StreamReader.readline() raises ValueError on a line
+        # over the 64 KiB stream limit (minified bundles, JSON on one line),
+        # which dropped the output and stopped draining the pipe. The
+        # incremental decoder keeps multi-byte characters split across reads.
+        decoder = codecs.getincrementaldecoder(encoding or "utf-8")(errors="replace")
         while True:
             try:
-                line_bytes = await stream.readline()
+                chunk = await stream.read(65536)
             except (IOError, OSError):
                 # Stream closed
                 break
-            if not line_bytes:
+            text = decoder.decode(chunk, final=not chunk)
+            if text:
+                output.append(text)
+                if should_print:
+                    print(text, end="", flush=True)
+            if not chunk:
                 break
-            line = line_bytes.decode(encoding, errors="replace")
-            output.append(line)
-            if should_print:
-                print(line, end="", flush=True)
 
     reader_task = asyncio.create_task(read_stream(process.stdout))
     interrupt_task = asyncio.create_task(interrupt_event.wait())

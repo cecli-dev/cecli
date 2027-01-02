@@ -510,7 +510,7 @@ export class Session {
     }
   }
   /** Send composer text and optimistically start the turn. */
-  async send_prompt(raw_text) {
+  async send_prompt(raw_text, { interrupt = false } = {}) {
     const text = String(raw_text || '').trim();
     const state = this.store.state;
     const bridge_id = this.store.active_bridge_id;
@@ -549,11 +549,22 @@ export class Session {
       }
     }
 
+    const should_interrupt = Boolean(interrupt);
+    if (should_interrupt && state.busy && !state.stopping) {
+      this.store.update((current) => ({
+        ...current,
+        stopping: true,
+        busy_message: 'Stopping\u2026',
+      }));
+    }
+
     try {
-      const result = await post_json(
-        '/api/prompt',
-        bridge_id ? { bridgeId: bridge_id, text } : { text },
-      );
+      const payload = {
+        ...(bridge_id ? { bridgeId: bridge_id } : {}),
+        text,
+        ...(should_interrupt ? { interrupt: true } : {}),
+      };
+      const result = await post_json('/api/prompt', payload);
       const steered = Boolean(result?.steered);
       if (!steered && is_btw_command(text)) this.pending_asides = true;
       this.store.update((current) => {
@@ -583,6 +594,7 @@ export class Session {
         ...current,
         last_prompt: text,
         retry_available: true,
+        stopping: false,
       }));
       push_toast(this.store, error.message, 'error');
       return false;

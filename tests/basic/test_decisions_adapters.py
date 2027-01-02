@@ -262,3 +262,216 @@ def test_normalize_usage_keeps_existing_keys():
     usage = normalize_usage({"input_tokens": 1, "output_tokens": 2})
 
     assert usage == {"input_tokens": 1, "output_tokens": 2}
+
+
+_IMAGE_DATA_URL = "data:image/png;base64,AAAA"
+_JPEG_DATA_URL = "data:image/jpeg;base64,BBBB"
+_REMOTE_IMAGE_URL = "https://example.test/photo.png"
+_IMAGE_PART = {"type": "image_url", "image_url": {"url": _IMAGE_DATA_URL, "detail": "high"}}
+
+
+def test_openai_adapter_translates_message_images():
+    payload = get_adapter(OPENAI).build_payload(
+        [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "look"}, _IMAGE_PART],
+                "media_file": "x.png",
+                "media_kind": "image",
+            }
+        ],
+        {"a": decisions.predicate("q?")},
+        "gpt-6-luna",
+    )
+
+    assert payload["input"] == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "look"},
+                {"type": "input_image", "image_url": _IMAGE_DATA_URL, "detail": "high"},
+            ],
+        }
+    ]
+
+
+def test_openai_adapter_translates_question_instruction_images():
+    payload = get_adapter(OPENAI).build_payload(
+        "state",
+        {"a": decisions.predicate([{"type": "text", "text": "inspect"}, _IMAGE_PART])},
+        "gpt-6-luna",
+    )
+
+    assert payload["questions"][0]["instructions"] == [
+        {"type": "input_text", "text": "inspect"},
+        {"type": "input_image", "image_url": _IMAGE_DATA_URL, "detail": "high"},
+    ]
+
+
+def test_openai_adapter_replaces_images_in_choice_descriptions():
+    payload = get_adapter(OPENAI).build_payload(
+        "state",
+        {"a": decisions.choice("pick", {"x": [{"type": "text", "text": "see"}, _IMAGE_PART]})},
+        "gpt-6-luna",
+    )
+
+    description = payload["questions"][0]["choices"][0]["description"]
+
+    assert "[Unsupported image input: image/png data]" in description
+    assert "AAAA" not in description
+
+
+def test_openai_adapter_rejects_images_nested_in_structured_state():
+    state = {"ticket": "INC-1", "attachment": _IMAGE_PART}
+
+    with pytest.raises(ValueError, match="top level of state"):
+        get_adapter(OPENAI).build_payload(state, {"a": decisions.predicate("q?")}, "gpt-6-luna")
+
+
+def test_openai_adapter_rejects_images_when_disabled():
+    with pytest.raises(ValueError, match="supports_images: true"):
+        get_adapter(OPENAI).build_payload(
+            "state",
+            {"a": decisions.predicate([_IMAGE_PART])},
+            "gpt-6-luna",
+            supports_images=False,
+        )
+
+
+def test_gemini_adapter_translates_message_images():
+    payload = get_adapter(GEMINI).build_payload(
+        [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "look"}, _IMAGE_PART],
+            }
+        ],
+        {"a": decisions.predicate("q?")},
+        "gemini-decision-1",
+    )
+
+    assert payload["input"] == [
+        {"type": "text", "text": "user: look"},
+        {"type": "image", "mime_type": "image/png", "data": "AAAA"},
+    ]
+
+
+def test_gemini_adapter_emits_remote_image_block():
+    part = {
+        "type": "image_url",
+        "image_url": {"url": _REMOTE_IMAGE_URL, "mime_type": "image/png"},
+    }
+    payload = get_adapter(GEMINI).build_payload(
+        part, {"a": decisions.predicate("q?")}, "gemini-decision-1"
+    )
+
+    assert payload["input"] == {
+        "type": "image",
+        "uri": _REMOTE_IMAGE_URL,
+        "mime_type": "image/png",
+    }
+
+
+def test_gemini_adapter_rejects_images_nested_in_structured_state():
+    state = {"ticket": "INC-1", "attachment": _IMAGE_PART}
+
+    with pytest.raises(ValueError, match="top level of state"):
+        get_adapter(GEMINI).build_payload(
+            state, {"a": decisions.predicate("q?")}, "gemini-decision-1"
+        )
+
+
+def test_gemini_adapter_rejects_images_in_questions():
+    with pytest.raises(ValueError, match="accept text only"):
+        get_adapter(GEMINI).build_payload(
+            "state",
+            {"a": decisions.predicate([_IMAGE_PART])},
+            "gemini-decision-1",
+        )
+
+
+def test_gemini_adapter_rejects_images_when_disabled():
+    with pytest.raises(ValueError, match="supports_images: true"):
+        get_adapter(GEMINI).build_payload(
+            [_IMAGE_PART],
+            {"a": decisions.predicate("q?")},
+            "gemini-decision-1",
+            supports_images=False,
+        )
+
+
+def test_system_one_adapter_collects_image_assets_and_headers():
+    message = {
+        "role": "user",
+        "content": [{"type": "text", "text": "look"}, _IMAGE_PART],
+        "image_file": "x.png",
+    }
+    question = decisions.predicate(
+        "inspect",
+        true=[
+            {"type": "text", "text": "yes"},
+            {"type": "image_url", "image_url": {"url": _JPEG_DATA_URL}},
+        ],
+    )
+
+    payload = get_adapter(SYSTEM_ONE).build_payload([message], {"a": question}, "von-latest")
+
+    ref = payload["state"][0]["content"][1]
+    criteria_ref = payload["questions"]["a"]["criteria"]["true"][1]
+
+    assert payload["assets"] == {
+        ref: {"type": "image", "format": "png", "data_base64": "AAAA"},
+        criteria_ref: {"type": "image", "format": "jpeg", "data_base64": "BBBB"},
+    }
+    assert payload["state"][0]["content"][0] == {"type": "text", "text": "look"}
+    assert payload["state"][0]["image_file"] == "x.png"
+
+    headers = get_adapter(SYSTEM_ONE).build_headers("secret", {}, payload)
+
+    assert headers["TypeSafe-Danger-Zone-Images"] == "true"
+
+
+def test_system_one_adapter_omits_empty_assets_and_header():
+    payload = get_adapter(SYSTEM_ONE).build_payload(
+        "state", {"a": decisions.predicate("q?")}, "von-latest"
+    )
+
+    assert "assets" not in payload
+    assert "TypeSafe-Danger-Zone-Images" not in get_adapter(SYSTEM_ONE).build_headers(
+        "secret", {}, payload
+    )
+
+
+def test_system_one_adapter_falls_back_for_unusable_images():
+    state = [
+        {"type": "image_url", "image_url": {"url": _REMOTE_IMAGE_URL}},
+        {"type": "image_url", "image_url": {"url": "data:image/gif;base64,CCCC"}},
+    ]
+    payload = get_adapter(SYSTEM_ONE).build_payload(
+        state, {"a": decisions.predicate("q?")}, "von-latest"
+    )
+
+    assert payload["state"] == [
+        f"[Unsupported image input: {_REMOTE_IMAGE_URL}]",
+        "[Unsupported image input: image/gif data]",
+    ]
+    assert "assets" not in payload
+
+
+def test_system_one_adapter_rejects_images_when_disabled():
+    with pytest.raises(ValueError, match="supports_images: true"):
+        get_adapter(SYSTEM_ONE).build_payload(
+            [_IMAGE_PART],
+            {"a": decisions.predicate("q?")},
+            "von-latest",
+            supports_images=False,
+        )
+
+
+def test_supports_images_config_defaults_and_aliases():
+    assert decisions.DecisionsConfig().supports_images is True
+    assert decisions.DecisionsConfig(supports_images="no").supports_images is False
+    assert decisions.DecisionsConfig.from_dict({"supports_images": False}).supports_images is False
+    assert decisions.DecisionsConfig.from_dict({"supports_vision": "1"}).supports_images is True
+    assert decisions.DecisionsConfig.from_dict({"supports-images": "0"}).supports_images is False

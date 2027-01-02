@@ -9,6 +9,7 @@ timeout because clipboard daemons can stall when a display server is missing.
 from __future__ import annotations
 
 import codecs
+import os
 import shutil
 import subprocess
 import sys
@@ -109,7 +110,19 @@ def _platform() -> str:
     if sys.platform == "darwin":
         return "macos"
 
+    if _is_wsl():
+        return "windows"
+
     return "linux"
+
+
+def _is_wsl() -> bool:
+    """Return whether this interpreter runs inside WSL with Windows interop."""
+
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+
+    return os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop")
 
 
 def _set_tools(platform: str) -> list[_ClipboardTool]:

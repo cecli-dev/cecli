@@ -212,3 +212,10 @@ def test_set_text_rejects_non_string(monkeypatch):
 
     with pytest.raises(TypeError):
         clipboard.set_text(123)  # type: ignore[arg-type]
+
+
+def test_platform_detects_wsl_as_windows(monkeypatch):
+    monkeypatch.setattr(clipboard.sys, "platform", "linux")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+
+    assert clipboard._platform() == "windows"

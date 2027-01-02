@@ -11,10 +11,12 @@ so failed provider requests stay diagnosable after the fact.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import ssl
 import threading
 import time
+import weakref
 from typing import Any, Dict
 
 from cecli.http import httpx
@@ -31,6 +33,12 @@ _ERROR_LOG_LOCK = threading.Lock()
 #: Maximum decoded body size kept per record.
 _MAX_LOGGED_BODY = 64 * 1024
 
+_POOL_LOCK = threading.Lock()
+_CLIENT_POOLS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, Dict[tuple[Any, ...], httpx.AsyncClient]
+] = weakref.WeakKeyDictionary()
+_DEFAULT_LIMITS = httpx.Limits(max_keepalive_connections=16, keepalive_expiry=60.0)
+
 
 def set_verify_ssl(verify: bool) -> None:
     """Set whether outbound httpx clients verify TLS certificates."""
@@ -39,7 +47,7 @@ def set_verify_ssl(verify: bool) -> None:
     VERIFY_SSL = bool(verify)
 
 
-def make_client(timeout: float, **kwargs: Any) -> httpx.AsyncClient:
+def make_client(timeout: float, **kwargs: Any) -> Any:
     """Create an httpx AsyncClient, retrying once on the OpenSSL first-init flake.
 
     On some platforms (observed: WSL2 + OpenSSL 3.5 + Python 3.14) the very
@@ -52,8 +60,18 @@ def make_client(timeout: float, **kwargs: Any) -> httpx.AsyncClient:
     A response hook is always attached so 4xx/5xx bodies land in
     :data:`ERROR_LOG_PATH`; caller-supplied ``event_hooks`` are preserved.
     """
-    hooks = dict(kwargs.pop("event_hooks", None) or {})
+    caller_hooks = kwargs.pop("event_hooks", None)
+    hooks = dict(caller_hooks or {})
     hooks["response"] = [*hooks.get("response", []), _log_error_response]
+
+    pool_key = _pool_key(kwargs) if not caller_hooks else None
+
+    if pool_key is not None:
+        loop = _running_loop()
+
+        if loop is not None:
+            client = _get_or_create_pooled_client(loop, pool_key, hooks, kwargs)
+            return _PooledClientLease(client, timeout)
 
     try:
         return httpx.AsyncClient(timeout=timeout, event_hooks=hooks, **kwargs)
@@ -136,6 +154,93 @@ def _append_error_record(response: Any, body: str) -> None:
 
     except Exception:
         pass
+
+
+class _PooledClientLease:
+    """Async context manager borrowing a shared ``httpx.AsyncClient`` without closing it."""
+
+    def __init__(self, client: httpx.AsyncClient, timeout: float) -> None:
+        self._client = client
+        self._timeout = timeout
+
+    async def __aenter__(self) -> "_PooledClientLease":
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+    def stream(self, method: str, url: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("timeout", self._timeout)
+        return self._client.stream(method, url, **kwargs)
+
+    def request(self, method: str, url: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("timeout", self._timeout)
+        return self._client.request(method, url, **kwargs)
+
+    def post(self, url: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("timeout", self._timeout)
+        return self._client.post(url, **kwargs)
+
+    def get(self, url: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("timeout", self._timeout)
+        return self._client.get(url, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _pool_key(kwargs: Dict[str, Any]) -> tuple[Any, ...] | None:
+    if not set(kwargs).issubset({"verify", "follow_redirects", "http2", "trust_env"}):
+        return None
+
+    verify = kwargs.get("verify", True)
+
+    if not isinstance(verify, (bool, str)):
+        return None
+
+    return (
+        verify,
+        bool(kwargs.get("follow_redirects", False)),
+        bool(kwargs.get("http2", False)),
+        bool(kwargs.get("trust_env", True)),
+    )
+
+
+def _get_or_create_pooled_client(
+    loop: asyncio.AbstractEventLoop,
+    pool_key: tuple[Any, ...],
+    hooks: Dict[str, Any],
+    kwargs: Dict[str, Any],
+) -> httpx.AsyncClient:
+    with _POOL_LOCK:
+        per_loop = _CLIENT_POOLS.setdefault(loop, {})
+        existing = per_loop.get(pool_key)
+
+        if existing is not None and not existing.is_closed:
+            return existing
+
+        try:
+            client = httpx.AsyncClient(
+                event_hooks=hooks,
+                limits=_DEFAULT_LIMITS,
+                **kwargs,
+            )
+        except ssl.SSLError:
+            client = httpx.AsyncClient(
+                event_hooks=hooks,
+                limits=_DEFAULT_LIMITS,
+                **kwargs,
+            )
+
+        per_loop[pool_key] = client
+        return client
 
 
 __all__ = [

@@ -12,6 +12,18 @@ description: Use your voice, not your hands
 
 Type `/voice` and press Enter to start recording. Speak, then press Enter again (or your configured submit key) to stop and transcribe.
 
+
+## Auto-submit on end of speech
+
+By default `/voice` waits for your stop key and places the transcript in the input field so you can edit it before submitting. To stop recording automatically after trailing silence and submit the final transcript, enable `voice_auto_submit` in your `agent-config`:
+
+```yaml
+agent-config:
+  voice_auto_submit: true
+```
+
+Endpoint detection uses a conservative speech-onset threshold, a minimum speech duration, and a trailing-silence window. Partial transcripts are never submitted; only the finalized transcript is passed through the normal submit path. Manual stop and cancel still work, and if no endpoint is detected the transcript stays in the composer for editing as before.
+
 In the TUI you can start a recording at any time by pressing `ctrl+r`.
 
 ## Voice in the desktop app

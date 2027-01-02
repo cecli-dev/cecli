@@ -3,7 +3,8 @@
   "identifier": "default",
   "description": "Core permissions for the main window served from loopback.",
   "windows": [
-    "main"
+    "main",
+    "voice-overlay"
   ],
   "remote": {
     "urls": [
@@ -15,6 +16,9 @@
     "core:default",
     "core:webview:allow-set-webview-zoom",
     "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text"
+    "clipboard-manager:allow-write-text",
+    "core:window:allow-start-dragging",
+    "allow-set-overlay-mode",
+    "allow-start-overlay-drag"
   ]
 }

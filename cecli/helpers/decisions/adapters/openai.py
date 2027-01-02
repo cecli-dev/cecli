@@ -24,13 +24,14 @@ class OpenAIAdapter(BaseAdapter):
         state: Any,
         questions: Mapping[str, Dict[str, Any]],
         model: str,
+        supports_images: bool = True,
     ) -> Dict[str, Any]:
         """Build an ``input`` plus a ``questions`` array."""
         return {
-            "input": openai_input(state),
+            "input": openai_input(state, supports_images=supports_images),
             "model": model,
             "questions": [
-                openai_question(str(question_id), question)
+                openai_question(str(question_id), question, supports_images=supports_images)
                 for question_id, question in questions.items()
             ],
         }

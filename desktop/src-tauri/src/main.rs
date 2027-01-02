@@ -1,8 +1,8 @@
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -29,6 +29,23 @@ const WINDOW_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
 /// Owns the Python bridge child process for the lifetime of the application.
 struct BridgeState(Mutex<Option<Child>>);
+
+const OVERLAY_WINDOW_LABEL: &str = "voice-overlay";
+const DEFAULT_OVERLAY_WIDTH: f64 = 380.0;
+const DEFAULT_OVERLAY_HEIGHT: f64 = 68.0;
+const MIN_OVERLAY_WIDTH: f64 = 104.0;
+const MAX_OVERLAY_WIDTH: f64 = 560.0;
+const MIN_OVERLAY_HEIGHT: f64 = 28.0;
+const MAX_OVERLAY_HEIGHT: f64 = 520.0;
+
+#[derive(Default)]
+struct OverlayWindowState {
+    port: Option<u16>,
+    active: bool,
+    overlay_position: Option<tauri::PhysicalPosition<i32>>,
+}
+
+struct OverlayState(Mutex<OverlayWindowState>);
 
 /// In-process app-harness bridge hosted by the desktop window.
 #[derive(Clone)]
@@ -84,6 +101,8 @@ fn run_desktop() {
 
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(OverlayState(Mutex::new(OverlayWindowState::default())))
+        .invoke_handler(tauri::generate_handler![set_overlay_mode, start_overlay_drag])
         .setup(move |app| {
             if let Some(host) = bridge_host {
                 app.manage(host);
@@ -815,7 +834,9 @@ fn spawn_bridge_managed(
     }
 
     configure_bridge(&mut command, workspace, port, Some(&runtime.cecli));
-    command.spawn()
+    let mut child = command.spawn()?;
+    attach_log_pump(&mut child);
+    Ok(child)
 }
 
 fn spawn_bridge_script(script: &Path, workspace: &Path, port: u16) -> io::Result<Child> {
@@ -836,7 +857,10 @@ fn spawn_bridge_script(script: &Path, workspace: &Path, port: u16) -> io::Result
         configure_bridge(&mut command, workspace, port, None);
 
         match command.spawn() {
-            Ok(child) => return Ok(child),
+            Ok(mut child) => {
+                attach_log_pump(&mut child);
+                return Ok(child);
+            }
             Err(err) => last_error = Some(err),
         }
     }
@@ -860,6 +884,7 @@ fn configure_bridge(command: &mut Command, workspace: &Path, port: u16, cecli: O
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH")
         .env("PYTHONIOENCODING", "utf-8")
+        .env("CECLI_DESKTOP_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(bridge_stderr());
@@ -1239,6 +1264,12 @@ fn build_window(
     port: u16,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(overlay) = app.try_state::<OverlayState>() {
+        if let Ok(mut guard) = overlay.0.lock() {
+            guard.port = Some(port);
+        }
+    }
+
     let url = format!("http://127.0.0.1:{port}/").parse()?;
 
     let theme = initial_theme();
@@ -1288,6 +1319,15 @@ fn build_window(
             }
         })?;
     }
+    let main_app = app.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+            if let Some(overlay_win) = main_app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+                let _ = overlay_win.destroy();
+            }
+        }
+    });
+
     set_window_theme(&window, &theme);
     spawn_theme_watcher(window.clone(), theme.clone(), shutdown);
 
@@ -1398,6 +1438,186 @@ fn set_native_titlebar<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, dark
 #[cfg(not(windows))]
 fn set_native_titlebar<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>, _dark: bool) {}
 
+#[tauri::command]
+async fn set_overlay_mode(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OverlayState>,
+    enabled: bool,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<bool, String> {
+    if enabled {
+        let target_width = width
+            .unwrap_or(DEFAULT_OVERLAY_WIDTH)
+            .clamp(MIN_OVERLAY_WIDTH, MAX_OVERLAY_WIDTH);
+        let target_height = height
+            .unwrap_or(DEFAULT_OVERLAY_HEIGHT)
+            .clamp(MIN_OVERLAY_HEIGHT, MAX_OVERLAY_HEIGHT);
+        show_overlay(&app, &state, target_width, target_height)?;
+        return Ok(true);
+    }
+
+    hide_overlay(&app, &state);
+    Ok(false)
+}
+
+#[tauri::command]
+fn start_overlay_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|err| err.to_string())
+}
+
+fn default_overlay_logical_position<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    logical_width: f64,
+) -> Option<(f64, f64)> {
+    let monitor = window.current_monitor().ok()??;
+    let scale = monitor.scale_factor();
+    let work_area = monitor.work_area();
+    let area_x = work_area.position.x as f64 / scale;
+    let area_y = work_area.position.y as f64 / scale;
+    let area_w = work_area.size.width as f64 / scale;
+    let x = area_x + ((area_w - logical_width) / 2.0).max(0.0);
+    let y = area_y + 18.0;
+    Some((x, y))
+}
+
+fn lock_overlay_state(
+    state: &Mutex<OverlayWindowState>,
+) -> Result<std::sync::MutexGuard<'_, OverlayWindowState>, String> {
+    state.lock().map_err(|err| err.to_string())
+}
+
+fn show_overlay(
+    app: &tauri::AppHandle,
+    state: &tauri::State<'_, OverlayState>,
+    target_width: f64,
+    target_height: f64,
+) -> Result<(), String> {
+    let (port, saved_position, was_active) = {
+        let overlay = lock_overlay_state(&state.0)?;
+        (overlay.port, overlay.overlay_position, overlay.active)
+    };
+
+    let main_win = app.get_webview_window("main");
+    let default_logical_pos = main_win
+        .as_ref()
+        .and_then(|win| default_overlay_logical_position(win, target_width));
+
+    if let Some(existing) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            target_width,
+            target_height,
+        )));
+        if !was_active {
+            if let Some(pos) = saved_position {
+                let _ = existing.set_position(tauri::Position::Physical(pos));
+            } else if let Some((x, y)) = default_logical_pos {
+                let _ = existing
+                    .set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+            }
+        }
+        if !was_active {
+            let _ = existing.set_always_on_top(true);
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
+    } else {
+        create_overlay_window(
+            app,
+            port,
+            saved_position,
+            default_logical_pos,
+            target_width,
+            target_height,
+        )?;
+    }
+
+    if let Some(win) = main_win {
+        let _ = win.hide();
+    }
+
+    if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+        overlay.active = true;
+    }
+
+    Ok(())
+}
+
+fn create_overlay_window(
+    app: &tauri::AppHandle,
+    port: Option<u16>,
+    saved_position: Option<tauri::PhysicalPosition<i32>>,
+    default_logical_pos: Option<(f64, f64)>,
+    target_width: f64,
+    target_height: f64,
+) -> Result<(), String> {
+    let port = port.ok_or_else(|| "Bridge port is not initialized".to_string())?;
+    let url = format!("http://127.0.0.1:{port}/?overlay=1")
+        .parse()
+        .map_err(|err| format!("Invalid overlay URL: {err}"))?;
+
+    let mut builder =
+        WebviewWindowBuilder::new(app, OVERLAY_WINDOW_LABEL, WebviewUrl::External(url))
+            .title("cecli")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .inner_size(target_width, target_height);
+
+    if let Some((x, y)) = default_logical_pos {
+        builder = builder.position(x, y);
+    }
+
+    let overlay_win = builder.build().map_err(|err| err.to_string())?;
+
+    if let Some(pos) = saved_position {
+        let _ = overlay_win.set_position(tauri::Position::Physical(pos));
+    }
+
+    let restore_app = tauri::AppHandle::clone(app);
+    overlay_win.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Some(win) = restore_app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+                if let Some(overlay_state) = restore_app.try_state::<OverlayState>() {
+                    if let Ok(mut guard) = lock_overlay_state(&overlay_state.0) {
+                        guard.overlay_position = win.outer_position().ok();
+                        guard.active = false;
+                    }
+                }
+                let _ = win.hide();
+            }
+            restore_main_window(&restore_app);
+        }
+    });
+
+    Ok(())
+}
+
+fn hide_overlay(app: &tauri::AppHandle, state: &tauri::State<'_, OverlayState>) {
+    if let Some(overlay_win) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+            overlay.overlay_position = overlay_win.outer_position().ok();
+            overlay.active = false;
+        }
+        let _ = overlay_win.hide();
+    } else if let Ok(mut overlay) = lock_overlay_state(&state.0) {
+        overlay.active = false;
+    }
+
+    restore_main_window(app);
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+    }
+}
+
 /// Ask the bridge to stop, then force it down after a short grace period.
 fn terminate(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1440,8 +1660,20 @@ fn force_kill(child: &mut Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
 
+    #[cfg(windows)]
+    kill_process_tree(child.id());
+
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn kill_process_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Append a startup diagnostic to stderr and to the desktop log.
@@ -1474,6 +1706,7 @@ fn fail_startup(error: &(dyn std::error::Error + 'static)) -> ! {
     std::process::exit(1);
 }
 
+const MAX_DESKTOP_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// Startup log inside the app data directory, with a home fallback for failures
 /// that happen before Tauri resolves its paths.
 fn startup_log_path() -> Option<PathBuf> {
@@ -1498,6 +1731,13 @@ fn startup_log_file() -> Option<std::fs::File> {
         let _ = std::fs::create_dir_all(parent);
     }
 
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_DESKTOP_LOG_BYTES) {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path);
+    }
+
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1514,9 +1754,49 @@ fn bridge_stderr() -> Stdio {
         return Stdio::inherit();
     }
 
-    startup_log_file()
-        .map(Stdio::from)
-        .unwrap_or_else(Stdio::inherit)
+    Stdio::piped()
+}
+
+fn attach_log_pump(child: &mut Child) {
+    let Some(stderr) = child.stderr.take() else {
+        return;
+    };
+
+    let _ = thread::Builder::new()
+        .name("cecli-desktop-log".to_string())
+        .spawn(move || pump_log(stderr));
+}
+
+fn pump_log(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut file = startup_log_file();
+    let mut written = startup_log_path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+
+        if let Some(log) = file.as_mut() {
+            let _ = log.write_all(line.as_bytes());
+            let _ = log.flush();
+        }
+
+        written = written.saturating_add(line.len() as u64);
+
+        if written > MAX_DESKTOP_LOG_BYTES {
+            file.take();
+            file = startup_log_file();
+            written = 0;
+        }
+    }
 }
 
 fn unix_seconds() -> u64 {

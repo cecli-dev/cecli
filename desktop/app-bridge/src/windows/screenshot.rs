@@ -5,7 +5,7 @@
 //! and falls back to `BitBlt` from the window DC. Pixel conversion and PNG
 //! encoding are platform-independent; only the Win32 module is gated.
 
-use crate::protocol::{error_kind, ErrorInfo, WindowInfo};
+use crate::protocol::{error_kind, ErrorInfo, ScreenshotMetadata, WindowInfo};
 
 /// Capture one visible window as PNG bytes.
 ///
@@ -30,6 +30,42 @@ pub fn capture(window: &WindowInfo) -> Result<Vec<u8>, ErrorInfo> {
 pub fn capture_full_screen() -> Result<Vec<u8>, ErrorInfo> {
     let (width, height, rgba) = win32::capture_full_rgba()?;
     encode_png(width, height, &rgba)
+}
+
+/// Capture the whole virtual desktop as raw RGBA pixels.
+#[cfg(windows)]
+pub fn capture_full_screen_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    win32::capture_full_rgba()
+}
+
+/// Capture the whole virtual desktop directly to JPEG without an intermediate RGBA copy.
+#[cfg(windows)]
+pub fn capture_full_screen_jpeg(
+    max_side: Option<u32>,
+    quality: u8,
+) -> Result<Vec<u8>, ErrorInfo> {
+    win32::capture_full_jpeg(max_side, quality)
+}
+
+
+/// Capture one visible window as raw RGBA pixels.
+#[cfg(windows)]
+pub fn capture_window_rgba(window: &WindowInfo) -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    win32::capture_rgba(window)
+}
+
+/// Coordinate metadata for the current virtual desktop capture.
+#[cfg(windows)]
+pub fn capture_full_screen_metadata() -> Result<ScreenshotMetadata, ErrorInfo> {
+    let (origin_x, origin_y, width, height) = win32::full_screen_metrics()?;
+
+    Ok(ScreenshotMetadata {
+        origin_x,
+        origin_y,
+        width,
+        height,
+        scale: 1.0,
+    })
 }
 
 /// Encode tightly packed RGBA pixels as PNG bytes.
@@ -160,8 +196,8 @@ mod win32 {
         Ok((width as u32, height as u32, rgba))
     }
 
-    /// Capture the virtual desktop into tightly packed RGBA plus dimensions.
-    pub(super) fn capture_full_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+    /// Virtual desktop origin and dimensions in physical pixels.
+    pub(super) fn full_screen_metrics() -> Result<(i32, i32, u32, u32), ErrorInfo> {
         let origin_x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
         let origin_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
         let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
@@ -174,38 +210,277 @@ mod win32 {
             ));
         }
 
-        let dib = MemoryDib::create(width, height)?;
-        let screen_dc = unsafe { GetDC(None) };
-        if screen_dc.0.is_null() {
-            return Err(win32_failure("GetDC"));
+        Ok((origin_x, origin_y, width as u32, height as u32))
+    }
+
+    /// Capture the virtual desktop into tightly packed RGBA plus dimensions.
+    pub(super) fn capture_full_rgba() -> Result<(u32, u32, Vec<u8>), ErrorInfo> {
+        with_full_screen_bgra(|width, height, bgra| {
+            let rgba = dib_to_rgba(width, height, bgra, true)?;
+            Ok((width, height, rgba))
+        })
+    }
+
+    /// Capture the virtual desktop directly from the cached BGRA DIB into JPEG bytes.
+    pub(super) fn capture_full_jpeg(
+        max_side: Option<u32>,
+        quality: u8,
+    ) -> Result<Vec<u8>, ErrorInfo> {
+        with_full_screen_bgra(|width, height, bgra| {
+            crate::image::encode_jpeg_from_bgra(width, height, bgra, max_side, quality)
+        })
+    }
+
+    fn try_with_dxgi_full_screen_bgra<T>(
+        expected_width: u32,
+        expected_height: u32,
+        f: &mut impl FnMut(u32, u32, &[u8]) -> Result<T, ErrorInfo>,
+    ) -> Option<Result<T, ErrorInfo>> {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DXGI_DUP: RefCell<Option<DxgiDuplicator>> = const { RefCell::new(None) };
         }
 
-        let rop = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
-        let result = unsafe {
-            BitBlt(
-                dib.dc,
-                0,
-                0,
-                width,
-                height,
-                Some(screen_dc),
-                origin_x,
-                origin_y,
-                rop,
-            )
-        };
-        let last_error = unsafe { GetLastError() }.0;
-        unsafe { ReleaseDC(None, screen_dc) };
+        DXGI_DUP.with(|cell| {
+            let mut slot = cell.borrow_mut();
 
-        result.map_err(|error| {
-            ErrorInfo::new(
-                error_kind::BACKEND_ERROR,
-                format!("BitBlt failed for the virtual screen (Win32 error {last_error}): {error}"),
-            )
-        })?;
+            if let Some(dup) = slot.as_ref() {
+                if dup.width != expected_width || dup.height != expected_height {
+                    *slot = None;
+                }
+            }
 
-        let rgba = dib_to_rgba(width as u32, height as u32, dib.bytes(), true)?;
-        Ok((width as u32, height as u32, rgba))
+            if slot.is_none() {
+                let dup = DxgiDuplicator::create(expected_width, expected_height)?;
+                *slot = Some(dup);
+            }
+
+            let dup = slot.as_mut()?;
+
+            match dup.capture_into_cache() {
+                Ok(()) => Some(f(dup.width, dup.height, &dup.last_bgra)),
+                Err(()) => {
+                    *slot = None;
+                    None
+                }
+            }
+        })
+    }
+
+    struct DxgiDuplicator {
+        device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+        duplication: windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication,
+        staging: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        has_frame: bool,
+        last_bgra: Vec<u8>,
+    }
+
+    impl DxgiDuplicator {
+        fn create(expected_width: u32, expected_height: u32) -> Option<Self> {
+            use windows::core::Interface;
+            use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+            use windows::Win32::Graphics::Direct3D11::{
+                D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+            };
+            use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+            use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput1};
+
+            unsafe {
+                let mut device = None;
+                let mut context = None;
+                let feature_levels = [D3D_FEATURE_LEVEL_11_0];
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&feature_levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+                .ok()?;
+
+                let device = device?;
+                let context = context?;
+                let dxgi_device: IDXGIDevice = device.cast().ok()?;
+                let adapter = dxgi_device.GetAdapter().ok()?;
+                let output = adapter.EnumOutputs(0).ok()?;
+                let desc = output.GetDesc().ok()?;
+                let out_w = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(0) as u32;
+                let out_h = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(0) as u32;
+
+                if out_w != expected_width || out_h != expected_height || out_w == 0 || out_h == 0 {
+                    return None;
+                }
+
+                let output1: IDXGIOutput1 = output.cast().ok()?;
+                let duplication = output1.DuplicateOutput(&device).ok()?;
+
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: out_w,
+                    Height: out_h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut staging = None;
+                device.CreateTexture2D(&staging_desc, None, Some(&mut staging)).ok()?;
+                let staging = staging?;
+
+                Some(Self {
+                    device,
+                    context,
+                    duplication,
+                    staging,
+                    width: out_w,
+                    height: out_h,
+                    has_frame: false,
+                    last_bgra: vec![0u8; out_w as usize * out_h as usize * 4],
+                })
+            }
+        }
+
+        fn capture_into_cache(&mut self) -> Result<(), ()> {
+            use windows::core::Interface;
+            use windows::Win32::Graphics::Direct3D11::{
+                ID3D11Texture2D, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+            };
+            use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO};
+
+            let _ = &self.device;
+
+            unsafe {
+                let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut resource = None;
+                let wait_ms = if self.has_frame { 0 } else { 50 };
+                let acquire = self.duplication.AcquireNextFrame(wait_ms, &mut frame_info, &mut resource);
+
+                if let Err(err) = acquire {
+                    if err.code() == DXGI_ERROR_WAIT_TIMEOUT && self.has_frame {
+                        return Ok(());
+                    }
+
+                    return Err(());
+                }
+
+                if frame_info.LastPresentTime == 0 {
+                    let _ = self.duplication.ReleaseFrame();
+
+                    if self.has_frame {
+                        return Ok(());
+                    }
+
+                    return Err(());
+                }
+
+                let copy_result = (|| -> Result<(), ()> {
+                    let res = resource.ok_or(())?;
+                    let texture: ID3D11Texture2D = res.cast().map_err(|_| ())?;
+                    self.context.CopyResource(&self.staging, &texture);
+
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    self.context
+                        .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                        .map_err(|_| ())?;
+
+                    let row_bytes = self.width as usize * 4;
+                    let src_pitch = mapped.RowPitch as usize;
+                    let src_ptr = mapped.pData as *const u8;
+
+                    if src_ptr.is_null() || src_pitch < row_bytes {
+                        self.context.Unmap(&self.staging, 0);
+                        return Err(());
+                    }
+
+                    for y in 0..self.height as usize {
+                        let src_row = std::slice::from_raw_parts(src_ptr.add(y * src_pitch), row_bytes);
+                        let dst_start = y * row_bytes;
+                        self.last_bgra[dst_start..dst_start + row_bytes].copy_from_slice(src_row);
+                    }
+
+                    self.context.Unmap(&self.staging, 0);
+                    self.has_frame = true;
+                    Ok(())
+                })();
+
+                let _ = self.duplication.ReleaseFrame();
+                copy_result
+            }
+        }
+    }
+
+    fn with_full_screen_bgra<T>(
+        mut f: impl FnMut(u32, u32, &[u8]) -> Result<T, ErrorInfo>,
+    ) -> Result<T, ErrorInfo> {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static CACHED_DIB: RefCell<Option<(i32, i32, MemoryDib)>> = const { RefCell::new(None) };
+        }
+
+        let (origin_x, origin_y, width, height) = full_screen_metrics()?;
+        let width = width as i32;
+        let height = height as i32;
+
+        if let Some(out) = try_with_dxgi_full_screen_bgra(width as u32, height as u32, &mut f) {
+            return out;
+        }
+
+        CACHED_DIB.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let needs_create = match slot.as_ref() {
+                Some((cw, ch, _)) => *cw != width || *ch != height,
+                None => true,
+            };
+
+            if needs_create {
+                *slot = Some((width, height, MemoryDib::create(width, height)?));
+            }
+
+            let dib = &slot.as_ref().unwrap().2;
+            let screen_dc = unsafe { GetDC(None) };
+
+            if screen_dc.0.is_null() {
+                return Err(win32_failure("GetDC"));
+            }
+
+            let result = unsafe {
+                BitBlt(
+                    dib.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen_dc),
+                    origin_x,
+                    origin_y,
+                    SRCCOPY,
+                )
+            };
+            let last_error = unsafe { GetLastError() }.0;
+            unsafe { ReleaseDC(None, screen_dc) };
+
+            result.map_err(|error| {
+                ErrorInfo::new(
+                    error_kind::BACKEND_ERROR,
+                    format!("BitBlt failed for the virtual screen (Win32 error {last_error}): {error}"),
+                )
+            })?;
+
+            f(width as u32, height as u32, dib.bytes())
+        })
     }
 
     fn resolve(window: &WindowInfo) -> Result<HWND, ErrorInfo> {

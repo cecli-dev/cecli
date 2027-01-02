@@ -161,7 +161,7 @@ class TestFinishedTool:
 
     @pytest.mark.asyncio
     async def test_wait_is_noop_without_active_work(self):
-        """Passing wait with nothing active yields immediately instead of sleeping."""
+        """Passing wait with nothing active waits for a race, then yields if still inactive."""
         from cecli.helpers.agents.service import AgentService
         from cecli.helpers.background_commands import BackgroundCommandManager
         from cecli.tools._yield import Tool
@@ -177,23 +177,26 @@ class TestFinishedTool:
         )
         service = MagicMock()
         service.get_children.return_value = []
+        waited = []
 
-        async def fail_sleep(*args, **kwargs):
-            raise AssertionError("wait should have been a no-op")
+        async def fake_wait(coder, wait_seconds):
+            waited.append(wait_seconds)
+            return None, float(wait_seconds)
 
         with (
             patch.object(BackgroundCommandManager, "list_background_commands", return_value={}),
             patch.object(AgentService, "get_instance", return_value=service),
-            patch("cecli.tools._yield.asyncio.sleep", fail_sleep),
+            patch.object(Tool, "_await_interruptible_wait", side_effect=fake_wait),
         ):
             result = await Tool.execute(mock_coder, wait=30, summary="done")
 
+        assert waited == [30]
         assert mock_coder.agent_finished is True
         assert "Yielded. Summary: done" in str(result)
 
     @pytest.mark.asyncio
-    async def test_wait_still_waits_with_active_background_command(self):
-        """Passing wait with a running background command sleeps as requested."""
+    async def test_wait_reenters_loop_when_work_appears_during_wait(self):
+        """When active work appears during the wait, yield stays loop re-entrant."""
         from cecli.helpers.agents.service import AgentService
         from cecli.helpers.background_commands import BackgroundCommandManager
         from cecli.tools._yield import Tool
@@ -209,10 +212,50 @@ class TestFinishedTool:
         )
         service = MagicMock()
         service.get_children.return_value = []
-        delays = []
+        waited = []
 
-        async def fake_sleep(seconds):
-            delays.append(seconds)
+        async def fake_wait(coder, wait_seconds):
+            waited.append(wait_seconds)
+            return None, float(wait_seconds)
+
+        with (
+            patch.object(
+                BackgroundCommandManager,
+                "list_background_commands",
+                side_effect=[{}, {"bg_1": {"running": True}}],
+            ),
+            patch.object(AgentService, "get_instance", return_value=service),
+            patch.object(Tool, "_await_interruptible_wait", side_effect=fake_wait),
+        ):
+            result = await Tool.execute(mock_coder, wait=3)
+
+        assert waited == [15]
+        assert mock_coder.agent_finished is False
+        assert "Waited for 15 seconds." in str(result)
+
+    @pytest.mark.asyncio
+    async def test_wait_still_waits_with_active_background_command(self):
+        """Passing wait with a running background command uses interruptible wait and stays re-entrant."""
+        from cecli.helpers.agents.service import AgentService
+        from cecli.helpers.background_commands import BackgroundCommandManager
+        from cecli.tools._yield import Tool
+
+        mock_coder = MagicMock(
+            uuid="test-uuid",
+            parent_uuid="",
+            files_edited_by_tools=set(),
+            auto_memory=False,
+            turn_count=0,
+            interrupt_event=None,
+            agent_finished=False,
+        )
+        service = MagicMock()
+        service.get_children.return_value = []
+        waited = []
+
+        async def fake_wait(coder, wait_seconds):
+            waited.append(wait_seconds)
+            return None, float(wait_seconds)
 
         with (
             patch.object(
@@ -221,17 +264,17 @@ class TestFinishedTool:
                 return_value={"bg_1": {"running": True}},
             ),
             patch.object(AgentService, "get_instance", return_value=service),
-            patch("cecli.tools._yield.asyncio.sleep", fake_sleep),
+            patch.object(Tool, "_await_interruptible_wait", side_effect=fake_wait),
         ):
             result = await Tool.execute(mock_coder, wait=3)
 
-        assert delays == [15]
+        assert waited == [15]
         assert mock_coder.agent_finished is False
         assert "Waited for 15 seconds." in str(result)
 
     @pytest.mark.asyncio
     async def test_wait_still_waits_with_active_sub_agent(self):
-        """Passing wait with a running sub-agent sleeps as requested."""
+        """Passing wait with a running sub-agent uses interruptible wait and stays re-entrant."""
         from cecli.helpers.agents.service import AgentService
         from cecli.helpers.background_commands import BackgroundCommandManager
         from cecli.tools._yield import Tool
@@ -249,18 +292,19 @@ class TestFinishedTool:
         child.generate_task.done.return_value = False
         service = MagicMock()
         service.get_children.return_value = [child]
-        delays = []
+        waited = []
 
-        async def fake_sleep(seconds):
-            delays.append(seconds)
+        async def fake_wait(coder, wait_seconds):
+            waited.append(wait_seconds)
+            return None, float(wait_seconds)
 
         with (
             patch.object(BackgroundCommandManager, "list_background_commands", return_value={}),
             patch.object(AgentService, "get_instance", return_value=service),
-            patch("cecli.tools._yield.asyncio.sleep", fake_sleep),
+            patch.object(Tool, "_await_interruptible_wait", side_effect=fake_wait),
         ):
             result = await Tool.execute(mock_coder, wait=3)
 
-        assert delays == [15]
+        assert waited == [15]
         assert mock_coder.agent_finished is False
         assert "Waited for 15 seconds." in str(result)
